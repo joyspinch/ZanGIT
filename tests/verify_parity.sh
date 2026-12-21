@@ -126,4 +126,24 @@ echo "$BATCH_COMMIT" | grep -q "\[SKIP\] repo_b"
 git -C "$BATCH_ROOT/repo_a" fsck --full --strict
 rm -rf "$BATCH_ROOT"
 
+echo "=== [5] Pure-Zan File History, Author Stats, Worktrees & Patch Export ==="
+"$ZANGIT" -C "$TMP_REPO" checkout feature/fast-diff
+FH_OUT=$("$ZANGIT" -C "$TMP_REPO" file-history README.md)
+echo "$FH_OUT"
+echo "$FH_OUT" | grep -q "perf: update readme on feature branch"
+echo "$FH_OUT" | grep -q "feat: initial pure-zan commit"
+
+STATS_OUT=$("$ZANGIT" -C "$TMP_REPO" stats)
+echo "$STATS_OUT"
+echo "$STATS_OUT" | grep -q "2 Zan Tester"
+
+WT_OUT=$("$ZANGIT" -C "$TMP_REPO" worktrees)
+echo "$WT_OUT"
+echo "$WT_OUT" | grep -q "feature/fast-diff"
+
+PATCH_FILE="$TMP_REPO/head.patch"
+"$ZANGIT" -C "$TMP_REPO" export-patch HEAD "$PATCH_FILE"
+test -s "$PATCH_FILE"
+grep -q "Subject: \[PATCH\] perf: update readme on feature branch" "$PATCH_FILE"
+
 echo "ALL PARITY CHECKS PASSED!"

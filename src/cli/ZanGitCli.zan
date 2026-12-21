@@ -219,6 +219,46 @@ namespace ZanGit.Cli {
                 Console.WriteLine(cl.message);
                 return cl.ok ? 0 : 1;
             }
+            if (cmd == "file-history") {
+                if (args.Length <= argStart) {
+                    Console.WriteLine("usage: zangit file-history <rel-path>");
+                    return 1;
+                }
+                List<GitCommit> hist = repo.GetFileHistory(args[argStart], 50);
+                int hi = 0;
+                while (hi < hist.Count) {
+                    Console.WriteLine(hist[hi].shortOid + " " + hist[hi].summary);
+                    hi = hi + 1;
+                }
+                return 0;
+            }
+            if (cmd == "stats") {
+                List<GitAuthorStat> stats = repo.CollectAuthorStats(300);
+                int si = 0;
+                while (si < stats.Count) {
+                    Console.WriteLine(Convert.ToString(stats[si].commits) + " " + stats[si].author);
+                    si = si + 1;
+                }
+                return 0;
+            }
+            if (cmd == "worktrees") {
+                List<GitWorktreeInfo> wts = repo.GetWorktrees();
+                int wi = 0;
+                while (wi < wts.Count) {
+                    Console.WriteLine((wts[wi].isMain ? "* " : "  ") + wts[wi].branch + " " + wts[wi].headShort + " " + wts[wi].path);
+                    wi = wi + 1;
+                }
+                return 0;
+            }
+            if (cmd == "export-patch") {
+                string target = args.Length > argStart ? args[argStart] : "HEAD";
+                string oid = repo.ResolveRef(target);
+                if (oid == "") { oid = target; }
+                string outFile = args.Length > argStart + 1 ? args[argStart + 1] : Path.Combine(repo.workDir, GitOid.Short(oid) + ".patch");
+                GitOpResult pr = repo.ExportCommitPatch(oid, outFile);
+                Console.WriteLine(pr.message);
+                return pr.ok ? 0 : 1;
+            }
             if (cmd == "bench") {
                 return ZanGitCli.CmdBench(repo);
             }

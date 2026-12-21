@@ -36,6 +36,7 @@ CORE_SRCS=(
   "$ROOT/src/core/GitGraph.zan"
   "$ROOT/src/core/GitRepository.zan"
   "$ROOT/src/core/GitRepository.Ops.zan"
+  "$ROOT/src/core/GitAdvanced.zan"
   "$ROOT/src/core/GitResourceGuard.zan"
   "$ROOT/src/core/GitWorkspaceStore.zan"
 )

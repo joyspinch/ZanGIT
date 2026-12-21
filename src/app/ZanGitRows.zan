@@ -295,6 +295,47 @@ public class StashRow : Control {
     }
 }
 
+public class CommitFileRow : Control {
+    public GitDiffFile item;
+
+    public static Control Of(GitDiffFile it) { return new CommitFileRow(it); }
+
+    public CommitFileRow(GitDiffFile it) {
+        this.InitControl("zgit_commitfilerow");
+        this.Class = "zgit-row";
+        this.item = it;
+
+        Flex row = Flex.Row();
+        row.AddClass("zgit-commit-line grow");
+        row.Align("center");
+        row.Grow();
+
+        string stCls = it.status == "A" ? "zgit-pill-ok" : (it.status == "D" ? "zgit-pill-danger" : "zgit-pill-warn");
+        Label stLbl = new Label(it.status);
+        stLbl.AddClass(stCls);
+        row.Add(stLbl);
+
+        Label pathLbl = new Label(it.path);
+        pathLbl.AddClass("zgit-commit-msg grow");
+        pathLbl.Grow();
+        row.Add(pathLbl);
+
+        Label statLbl = new Label("+" + Convert.ToString(it.added) + " -" + Convert.ToString(it.deleted));
+        statLbl.AddClass("zgit-meta");
+        row.Add(statLbl);
+
+        this.Add(row);
+    }
+
+    public override string StyleType() { return "listrow"; }
+
+    public override void OnMeasure(App app) {
+        StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
+        prefH = s.HeightOr(app.Scale(30));
+        prefW = app.Scale(280);
+    }
+}
+
 public class DiffLineRow : Control {
     public GitDiffLine item;
 

@@ -1,0 +1,341 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+namespace ZanGit.Core {
+    public class GitBlameLine {
+        public string shortOid;
+        public string author;
+        public int lineNo;
+        public string text;
+
+        public GitBlameLine(string sha, string auth, int ln, string txt) {
+            this.shortOid = sha;
+            this.author = auth;
+            this.lineNo = ln;
+            this.text = txt;
+        }
+    }
+
+    public class GitSubmoduleInfo {
+        public string name;
+        public string path;
+        public string url;
+
+        public GitSubmoduleInfo(string n, string p, string u) {
+            this.name = n;
+            this.path = p;
+            this.url = u;
+        }
+    }
+
+    public class GitWorktreeInfo {
+        public string name;
+        public string path;
+        public string branch;
+        public string headShort;
+        public bool isMain;
+
+        public GitWorktreeInfo(string n, string p, string br, string sha, bool mainFlag) {
+            this.name = n;
+            this.path = p;
+            this.branch = br;
+            this.headShort = sha;
+            this.isMain = mainFlag;
+        }
+    }
+
+    public class GitAuthorStat {
+        public string author;
+        public int commits;
+
+        public GitAuthorStat(string a, int c) {
+            this.author = a;
+            this.commits = c;
+        }
+    }
+
+    // SourceGit-parity advanced repository capabilities:
+    // - Pure-Zan File History (blob OID diff across commit DAG, zero subprocesses)
+    // - File Blame, Worktrees (multi-agent parallel branches), Submodules, Patch export/apply, Archive, Author Stats
+    public partial class GitRepository {
+        // Pure-Zan single-file commit history: walks commit DAG and returns commits that changed relPath.
+        public List<GitCommit> GetFileHistory(string relPath, int maxCount) {
+            List<GitCommit> history = new List<GitCommit>();
+            if (relPath == null || relPath.Trim().Length == 0 || this.headOid == "") {
+                return history;
+            }
+            string clean = GitRepository.NormalizeRelPath(relPath);
+            if (maxCount <= 0) { maxCount = 50; }
+
+            List<GitCommit> all = this.GetLog(400, "HEAD", "");
+            int i = 0;
+            while (i < all.Count && history.Count < maxCount) {
+                GitCommit c = all[i];
+                string curBlob = this.ResolvePathBlobOid(c.treeOid, clean);
+                string parBlob = "";
+                if (c.parents.Count > 0) {
+                    GitCommit pc = this.store.ParseCommit(c.parents[0]);
+                    if (pc != null) {
+                        parBlob = this.ResolvePathBlobOid(pc.treeOid, clean);
+                    }
+                }
+                if (curBlob != parBlob) {
+                    history.Add(c);
+                }
+                i = i + 1;
+            }
+            return history;
+        }
+
+        // Fast direct tree traversal for a single path (O(depth), does not flatten the whole tree!).
+        public string ResolvePathBlobOid(string rootTreeOid, string relPath) {
+            if (rootTreeOid == "" || relPath == "") { return ""; }
+            List<string> parts = relPath.Split("/");
+            string curTree = rootTreeOid;
+            int i = 0;
+            while (i < parts.Count) {
+                string seg = parts[i];
+                List<GitTreeEntry> entries = this.store.ParseTree(curTree);
+                string foundOid = "";
+                bool foundDir = false;
+                int k = 0;
+                while (k < entries.Count) {
+                    if (entries[k].name == seg) {
+                        foundOid = entries[k].oid;
+                        foundDir = entries[k].isDir;
+                        break;
+                    }
+                    k = k + 1;
+                }
+                if (foundOid == "") { return ""; }
+                if (i == parts.Count - 1) {
+                    return foundOid;
+                }
+                if (!foundDir) { return ""; }
+                curTree = foundOid;
+                i = i + 1;
+            }
+            return "";
+        }
+
+        // Line-by-line file blame (SourceGit Blame parity).
+        public List<GitBlameLine> GetFileBlame(string relPath, string rev) {
+            List<GitBlameLine> result = new List<GitBlameLine>();
+            if (relPath == null || relPath.Trim().Length == 0) { return result; }
+            string clean = GitRepository.NormalizeRelPath(relPath);
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("blame"); args.Add("--line-porcelain");
+            if (rev != null && rev.Trim().Length > 0) { args.Add(rev.Trim()); }
+            args.Add("--"); args.Add(clean);
+
+            ProcessResult pr = Process.CaptureSafe("git", args, 20000);
+            if (!pr.Ok()) { return result; }
+            List<string> lines = pr.Lines();
+            string curSha = "";
+            string curAuthor = "";
+            int curLine = 0;
+            int i = 0;
+            while (i < lines.Count && result.Count < 800) {
+                string ln = lines[i];
+                if (ln.Length >= 40 && !ln.StartsWith("\t") && !ln.StartsWith("author") && !ln.StartsWith("committer") &&
+                    !ln.StartsWith("summary") && !ln.StartsWith("filename") && !ln.StartsWith("previous") && !ln.StartsWith("boundary")) {
+                    int sp = ln.IndexOf(" ");
+                    if (sp == 40) {
+                        curSha = ln.Substring(0, 7);
+                        curLine = curLine + 1;
+                    }
+                } else if (ln.StartsWith("author ")) {
+                    curAuthor = ln.Substring(7).Trim();
+                } else if (ln.StartsWith("\t")) {
+                    string code = ln.Substring(1);
+                    result.Add(new GitBlameLine(curSha, curAuthor, curLine, code));
+                }
+                i = i + 1;
+            }
+            return result;
+        }
+
+        // Pure-Zan .gitmodules parser (zero subprocesses).
+        public List<GitSubmoduleInfo> GetSubmodules() {
+            List<GitSubmoduleInfo> list = new List<GitSubmoduleInfo>();
+            string smFile = Path.Combine(this.workDir, ".gitmodules");
+            if (!File.Exists(smFile)) { return list; }
+            string content = File.ReadAllText(smFile);
+            if (content == null || content.Length == 0) { return list; }
+            List<string> lines = content.Split("\n");
+            string curName = "";
+            string curPath = "";
+            string curUrl = "";
+            int i = 0;
+            while (i < lines.Count) {
+                string line = lines[i].Trim();
+                if (line.StartsWith("[submodule \"") && line.EndsWith("\"]")) {
+                    if (curName != "") {
+                        list.Add(new GitSubmoduleInfo(curName, curPath, curUrl));
+                    }
+                    curName = line.Substring(12, line.Length - 14);
+                    curPath = "";
+                    curUrl = "";
+                } else if (curName != "") {
+                    int eq = line.IndexOf("=");
+                    if (eq > 0) {
+                        string k = line.Substring(0, eq).Trim();
+                        string v = line.Substring(eq + 1).Trim();
+                        if (k == "path") { curPath = v; }
+                        else if (k == "url") { curUrl = v; }
+                    }
+                }
+                i = i + 1;
+            }
+            if (curName != "") {
+                list.Add(new GitSubmoduleInfo(curName, curPath, curUrl));
+            }
+            return list;
+        }
+
+        public GitOpResult SubmoduleUpdate() {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("submodule"); args.Add("update"); args.Add("--init"); args.Add("--recursive");
+            return this.RunGitHelper(args, "Submodules updated", "Submodule update failed");
+        }
+
+        // Pure-Zan Worktree discovery (main + .git/worktrees/* — zero subprocesses!).
+        public List<GitWorktreeInfo> GetWorktrees() {
+            List<GitWorktreeInfo> list = new List<GitWorktreeInfo>();
+            list.Add(new GitWorktreeInfo(Path.GetFileName(this.workDir), this.workDir,
+                     this.currentBranch, GitOid.Short(this.headOid), true));
+
+            string wtRoot = Path.Combine(this.gitDir, "worktrees");
+            if (!Directory.Exists(wtRoot)) { return list; }
+            List<string> dirs = Directory.GetDirectoryPaths(wtRoot);
+            int i = 0;
+            while (i < dirs.Count) {
+                string d = dirs[i];
+                string wtName = Path.GetFileName(d);
+                string gitdirFile = Path.Combine(d, "gitdir");
+                string headFile = Path.Combine(d, "HEAD");
+                string wtPath = d;
+                if (File.Exists(gitdirFile)) {
+                    string raw = File.ReadAllText(gitdirFile).Trim();
+                    if (raw.EndsWith("/.git")) {
+                        wtPath = raw.Substring(0, raw.Length - 5);
+                    } else {
+                        wtPath = raw;
+                    }
+                }
+                string br = "(detached)";
+                string sha = "";
+                if (File.Exists(headFile)) {
+                    string h = File.ReadAllText(headFile).Trim();
+                    if (h.StartsWith("ref: refs/heads/")) {
+                        br = h.Substring(16);
+                        sha = GitOid.Short(this.ResolveRef(br));
+                    } else if (GitOid.IsValidHex(h)) {
+                        sha = GitOid.Short(h);
+                    }
+                }
+                list.Add(new GitWorktreeInfo(wtName, wtPath, br, sha, false));
+                i = i + 1;
+            }
+            return list;
+        }
+
+        public GitOpResult WorktreeAdd(string targetPath, string branchName) {
+            if (targetPath == null || targetPath.Trim().Length == 0) {
+                return new GitOpResult(false, "Worktree 目标路径不能为空", "");
+            }
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("worktree"); args.Add("add");
+            if (branchName != null && branchName.Trim().Length > 0) {
+                string b = branchName.Trim();
+                if (this.ResolveRef("refs/heads/" + b) != "") {
+                    args.Add(targetPath.Trim());
+                    args.Add(b);
+                } else {
+                    args.Add("-b"); args.Add(b);
+                    args.Add(targetPath.Trim());
+                }
+            } else {
+                args.Add(targetPath.Trim());
+            }
+            return this.RunGitHelper(args, "已创建 Worktree: " + targetPath.Trim(), "创建 Worktree 失败");
+        }
+
+        public GitOpResult WorktreeRemove(string targetPath) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("worktree"); args.Add("remove"); args.Add(targetPath.Trim());
+            return this.RunGitHelper(args, "已移除 Worktree: " + targetPath.Trim(), "移除 Worktree 失败");
+        }
+
+        // Pure-Zan Contributor / Author Statistics (zero subprocesses!).
+        public List<GitAuthorStat> CollectAuthorStats(int maxCommits) {
+            if (maxCommits <= 0) { maxCommits = 300; }
+            List<GitCommit> commits = this.GetLog(maxCommits, "HEAD", "");
+            Dictionary<string, int> counts = new Dictionary<string, int>();
+            int i = 0;
+            while (i < commits.Count) {
+                string a = commits[i].authorName != "" ? commits[i].authorName : "Unknown";
+                int prev = 0;
+                counts.TryGetValue(a, out prev);
+                counts[a] = prev + 1;
+                i = i + 1;
+            }
+            List<GitAuthorStat> stats = new List<GitAuthorStat>();
+            foreach (string k in counts.Keys) {
+                int v = 0;
+                counts.TryGetValue(k, out v);
+                stats.Add(new GitAuthorStat(k, v));
+            }
+            // Insertion sort descending by commit count
+            int s = 1;
+            while (s < stats.Count) {
+                GitAuthorStat cur = stats[s];
+                int j = s - 1;
+                while (j >= 0 && stats[j].commits < cur.commits) {
+                    stats[j + 1] = stats[j];
+                    j = j - 1;
+                }
+                stats[j + 1] = cur;
+                s = s + 1;
+            }
+            return stats;
+        }
+
+        // Export commit as unified patch file (pure Zan!).
+        public GitOpResult ExportCommitPatch(string commitOid, string outPath) {
+            GitCommit c = this.store.ParseCommit(commitOid);
+            if (c == null) { return new GitOpResult(false, "Commit not found: " + commitOid, ""); }
+            List<GitDiffFile> files = this.GetCommitDiff(commitOid);
+            StringBuilder sb = new StringBuilder();
+            sb.Append("From " + c.oid + " Mon Sep 17 00:00:00 2001\n");
+            sb.Append("From: " + c.authorName + " <" + c.authorEmail + ">\n");
+            sb.Append("Subject: [PATCH] " + c.summary + "\n\n");
+            sb.Append(GitDiffEngine.FormatDiffText(files, 5000));
+            File.WriteAllText(outPath, sb.ToString());
+            return new GitOpResult(true, "已导出补丁: " + outPath, outPath);
+        }
+
+        public GitOpResult ApplyPatch(string patchPath) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("apply"); args.Add(patchPath.Trim());
+            return this.RunGitHelper(args, "已应用补丁: " + patchPath.Trim(), "应用补丁失败");
+        }
+
+        public GitOpResult ArchiveRef(string refOrOid, string outZipPath) {
+            string target = (refOrOid != null && refOrOid.Trim().Length > 0) ? refOrOid.Trim() : "HEAD";
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("archive"); args.Add("--format=zip"); args.Add("-o"); args.Add(outZipPath.Trim());
+            args.Add(target);
+            return this.RunGitHelper(args, "已归档压缩包: " + outZipPath.Trim(), "归档失败");
+        }
+    }
+}

@@ -191,7 +191,23 @@
       <button id="BtnCommitPush" data-label="提交并推送" @click="OnCommitAndPush" style="min-width:0;min-height:0;height:30px;grid-column:8;grid-row:1"></button>
     </panel>
 
-    <panel id="DiffListHost" data-label="高亮 Diff 与批量结果检视器" style="min-width:0;min-height:0;grid-column:1;grid-row:5"></panel>
+    <panel id="BottomSplit" data-label="提交文件与差异检视区" style="min-width:0;min-height:0;grid-column:1;grid-row:5;display:grid;grid-template-columns:300px minmax(0,1fr);grid-template-rows:28px minmax(0,1fr);gap:6px">
+      <panel id="DetailFilesHeader" data-label="文件详情工具栏" style="min-width:0;min-height:0;height:28px;grid-column:1;grid-row:1;display:grid;grid-template-columns:minmax(0,1fr) 68px 54px;grid-template-rows:26px;gap:4px">
+        <label id="DetailFilesTitle" data-label="变更文件 (0)" style="min-width:0;min-height:0;height:26px;font-size:12px;grid-column:1;grid-row:1"></label>
+        <button id="BtnFileHistory" data-label="文件历史" @click="OnShowFileHistory" style="min-width:0;min-height:0;height:26px;grid-column:2;grid-row:1"></button>
+        <button id="BtnFileBlame" data-label="Blame" @click="OnShowFileBlame" style="min-width:0;min-height:0;height:26px;grid-column:3;grid-row:1"></button>
+      </panel>
+      <panel id="DiffHeader" data-label="检视区工具栏" style="min-width:0;min-height:0;height:28px;grid-column:2;grid-row:1;display:grid;grid-template-columns:minmax(0,1fr) 74px 74px 74px 74px 66px;grid-template-rows:26px;gap:4px">
+        <label id="DiffHeaderTitle" data-label="Diff / 详情检视器" style="min-width:0;min-height:0;height:26px;font-size:12px;grid-column:1;grid-row:1"></label>
+        <button id="BtnShowWorktrees" data-label="Worktree" @click="OnShowWorktrees" style="min-width:0;min-height:0;height:26px;grid-column:2;grid-row:1"></button>
+        <button id="BtnShowStats" data-label="贡献统计" @click="OnShowAuthorStats" style="min-width:0;min-height:0;height:26px;grid-column:3;grid-row:1"></button>
+        <button id="BtnShowCmdLog" data-label="操作日志" @click="OnShowCommandLog" style="min-width:0;min-height:0;height:26px;grid-column:4;grid-row:1"></button>
+        <button id="BtnExportPatch" data-label="导出补丁" @click="OnExportPatch" style="min-width:0;min-height:0;height:26px;grid-column:5;grid-row:1"></button>
+        <button id="BtnOpenTerm" data-label="终端打开" @click="OnOpenTerminal" style="min-width:0;min-height:0;height:26px;grid-column:6;grid-row:1"></button>
+      </panel>
+      <panel id="DetailFilesHost" data-label="提交文件列表" style="min-width:0;min-height:0;grid-column:1;grid-row:2;background:var(--bg-secondary);border:1px solid var(--divider);border-radius:6px;display:flex;flex-direction:column"></panel>
+      <panel id="DiffListHost" data-label="高亮 Diff 与批量结果检视器" style="min-width:0;min-height:0;grid-column:2;grid-row:2"></panel>
+    </panel>
   </panel>
 </body>
 </html>
