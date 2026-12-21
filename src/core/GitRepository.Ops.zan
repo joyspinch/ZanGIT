@@ -5,7 +5,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 
 namespace ZanGit.Core {
-    // Pure-Zan Git write operations (stage, unstage, discard, commit, branch, tag, checkout) + remote transport.
+    // Pure-Zan Git write operations (stage, unstage, discard, commit, reset, branch, tag, checkout, locks)
+    // + SourceGit-parity workflow ops (clone, merge, rebase, cherry-pick, revert, stash, remotes, remote sync).
     public partial class GitRepository {
         public GitOpResult StageFile(string relPath) {
             if (relPath == null || relPath.Trim().Length == 0) {
@@ -15,7 +16,6 @@ namespace ZanGit.Core {
             this.index.Load();
             string fullPath = Path.Combine(this.workDir, clean);
             if (!File.Exists(fullPath)) {
-                // Stage deletion
                 bool removed = this.index.RemovePath(clean);
                 if (removed) {
                     this.index.Save();
@@ -81,15 +81,10 @@ namespace ZanGit.Core {
             string clean = GitRepository.NormalizeRelPath(relPath);
             this.index.Load();
 
-            // Check if path exists in HEAD tree
             GitTreeEntry headEntry = null;
             if (this.headOid != "") {
-                GitCommit hc = this.store.ParseCommit(this.headOid);
-                if (hc != null) {
-                    Dictionary<string, GitTreeEntry> hmap = new Dictionary<string, GitTreeEntry>();
-                    this.store.FlattenTree(hc.treeOid, "", hmap);
-                    hmap.TryGetValue(clean, out headEntry);
-                }
+                Dictionary<string, GitTreeEntry> hmap = this.GetHeadTreeMap();
+                hmap.TryGetValue(clean, out headEntry);
             }
 
             if (headEntry != null) {
@@ -109,13 +104,7 @@ namespace ZanGit.Core {
 
         public GitOpResult UnstageAll() {
             this.index.Load();
-            Dictionary<string, GitTreeEntry> hmap = new Dictionary<string, GitTreeEntry>();
-            if (this.headOid != "") {
-                GitCommit hc = this.store.ParseCommit(this.headOid);
-                if (hc != null) {
-                    this.store.FlattenTree(hc.treeOid, "", hmap);
-                }
-            }
+            Dictionary<string, GitTreeEntry> hmap = this.GetHeadTreeMap();
             this.index.entries.Clear();
             this.index.byPath.Clear();
             foreach (GitTreeEntry he in hmap.Values) {
@@ -155,6 +144,21 @@ namespace ZanGit.Core {
                 return new GitOpResult(true, "Removed untracked file: " + clean, "");
             }
             return new GitOpResult(false, "File not found: " + clean, "");
+        }
+
+        public GitOpResult DiscardAll() {
+            List<GitStatusItem> items = this.GetStatus();
+            int count = 0;
+            int i = 0;
+            while (i < items.Count) {
+                GitStatusItem st = items[i];
+                if (st.IsUnstaged()) {
+                    GitOpResult r = this.DiscardWorktreeFile(st.path);
+                    if (r.ok) { count = count + 1; }
+                }
+                i = i + 1;
+            }
+            return new GitOpResult(true, "Discarded " + Convert.ToString(count) + " file(s)", "");
         }
 
         // Pure-Zan native commit: builds Git tree objects, writes commit object, updates ref + reflog.
@@ -210,7 +214,6 @@ namespace ZanGit.Core {
             string newOid = this.store.WriteObject("commit", commitBytes);
             string oldOid = this.headOid != "" ? this.headOid : GitOid.ZeroHex;
 
-            // Update branch ref or detached HEAD
             if (this.headRefName != "") {
                 string refPath = Path.Combine(this.gitDir, this.headRefName);
                 string refDir = Path.GetDirectoryName(refPath);
@@ -226,6 +229,77 @@ namespace ZanGit.Core {
 
             this.RefreshMetadata();
             return new GitOpResult(true, "Committed " + GitOid.Short(newOid) + ": " + GitRepository.FirstLine(message), newOid);
+        }
+
+        // Pure-Zan Reset (soft / mixed / hard) to any commit OID or ref.
+        public GitOpResult ResetTo(string targetRefOrOid, string mode) {
+            string targetOid = this.ResolveRef(targetRefOrOid);
+            if (targetOid == "") {
+                return new GitOpResult(false, "Target commit not found: " + targetRefOrOid, "");
+            }
+            GitCommit targetCommit = this.store.ParseCommit(targetOid);
+            if (targetCommit == null) {
+                return new GitOpResult(false, "Unable to parse commit: " + targetOid, "");
+            }
+
+            string oldOid = this.headOid != "" ? this.headOid : GitOid.ZeroHex;
+            Dictionary<string, GitTreeEntry> oldMap = this.GetHeadTreeMap();
+            Dictionary<string, GitTreeEntry> newMap = new Dictionary<string, GitTreeEntry>();
+            this.store.FlattenTree(targetCommit.treeOid, "", newMap);
+
+            if (mode == "hard") {
+                foreach (string oldPath in oldMap.Keys) {
+                    if (!newMap.ContainsKey(oldPath)) {
+                        string full = Path.Combine(this.workDir, oldPath);
+                        if (File.Exists(full)) { File.Delete(full); }
+                    }
+                }
+            }
+
+            if (mode == "mixed" || mode == "hard") {
+                this.index.entries.Clear();
+                this.index.byPath.Clear();
+                foreach (GitTreeEntry ne in newMap.Values) {
+                    string full = Path.Combine(this.workDir, ne.name);
+                    byte[] blob = this.store.ReadBlobBytes(ne.oid);
+                    if (mode == "hard") {
+                        string dir = Path.GetDirectoryName(full);
+                        if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
+                        File.WriteAllBytes(full, blob);
+                        if (ne.mode == "100755") { File.SetExecutable(full, true); }
+                    }
+                    GitIndexEntry ie = new GitIndexEntry();
+                    ie.path = ne.name;
+                    ie.oid = ne.oid;
+                    ie.mode = ne.mode == "100755" ? 33261 : 33188;
+                    ie.fileSize = blob.Length;
+                    if (File.Exists(full)) {
+                        ie.mtimeSec = FileInfo.GetLastWriteTime(full);
+                        ie.ctimeSec = FileInfo.GetCreationTime(full);
+                    }
+                    this.index.SetEntry(ie);
+                }
+                this.index.Save();
+            }
+
+            string authorName = this.GetConfigValue("user", "name");
+            if (authorName == "") { authorName = "ZanGIT User"; }
+            string authorEmail = this.GetConfigValue("user", "email");
+            if (authorEmail == "") { authorEmail = "user@zangit.local"; }
+            long nowSec = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+            string sigLine = authorName + " <" + authorEmail + "> " + Convert.ToString(nowSec) + " +0000";
+
+            if (this.headRefName != "") {
+                string refPath = Path.Combine(this.gitDir, this.headRefName);
+                File.WriteAllText(refPath, targetOid + "\n");
+                this.AppendReflog(this.headRefName, oldOid, targetOid, sigLine, "reset (" + mode + "): moving to " + GitOid.Short(targetOid));
+            } else {
+                File.WriteAllText(Path.Combine(this.gitDir, "HEAD"), targetOid + "\n");
+            }
+            this.AppendReflog("HEAD", oldOid, targetOid, sigLine, "reset (" + mode + "): moving to " + GitOid.Short(targetOid));
+
+            this.RefreshMetadata();
+            return new GitOpResult(true, "Reset --" + mode + " -> " + GitOid.Short(targetOid), targetOid);
         }
 
         private void AppendReflog(string refName, string oldOid, string newOid, string sigLine, string reason) {
@@ -287,18 +361,10 @@ namespace ZanGit.Core {
                 return new GitOpResult(false, "Target commit unreadable: " + targetOid, "");
             }
 
-            // Diff current tree vs target tree and update worktree + index cleanly
-            Dictionary<string, GitTreeEntry> oldMap = new Dictionary<string, GitTreeEntry>();
-            if (this.headOid != "") {
-                GitCommit curCommit = this.store.ParseCommit(this.headOid);
-                if (curCommit != null) {
-                    this.store.FlattenTree(curCommit.treeOid, "", oldMap);
-                }
-            }
+            Dictionary<string, GitTreeEntry> oldMap = this.GetHeadTreeMap();
             Dictionary<string, GitTreeEntry> newMap = new Dictionary<string, GitTreeEntry>();
             this.store.FlattenTree(targetCommit.treeOid, "", newMap);
 
-            // Remove files present in old tree but absent in new tree
             foreach (string oldPath in oldMap.Keys) {
                 if (!newMap.ContainsKey(oldPath)) {
                     string full = Path.Combine(this.workDir, oldPath);
@@ -306,7 +372,6 @@ namespace ZanGit.Core {
                 }
             }
 
-            // Write new/changed files and rebuild index
             this.index.entries.Clear();
             this.index.byPath.Clear();
             foreach (GitTreeEntry ne in newMap.Values) {
@@ -336,6 +401,25 @@ namespace ZanGit.Core {
             return new GitOpResult(true, "Switched to branch " + clean, targetOid);
         }
 
+        public GitOpResult CheckoutRemoteBranch(string remoteShortName) {
+            string clean = remoteShortName.Trim();
+            int slash = clean.IndexOf("/");
+            if (slash <= 0 || slash >= clean.Length - 1) {
+                return new GitOpResult(false, "Invalid remote branch: " + clean, "");
+            }
+            string localName = clean.Substring(slash + 1);
+            string oid = this.ResolveRef("refs/remotes/" + clean);
+            if (oid == "") {
+                return new GitOpResult(false, "Remote ref not found: " + clean, "");
+            }
+            string localRefPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "heads"), localName);
+            if (!File.Exists(localRefPath)) {
+                GitOpResult cr = this.CreateBranch(localName, oid);
+                if (!cr.ok) { return cr; }
+            }
+            return this.CheckoutBranch(localName);
+        }
+
         public GitOpResult CreateTag(string tagName, string targetRef) {
             string clean = tagName.Trim();
             if (clean == "") { return new GitOpResult(false, "Tag name is empty", ""); }
@@ -350,6 +434,201 @@ namespace ZanGit.Core {
             File.WriteAllText(tagPath, oid + "\n");
             this.RefreshMetadata();
             return new GitOpResult(true, "Created tag " + clean + " -> " + GitOid.Short(oid), oid);
+        }
+
+        public GitOpResult DeleteTag(string tagName) {
+            string clean = tagName.Trim();
+            string tagPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "tags"), clean);
+            if (!File.Exists(tagPath)) {
+                return new GitOpResult(false, "Tag not found: " + clean, "");
+            }
+            File.Delete(tagPath);
+            this.RefreshMetadata();
+            return new GitOpResult(true, "Deleted tag: " + clean, "");
+        }
+
+        // Pure-Zan stale lock cleanup (index.lock / HEAD.lock left by crashed git or concurrent AI agents).
+        public GitOpResult CleanLockFiles() {
+            List<string> locks = GitResourceGuard.CheckLockFiles(this.gitDir);
+            int removed = 0;
+            int i = 0;
+            while (i < locks.Count) {
+                if (File.Exists(locks[i])) {
+                    File.Delete(locks[i]);
+                    removed = removed + 1;
+                }
+                i = i + 1;
+            }
+            string cntStr = Convert.ToString(removed);
+            return new GitOpResult(true, removed > 0 ? ("已清理 " + cntStr + " 个残留锁文件") : "无残留锁文件", cntStr);
+        }
+
+        // Pure-Zan .git/config remote parser (zero subprocesses).
+        public List<GitRemoteInfo> GetRemotes() {
+            List<GitRemoteInfo> list = new List<GitRemoteInfo>();
+            string cfgPath = Path.Combine(this.gitDir, "config");
+            if (!File.Exists(cfgPath)) { return list; }
+            string content = File.ReadAllText(cfgPath);
+            if (content == null || content.Length == 0) { return list; }
+            List<string> lines = content.Split("\n");
+            string curRemote = "";
+            int i = 0;
+            while (i < lines.Count) {
+                string line = lines[i].Trim();
+                if (line.StartsWith("[")) {
+                    curRemote = "";
+                    if (line.StartsWith("[remote \"") && line.EndsWith("\"]")) {
+                        curRemote = line.Substring(9, line.Length - 11);
+                    }
+                } else if (curRemote != "") {
+                    int eq = line.IndexOf("=");
+                    if (eq > 0) {
+                        string k = line.Substring(0, eq).Trim();
+                        if (k == "url") {
+                            string u = line.Substring(eq + 1).Trim();
+                            list.Add(new GitRemoteInfo(curRemote, u));
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+            return list;
+        }
+
+        public GitOpResult AddRemote(string name, string url) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("remote"); args.Add("add"); args.Add(name.Trim()); args.Add(url.Trim());
+            return this.RunGitHelper(args, "Added remote " + name.Trim(), "Add remote failed");
+        }
+
+        public GitOpResult RemoveRemote(string name) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("remote"); args.Add("remove"); args.Add(name.Trim());
+            return this.RunGitHelper(args, "Removed remote " + name.Trim(), "Remove remote failed");
+        }
+
+        // Clone remote repo into targetDir.
+        public static GitOpResult Clone(string url, string targetDir) {
+            if (url == null || url.Trim().Length == 0) {
+                return new GitOpResult(false, "Clone URL 不能为空", "");
+            }
+            if (targetDir == null || targetDir.Trim().Length == 0) {
+                return new GitOpResult(false, "目标目录不能为空", "");
+            }
+            List<string> args = new List<string>();
+            args.Add("clone");
+            args.Add(url.Trim());
+            args.Add(targetDir.Trim());
+            ProcessResult pr = Process.CaptureSafe("git", args, 120000);
+            if (pr.Ok()) {
+                return new GitOpResult(true, "克隆成功: " + targetDir.Trim(), pr.Text().Trim());
+            }
+            return new GitOpResult(false, "克隆失败 (exit " + Convert.ToString(pr.ExitCode()) + ")", pr.Text().Trim());
+        }
+
+        // SourceGit-parity Merge / Rebase / Cherry-Pick / Revert
+        public GitOpResult MergeBranch(string branchName) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("merge"); args.Add("--no-edit"); args.Add(branchName.Trim());
+            return this.RunGitHelper(args, "Merged " + branchName.Trim(), "Merge failed");
+        }
+
+        public GitOpResult RebaseBranch(string branchName) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("rebase"); args.Add(branchName.Trim());
+            return this.RunGitHelper(args, "Rebased onto " + branchName.Trim(), "Rebase failed");
+        }
+
+        public GitOpResult CherryPick(string commitOid) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("cherry-pick"); args.Add(commitOid.Trim());
+            return this.RunGitHelper(args, "Cherry-picked " + GitOid.Short(commitOid), "Cherry-pick failed");
+        }
+
+        public GitOpResult RevertCommit(string commitOid) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("revert"); args.Add("--no-edit"); args.Add(commitOid.Trim());
+            return this.RunGitHelper(args, "Reverted " + GitOid.Short(commitOid), "Revert failed");
+        }
+
+        // SourceGit-parity Stash Management (pure-Zan log read + safe stash mutation)
+        public List<GitStashItem> ListStashes() {
+            List<GitStashItem> list = new List<GitStashItem>();
+            string stashLog = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "logs"), "refs"), "stash");
+            if (!File.Exists(stashLog)) { return list; }
+            string content = File.ReadAllText(stashLog);
+            if (content == null || content.Trim().Length == 0) { return list; }
+            List<string> lines = content.Split("\n");
+            // Stash reflog is oldest-first; stash@{0} is the last non-empty line.
+            List<string> valid = new List<string>();
+            int i = 0;
+            while (i < lines.Count) {
+                string ln = lines[i].Trim();
+                if (ln.Length > 82) { valid.Add(ln); }
+                i = i + 1;
+            }
+            int idx = 0;
+            int k = valid.Count - 1;
+            while (k >= 0) {
+                string ln = valid[k];
+                string newOid = ln.Substring(41, 40);
+                int tab = ln.IndexOf("\t");
+                string msg = tab >= 0 ? ln.Substring(tab + 1).Trim() : "WIP stash";
+                list.Add(new GitStashItem(idx, newOid, msg));
+                idx = idx + 1;
+                k = k - 1;
+            }
+            return list;
+        }
+
+        public GitOpResult StashPush(string message, bool includeUntracked) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("stash"); args.Add("push");
+            if (includeUntracked) { args.Add("-u"); }
+            if (message != null && message.Trim().Length > 0) {
+                args.Add("-m");
+                args.Add(message.Trim());
+            }
+            return this.RunGitHelper(args, "已创建储藏 Stash", "创建储藏失败");
+        }
+
+        public GitOpResult StashApply(int idx) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("stash"); args.Add("apply"); args.Add("stash@{" + Convert.ToString(idx) + "}");
+            return this.RunGitHelper(args, "已应用 stash@{" + Convert.ToString(idx) + "}", "应用储藏失败");
+        }
+
+        public GitOpResult StashPop(int idx) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("stash"); args.Add("pop"); args.Add("stash@{" + Convert.ToString(idx) + "}");
+            return this.RunGitHelper(args, "已弹出 stash@{" + Convert.ToString(idx) + "}", "弹出储藏失败");
+        }
+
+        public GitOpResult StashDrop(int idx) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("stash"); args.Add("drop"); args.Add("stash@{" + Convert.ToString(idx) + "}");
+            return this.RunGitHelper(args, "已删除 stash@{" + Convert.ToString(idx) + "}", "删除储藏失败");
+        }
+
+        public GitOpResult StashClear() {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("stash"); args.Add("clear");
+            return this.RunGitHelper(args, "已清空全部储藏", "清空储藏失败");
+        }
+
+        public List<GitDiffFile> GetStashDiff(string stashOid) {
+            return this.GetCommitDiff(stashOid);
         }
 
         // Remote network sync (fetch/pull/push) using system git transport so SSH keys & credential helpers work out of the box.
@@ -368,14 +647,18 @@ namespace ZanGit.Core {
             } else {
                 return new GitOpResult(false, "Unsupported remote action: " + action, "");
             }
+            return this.RunGitHelper(args, "Remote " + action + " succeeded", "Remote " + action + " failed");
+        }
+
+        private GitOpResult RunGitHelper(List<string> args, string okMsg, string failMsg) {
             ProcessResult pr = Process.CaptureSafe("git", args, 60000);
             this.store.ReloadPacks();
             this.RefreshMetadata();
-            string combined = pr.Text();
+            string combined = pr.Text().Trim();
             if (pr.Ok()) {
-                return new GitOpResult(true, "Remote " + action + " succeeded", combined.Trim());
+                return new GitOpResult(true, okMsg, combined);
             }
-            return new GitOpResult(false, "Remote " + action + " failed (exit " + Convert.ToString(pr.ExitCode()) + ")", combined.Trim());
+            return new GitOpResult(false, failMsg + " (exit " + Convert.ToString(pr.ExitCode()) + ")", combined);
         }
 
         private static string NormalizeRelPath(string p) {

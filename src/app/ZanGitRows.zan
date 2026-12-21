@@ -23,6 +23,11 @@ public class RepoCardRow : Control {
 
         Flex top = Flex.Row();
         top.AddClass("zgit-row-top");
+
+        Label chkLbl = new Label(it.selected ? "[✓]" : "[ ]");
+        chkLbl.AddClass(it.selected ? "zgit-pill-ok" : "zgit-meta");
+        top.Add(chkLbl);
+
         Label nameLbl = new Label(it.name);
         nameLbl.AddClass("zgit-title grow");
         nameLbl.Grow();
@@ -35,6 +40,9 @@ public class RepoCardRow : Control {
         col.Add(top);
 
         string subTxt = it.branch + (it.headShort != "" ? (" · " + it.headShort) : "");
+        if (it.lastBatchStatus != "") {
+            subTxt = subTxt + " · " + it.lastBatchStatus;
+        }
         Label subLbl = new Label(subTxt);
         subLbl.AddClass("zgit-sub");
         col.Add(subLbl);
@@ -46,8 +54,59 @@ public class RepoCardRow : Control {
 
     public override void OnMeasure(App app) {
         StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
-        prefH = s.HeightOr(app.Scale(50));
-        prefW = app.Scale(220);
+        prefH = s.HeightOr(app.Scale(52));
+        prefW = app.Scale(230);
+    }
+}
+
+public class BatchRepoRow : Control {
+    public RepoSummary item;
+
+    public static Control Of(RepoSummary it) { return new BatchRepoRow(it); }
+
+    public BatchRepoRow(RepoSummary it) {
+        this.InitControl("zgit_batchrow");
+        this.Class = it.selected ? "zgit-row zgit-row-active" : "zgit-row";
+        this.item = it;
+
+        Flex row = Flex.Row();
+        row.AddClass("zgit-commit-line grow");
+        row.Align("center");
+        row.Grow();
+
+        Label chkLbl = new Label(it.selected ? "[✓ 已选]" : "[  未选]");
+        chkLbl.AddClass(it.selected ? "zgit-pill-ok" : "zgit-sha-pill");
+        row.Add(chkLbl);
+
+        Label nameLbl = new Label(it.name);
+        nameLbl.AddClass("zgit-title");
+        row.Add(nameLbl);
+
+        Label brLbl = new Label(it.branch + (it.headShort != "" ? ("@" + it.headShort) : ""));
+        brLbl.AddClass("zgit-ref-pill");
+        row.Add(brLbl);
+
+        string stTxt = it.hasLockFile ? "LOCK 阻塞"
+                     : (it.changeCount > 0 ? ("变更 " + Convert.ToString(it.changeCount) + " (暂存 " + Convert.ToString(it.stagedCount) + ")") : "工作区干净");
+        Label stLbl = new Label(stTxt);
+        stLbl.AddClass(it.hasLockFile ? "zgit-pill-danger" : (it.changeCount > 0 ? "zgit-pill-warn" : "zgit-pill-ok"));
+        row.Add(stLbl);
+
+        string infoTxt = it.lastBatchStatus != "" ? it.lastBatchStatus : (it.remoteUrl != "" ? it.remoteUrl : it.path);
+        Label infoLbl = new Label(infoTxt);
+        infoLbl.AddClass("zgit-meta grow");
+        infoLbl.Grow();
+        row.Add(infoLbl);
+
+        this.Add(row);
+    }
+
+    public override string StyleType() { return "listrow"; }
+
+    public override void OnMeasure(App app) {
+        StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
+        prefH = s.HeightOr(app.Scale(38));
+        prefW = app.Scale(680);
     }
 }
 
@@ -183,6 +242,46 @@ public class BranchRefRow : Control {
         Label shaLbl = new Label(GitOid.Short(it.oid));
         shaLbl.AddClass("zgit-meta");
         row.Add(shaLbl);
+
+        this.Add(row);
+    }
+
+    public override string StyleType() { return "listrow"; }
+
+    public override void OnMeasure(App app) {
+        StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
+        prefH = s.HeightOr(app.Scale(34));
+        prefW = app.Scale(520);
+    }
+}
+
+public class StashRow : Control {
+    public GitStashItem item;
+
+    public static Control Of(GitStashItem it) { return new StashRow(it); }
+
+    public StashRow(GitStashItem it) {
+        this.InitControl("zgit_stashrow");
+        this.Class = "zgit-row";
+        this.item = it;
+
+        Flex row = Flex.Row();
+        row.AddClass("zgit-commit-line grow");
+        row.Align("center");
+        row.Grow();
+
+        Label idxLbl = new Label(it.name);
+        idxLbl.AddClass("zgit-ref-pill");
+        row.Add(idxLbl);
+
+        Label shaLbl = new Label(it.shortOid);
+        shaLbl.AddClass("zgit-sha-pill");
+        row.Add(shaLbl);
+
+        Label msgLbl = new Label(it.message);
+        msgLbl.AddClass("zgit-commit-msg grow");
+        msgLbl.Grow();
+        row.Add(msgLbl);
 
         this.Add(row);
     }

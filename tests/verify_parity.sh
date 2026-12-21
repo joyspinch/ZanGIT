@@ -88,4 +88,42 @@ echo "$LOG_OUT" | grep -q "feat: initial pure-zan commit"
 echo "$LOG_OUT" | grep -q "perf: update readme on feature branch"
 echo "$LOG_OUT" | grep -q "tag: v0.1.0"
 
+echo "=== [4] Pure-Zan Reset, Stash, Lock Cleanup & Multi-Repo Batch ==="
+# Stash push/list/pop parity
+printf "temporary stash change\n" >> "$TMP_REPO/README.md"
+"$ZANGIT" -C "$TMP_REPO" stash push "wip-test"
+STASH_LIST=$("$ZANGIT" -C "$TMP_REPO" stash list)
+echo "$STASH_LIST"
+echo "$STASH_LIST" | grep -q "stash@{0}"
+"$ZANGIT" -C "$TMP_REPO" stash pop
+grep -q "temporary stash change" "$TMP_REPO/README.md"
+
+# Pure-Zan reset --hard parity
+"$ZANGIT" -C "$TMP_REPO" reset --hard HEAD
+if grep -q "temporary stash change" "$TMP_REPO/README.md"; then
+  echo "FAIL: reset --hard did not restore README.md" >&2
+  exit 1
+fi
+git -C "$TMP_REPO" fsck --full --strict
+
+# Stale lock cleanup + multi-repo batch discovery & batch commit
+BATCH_ROOT="/tmp/zangit_batch_test_$$"
+rm -rf "$BATCH_ROOT"
+mkdir -p "$BATCH_ROOT/repo_a" "$BATCH_ROOT/repo_b"
+"$ZANGIT" init "$BATCH_ROOT/repo_a"
+"$ZANGIT" init "$BATCH_ROOT/repo_b"
+printf "[user]\n\tname = Batch Bot\n\temail = bot@zangit.local\n" >> "$BATCH_ROOT/repo_a/.git/config"
+printf "[user]\n\tname = Batch Bot\n\temail = bot@zangit.local\n" >> "$BATCH_ROOT/repo_b/.git/config"
+printf "alpha\n" > "$BATCH_ROOT/repo_a/a.txt"
+touch "$BATCH_ROOT/repo_a/.git/index.lock"
+LOCK_OUT=$("$ZANGIT" batch "$BATCH_ROOT" clean-locks)
+echo "$LOCK_OUT"
+echo "$LOCK_OUT" | grep -q "\[OK\] repo_a"
+BATCH_COMMIT=$("$ZANGIT" batch "$BATCH_ROOT" commit "chore: batch commit dirty repos")
+echo "$BATCH_COMMIT"
+echo "$BATCH_COMMIT" | grep -q "\[OK\] repo_a"
+echo "$BATCH_COMMIT" | grep -q "\[SKIP\] repo_b"
+git -C "$BATCH_ROOT/repo_a" fsck --full --strict
+rm -rf "$BATCH_ROOT"
+
 echo "ALL PARITY CHECKS PASSED!"

@@ -211,4 +211,50 @@ namespace ZanGit.Core {
             this.output = outText;
         }
     }
+
+    public class GitStashItem {
+        public int index;
+        public string name;      // e.g. "stash@{0}"
+        public string oid;
+        public string shortOid;
+        public string message;
+
+        public GitStashItem(int idx, string o, string msg) {
+            this.index = idx;
+            this.name = "stash@{" + Convert.ToString(idx) + "}";
+            this.oid = o;
+            this.shortOid = GitOid.Short(o);
+            this.message = msg;
+        }
+    }
+
+    public class GitRemoteInfo {
+        public string name;
+        public string url;
+
+        public GitRemoteInfo(string n, string u) {
+            this.name = n;
+            this.url = u;
+        }
+    }
+
+    public class GitBatchReportItem {
+        public string repoPath;
+        public string repoName;
+        public string branch;
+        public bool ok;
+        public bool skipped;
+        public string message;
+        public string detail;
+
+        public GitBatchReportItem(string path, string name, string br, bool success, bool skip, string msg, string det) {
+            this.repoPath = path;
+            this.repoName = name;
+            this.branch = br;
+            this.ok = success;
+            this.skipped = skip;
+            this.message = msg;
+            this.detail = det;
+        }
+    }
 }

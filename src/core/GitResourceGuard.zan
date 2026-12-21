@@ -10,8 +10,13 @@ namespace ZanGit.Core {
         public string branch;
         public string headShort;
         public int changeCount;
+        public int stagedCount;
+        public int unstagedCount;
+        public string remoteUrl;
         public bool hasLockFile;
         public bool active;
+        public bool selected;
+        public string lastBatchStatus;
 
         public RepoSummary(string p, string n) {
             this.path = p;
@@ -19,8 +24,13 @@ namespace ZanGit.Core {
             this.branch = "-";
             this.headShort = "";
             this.changeCount = 0;
+            this.stagedCount = 0;
+            this.unstagedCount = 0;
+            this.remoteUrl = "";
             this.hasLockFile = false;
             this.active = false;
+            this.selected = false;
+            this.lastBatchStatus = "";
         }
     }
 
@@ -38,10 +48,11 @@ namespace ZanGit.Core {
         }
     }
 
-    // AI-Era Resource Guard: detects rogue official git helper storms (git-gc, git-repack, git-fsmonitor),
-    // stale .git/index.lock files, and discovers multi-repo workspaces with minimal disk I/O.
+    // AI-Era Resource Guard & Multi-Repo Batch Engine:
+    // - Discovers multi-repo workspaces with minimal disk I/O
+    // - Executes batch status / fetch / pull / push / commit / checkout / stash / lock-cleanup across N repos
+    // - Detects rogue official git helper storms (git-gc, git-repack, git-fsmonitor) and stale .git/*.lock files
     public class GitResourceGuard {
-        // Fast multi-repo discovery under a parent directory (e.g., ~/Desktop or zan-packages-split).
         public static List<string> DiscoverRepositories(string rootDir, int maxDepth) {
             List<string> found = new List<string>();
             if (rootDir == null || rootDir.Trim().Length == 0 || !Directory.Exists(rootDir)) {
@@ -53,7 +64,7 @@ namespace ZanGit.Core {
         }
 
         private static void ScanForRepos(string dir, int depth, int maxDepth, List<string> found) {
-            if (found.Count >= 200) { return; }
+            if (found.Count >= 300) { return; }
             string dotGit = Path.Combine(dir, ".git");
             if (Directory.Exists(dotGit) || File.Exists(dotGit)) {
                 found.Add(dir);
@@ -72,7 +83,6 @@ namespace ZanGit.Core {
             }
         }
 
-        // Check for stale .git/index.lock or HEAD.lock left behind by concurrent AI agents / crashed git processes.
         public static List<string> CheckLockFiles(string gitDir) {
             List<string> locks = new List<string>();
             if (gitDir == null || gitDir == "") { return locks; }
@@ -94,7 +104,6 @@ namespace ZanGit.Core {
             return locks;
         }
 
-        // Inspect active host git* helper processes (git-gc, git-repack, git-fsmonitor--daemon, git-pack-objects, etc.)
         public static List<GitProcessInfo> ScanHostGitProcesses() {
             List<GitProcessInfo> list = new List<GitProcessInfo>();
             List<string> args = new List<string>();
@@ -107,7 +116,6 @@ namespace ZanGit.Core {
             while (i < lines.Count) {
                 string line = lines[i].Trim();
                 if (line.Length > 0 && (line.IndexOf("/git") >= 0 || line.IndexOf(" git") >= 0 || line.IndexOf("git-") >= 0)) {
-                    // Exclude ZanGIT itself
                     if (line.IndexOf("ZanGIT") < 0 && line.IndexOf("zangit-cli") < 0) {
                         GitProcessInfo info = GitResourceGuard.ParsePsLine(line);
                         if (info != null) { list.Add(info); }
@@ -145,8 +153,85 @@ namespace ZanGit.Core {
             s.name = Path.GetFileName(repo.workDir);
             s.branch = repo.currentBranch != "" ? repo.currentBranch : "-";
             s.headShort = GitOid.Short(repo.headOid);
-            s.hasLockFile = File.Exists(Path.Combine(repo.gitDir, "index.lock"));
+            s.hasLockFile = GitResourceGuard.CheckLockFiles(repo.gitDir).Count > 0;
+            List<GitRemoteInfo> rems = repo.GetRemotes();
+            if (rems.Count > 0) { s.remoteUrl = rems[0].url; }
             return s;
+        }
+
+        public static RepoSummary ProbeRepoDetailed(string repoPath) {
+            RepoSummary s = GitResourceGuard.ProbeRepoQuick(repoPath);
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return s; }
+            List<GitStatusItem> st = repo.GetStatus();
+            s.changeCount = st.Count;
+            int staged = 0;
+            int unstaged = 0;
+            int i = 0;
+            while (i < st.Count) {
+                if (st[i].IsStaged()) { staged = staged + 1; }
+                if (st[i].IsUnstaged()) { unstaged = unstaged + 1; }
+                i = i + 1;
+            }
+            s.stagedCount = staged;
+            s.unstagedCount = unstaged;
+            return s;
+        }
+
+        // Batch execute across multiple repositories:
+        // action: "status", "fetch", "pull", "push", "commit", "checkout", "clean-locks", "stash-push"
+        public static List<GitBatchReportItem> BatchExecute(List<string> repoPaths, string action, string arg1) {
+            List<GitBatchReportItem> reports = new List<GitBatchReportItem>();
+            int i = 0;
+            while (i < repoPaths.Count) {
+                string rp = repoPaths[i];
+                string rName = Path.GetFileName(rp);
+                GitRepository repo = GitRepository.Open(rp);
+                if (repo == null) {
+                    reports.Add(new GitBatchReportItem(rp, rName, "-", false, false, "无效 Git 仓库", rp));
+                    i = i + 1;
+                    continue;
+                }
+                string br = repo.currentBranch != "" ? repo.currentBranch : "-";
+                if (action == "status") {
+                    List<GitStatusItem> st = repo.GetStatus();
+                    List<string> locks = GitResourceGuard.CheckLockFiles(repo.gitDir);
+                    string msg = st.Count > 0 ? (Convert.ToString(st.Count) + " 项变更") : "工作区干净";
+                    if (locks.Count > 0) { msg = msg + " · 发现 " + Convert.ToString(locks.Count) + " 个锁"; }
+                    reports.Add(new GitBatchReportItem(repo.workDir, rName, br, true, false, msg, ""));
+                } else if (action == "fetch" || action == "pull" || action == "push") {
+                    GitOpResult r = repo.RemoteSync(action);
+                    reports.Add(new GitBatchReportItem(repo.workDir, rName, br, r.ok, false, r.ok ? (action + " 成功") : (action + " 失败"), r.output));
+                } else if (action == "commit") {
+                    List<GitStatusItem> st = repo.GetStatus();
+                    if (st.Count == 0) {
+                        reports.Add(new GitBatchReportItem(repo.workDir, rName, br, true, true, "跳过（无变更）", ""));
+                    } else {
+                        repo.StageAll();
+                        GitOpResult cr = repo.Commit(arg1, false);
+                        reports.Add(new GitBatchReportItem(repo.workDir, rName, br, cr.ok, false, cr.message, cr.output));
+                    }
+                } else if (action == "checkout") {
+                    GitOpResult co = repo.CheckoutBranch(arg1);
+                    reports.Add(new GitBatchReportItem(repo.workDir, rName, co.ok ? arg1 : br, co.ok, false, co.message, co.output));
+                } else if (action == "clean-locks") {
+                    GitOpResult cl = repo.CleanLockFiles();
+                    bool skipped = cl.output == "0";
+                    reports.Add(new GitBatchReportItem(repo.workDir, rName, br, cl.ok, skipped, cl.message, ""));
+                } else if (action == "stash-push") {
+                    List<GitStatusItem> st = repo.GetStatus();
+                    if (st.Count == 0) {
+                        reports.Add(new GitBatchReportItem(repo.workDir, rName, br, true, true, "跳过（无变更）", ""));
+                    } else {
+                        GitOpResult sr = repo.StashPush(arg1, true);
+                        reports.Add(new GitBatchReportItem(repo.workDir, rName, br, sr.ok, false, sr.message, sr.output));
+                    }
+                } else {
+                    reports.Add(new GitBatchReportItem(repo.workDir, rName, br, false, false, "未知批量操作: " + action, ""));
+                }
+                i = i + 1;
+            }
+            return reports;
         }
     }
 }
