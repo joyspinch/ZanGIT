@@ -1,0 +1,50 @@
+using System;
+using Zan.IO.Compression;
+
+namespace ZanGit.Core {
+    // Zlib framing wrapper (RFC 1950) over Zan.IO.Compression.Deflate.
+    public class GitZlib {
+        public static byte[] Decompress(byte[] src, int offset, int maxLen, int maxOut) {
+            int consumed = 0;
+            return GitZlib.DecompressConsumed(src, offset, maxLen, maxOut, ref consumed);
+        }
+
+        public static byte[] DecompressConsumed(byte[] src, int offset, int maxLen, int maxOut, ref int consumed) {
+            consumed = 0;
+            if (src == null || offset < 0 || maxLen < 2 || offset + 2 > src.Length) {
+                return null;
+            }
+            int avail = src.Length - offset;
+            if (maxLen > avail) { maxLen = avail; }
+            if (maxLen < 2) { return null; }
+
+            int cmf = src[offset] & 255;
+            int flg = src[offset + 1] & 255;
+            // CM == 8 (deflate) and (cmf*256 + flg) % 31 == 0
+            if ((cmf & 15) != 8 || ((cmf * 256 + flg) % 31) != 0) {
+                return null;
+            }
+            int dataStart = offset + 2;
+            if ((flg & 32) != 0) {
+                // FDICT preset dictionary (4 bytes)
+                if (maxLen < 6) { return null; }
+                dataStart = dataStart + 4;
+            }
+            int deflateMax = (offset + maxLen) - dataStart;
+            if (deflateMax <= 0) { return null; }
+
+            int deflateConsumed = 0;
+            byte[] outBytes = Deflate.InflateConsumed(src, dataStart, deflateMax, maxOut, ref deflateConsumed);
+            if (outBytes == null) { return null; }
+
+            // Zlib trailer is 4-byte Adler32 after raw deflate stream
+            consumed = (dataStart - offset) + deflateConsumed + 4;
+            return outBytes;
+        }
+
+        public static byte[] Compress(byte[] data, int level) {
+            if (data == null) { return Deflate.ZlibCompress(new byte[0], level); }
+            return Deflate.ZlibCompress(data, level);
+        }
+    }
+}

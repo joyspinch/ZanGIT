@@ -1,0 +1,328 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using Zan.Security.Cryptography;
+
+namespace ZanGit.Core {
+    // Native Git DIRC index (v2/v3/v4 reader + v2 writer) and hierarchical Git Tree builder.
+    public class GitIndex {
+        public string indexPath;
+        public List<GitIndexEntry> entries;
+        public Dictionary<string, GitIndexEntry> byPath;
+
+        public GitIndex(string gitDir) {
+            this.indexPath = Path.Combine(gitDir, "index");
+            this.entries = new List<GitIndexEntry>();
+            this.byPath = new Dictionary<string, GitIndexEntry>();
+        }
+
+        public void Load() {
+            this.entries.Clear();
+            this.byPath.Clear();
+            if (!File.Exists(this.indexPath)) { return; }
+            byte[] data = File.ReadAllBytes(this.indexPath);
+            if (data == null || data.Length < 12) { return; }
+            // Magic "DIRC"
+            if (data[0] != 68 || data[1] != 73 || data[2] != 82 || data[3] != 67) {
+                return;
+            }
+            int version = GitPackReader.ReadU32BE(data, 4);
+            int count = GitPackReader.ReadU32BE(data, 8);
+            if (version < 2 || version > 4 || count < 0) { return; }
+
+            int pos = 12;
+            string prevPath = "";
+            int idx = 0;
+            while (idx < count && pos + 62 <= data.Length) {
+                int entryStart = pos;
+                GitIndexEntry e = new GitIndexEntry();
+                e.ctimeSec = (long)(uint)GitPackReader.ReadU32BE(data, pos);
+                e.ctimeNano = (long)(uint)GitPackReader.ReadU32BE(data, pos + 4);
+                e.mtimeSec = (long)(uint)GitPackReader.ReadU32BE(data, pos + 8);
+                e.mtimeNano = (long)(uint)GitPackReader.ReadU32BE(data, pos + 12);
+                e.dev = GitPackReader.ReadU32BE(data, pos + 16);
+                e.ino = GitPackReader.ReadU32BE(data, pos + 20);
+                e.mode = GitPackReader.ReadU32BE(data, pos + 24);
+                e.uid = GitPackReader.ReadU32BE(data, pos + 28);
+                e.gid = GitPackReader.ReadU32BE(data, pos + 32);
+                e.fileSize = GitPackReader.ReadU32BE(data, pos + 36);
+                e.oid = GitOid.BytesToHex(data, pos + 40);
+                int flags = ((data[pos + 60] & 255) << 8) | (data[pos + 61] & 255);
+                e.flags = flags;
+                pos = pos + 62;
+
+                if (version >= 3 && (flags & 0x4000) != 0) {
+                    if (pos + 2 > data.Length) { break; }
+                    pos = pos + 2;
+                }
+
+                if (version == 4) {
+                    int strip = GitIndex.ReadVarintOffset(data, ref pos);
+                    int nul = pos;
+                    while (nul < data.Length && data[nul] != 0) { nul = nul + 1; }
+                    byte[] sufB = new byte[nul - pos];
+                    if (nul > pos) { Buffer.BlockCopy(data, pos, sufB, 0, nul - pos); }
+                    string suffix = Encoding.UTF8.GetString(sufB);
+                    int keep = prevPath.Length - strip;
+                    if (keep < 0) { keep = 0; }
+                    string full = (keep > 0 ? prevPath.Substring(0, keep) : "") + suffix;
+                    e.path = full;
+                    prevPath = full;
+                    pos = nul + 1;
+                } else {
+                    int nul = pos;
+                    while (nul < data.Length && data[nul] != 0) { nul = nul + 1; }
+                    byte[] pathB = new byte[nul - pos];
+                    if (nul > pos) { Buffer.BlockCopy(data, pos, pathB, 0, nul - pos); }
+                    e.path = Encoding.UTF8.GetString(pathB);
+                    prevPath = e.path;
+                    int lenBeforeNul = nul - entryStart;
+                    int paddedLen = ((lenBeforeNul + 8) >> 3) << 3;
+                    pos = entryStart + paddedLen;
+                }
+
+                // Keep stage 0 entries in primary map (or first seen)
+                int stage = (flags >> 12) & 3;
+                if (stage == 0 || !this.byPath.ContainsKey(e.path)) {
+                    this.byPath[e.path] = e;
+                }
+                this.entries.Add(e);
+                idx = idx + 1;
+            }
+        }
+
+        private static int ReadVarintOffset(byte[] data, ref int pos) {
+            if (pos >= data.Length) { return 0; }
+            int c = data[pos] & 255;
+            pos = pos + 1;
+            int val = c & 127;
+            while ((c & 128) != 0 && pos < data.Length) {
+                c = data[pos] & 255;
+                pos = pos + 1;
+                val = ((val + 1) << 7) | (c & 127);
+            }
+            return val;
+        }
+
+        public void SetEntry(GitIndexEntry entry) {
+            if (entry == null || entry.path == "") { return; }
+            this.byPath[entry.path] = entry;
+            int i = 0;
+            while (i < this.entries.Count) {
+                if (this.entries[i].path == entry.path) {
+                    this.entries[i] = entry;
+                    return;
+                }
+                i = i + 1;
+            }
+            this.entries.Add(entry);
+        }
+
+        public bool RemovePath(string relPath) {
+            if (!this.byPath.ContainsKey(relPath)) { return false; }
+            this.byPath.Remove(relPath);
+            int i = 0;
+            while (i < this.entries.Count) {
+                if (this.entries[i].path == relPath) {
+                    this.entries.RemoveAt(i);
+                    return true;
+                }
+                i = i + 1;
+            }
+            return true;
+        }
+
+        public void Save() {
+            GitIndex.SortEntriesByPath(this.entries);
+
+            // Calculate total output size first for single allocation
+            int totalSize = 12;
+            int i = 0;
+            while (i < this.entries.Count) {
+                byte[] pb = Encoding.UTF8.GetBytes(this.entries[i].path);
+                int entryLen = ((62 + pb.Length + 8) >> 3) << 3;
+                totalSize = totalSize + entryLen;
+                i = i + 1;
+            }
+            byte[] buf = new byte[totalSize + 20];
+            buf[0] = 68; buf[1] = 73; buf[2] = 82; buf[3] = 67; // DIRC
+            GitIndex.WriteU32BE(buf, 4, 2); // version 2
+            GitIndex.WriteU32BE(buf, 8, this.entries.Count);
+
+            int pos = 12;
+            i = 0;
+            while (i < this.entries.Count) {
+                GitIndexEntry e = this.entries[i];
+                GitIndex.WriteU32BE(buf, pos, (int)e.ctimeSec);
+                GitIndex.WriteU32BE(buf, pos + 4, (int)e.ctimeNano);
+                GitIndex.WriteU32BE(buf, pos + 8, (int)e.mtimeSec);
+                GitIndex.WriteU32BE(buf, pos + 12, (int)e.mtimeNano);
+                GitIndex.WriteU32BE(buf, pos + 16, e.dev);
+                GitIndex.WriteU32BE(buf, pos + 20, e.ino);
+                GitIndex.WriteU32BE(buf, pos + 24, e.mode);
+                GitIndex.WriteU32BE(buf, pos + 28, e.uid);
+                GitIndex.WriteU32BE(buf, pos + 32, e.gid);
+                GitIndex.WriteU32BE(buf, pos + 36, e.fileSize);
+                byte[] oidB = GitOid.HexToBytes(e.oid);
+                Buffer.BlockCopy(oidB, 0, buf, pos + 40, 20);
+                byte[] pb = Encoding.UTF8.GetBytes(e.path);
+                int nameLen = pb.Length < 4095 ? pb.Length : 4095;
+                buf[pos + 60] = (byte)((nameLen >> 8) & 255);
+                buf[pos + 61] = (byte)(nameLen & 255);
+                if (pb.Length > 0) {
+                    Buffer.BlockCopy(pb, 0, buf, pos + 62, pb.Length);
+                }
+                int entryLen = ((62 + pb.Length + 8) >> 3) << 3;
+                pos = pos + entryLen;
+                i = i + 1;
+            }
+
+            byte[] sha = Sha1.HashBytes(buf, totalSize);
+            Buffer.BlockCopy(sha, 0, buf, totalSize, 20);
+
+            string lockPath = this.indexPath + ".lock";
+            File.WriteAllBytes(lockPath, buf);
+            File.Move(lockPath, this.indexPath, true);
+        }
+
+        // Build hierarchical Git tree objects from current index entries and return root tree OID.
+        public string WriteTree(GitObjectStore store) {
+            GitIndex.SortEntriesByPath(this.entries);
+            return GitIndex.WriteSubTree(store, this.entries, "");
+        }
+
+        private static string WriteSubTree(GitObjectStore store, List<GitIndexEntry> allEntries, string prefix) {
+            List<GitTreeEntry> treeItems = new List<GitTreeEntry>();
+            HashSet<string> seenDirs = new HashSet<string>();
+
+            int i = 0;
+            while (i < allEntries.Count) {
+                GitIndexEntry e = allEntries[i];
+                if (prefix == "" || e.path.StartsWith(prefix)) {
+                    string rel = prefix == "" ? e.path : e.path.Substring(prefix.Length);
+                    int slash = rel.IndexOf("/");
+                    if (slash < 0) {
+                        string modeStr = e.mode == 33261 ? "100755" : (e.mode == 40960 ? "120000" : "100644");
+                        treeItems.Add(new GitTreeEntry(modeStr, rel, e.oid));
+                    } else {
+                        string dirName = rel.Substring(0, slash);
+                        if (seenDirs.Add(dirName)) {
+                            string subPrefix = prefix + dirName + "/";
+                            string subTreeOid = GitIndex.WriteSubTree(store, allEntries, subPrefix);
+                            treeItems.Add(new GitTreeEntry("40000", dirName, subTreeOid));
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+
+            // Git tree sort order: directories sort as if suffixed with '/'
+            GitIndex.SortTreeEntries(treeItems);
+
+            int totalBytes = 0;
+            i = 0;
+            while (i < treeItems.Count) {
+                GitTreeEntry t = treeItems[i];
+                byte[] mb = Encoding.UTF8.GetBytes(t.mode);
+                byte[] nb = Encoding.UTF8.GetBytes(t.name);
+                totalBytes = totalBytes + mb.Length + 1 + nb.Length + 1 + 20;
+                i = i + 1;
+            }
+
+            byte[] raw = new byte[totalBytes];
+            int pos = 0;
+            i = 0;
+            while (i < treeItems.Count) {
+                GitTreeEntry t = treeItems[i];
+                byte[] mb = Encoding.UTF8.GetBytes(t.mode);
+                byte[] nb = Encoding.UTF8.GetBytes(t.name);
+                Buffer.BlockCopy(mb, 0, raw, pos, mb.Length);
+                pos = pos + mb.Length;
+                raw[pos] = 32; // ' '
+                pos = pos + 1;
+                Buffer.BlockCopy(nb, 0, raw, pos, nb.Length);
+                pos = pos + nb.Length;
+                raw[pos] = 0; // '\0'
+                pos = pos + 1;
+                byte[] ob = GitOid.HexToBytes(t.oid);
+                Buffer.BlockCopy(ob, 0, raw, pos, 20);
+                pos = pos + 20;
+                i = i + 1;
+            }
+            return store.WriteObject("tree", raw);
+        }
+
+        private static void SortTreeEntries(List<GitTreeEntry> list) {
+            int n = list.Count;
+            if (n <= 1) { return; }
+            // Insertion sort (fast on nearly-sorted directory entries)
+            int i = 1;
+            while (i < n) {
+                GitTreeEntry cur = list[i];
+                string curKey = cur.isDir ? (cur.name + "/") : cur.name;
+                int j = i - 1;
+                while (j >= 0) {
+                    GitTreeEntry prev = list[j];
+                    string prevKey = prev.isDir ? (prev.name + "/") : prev.name;
+                    if (GitIndex.CompareUtf8(prevKey, curKey) > 0) {
+                        list[j + 1] = prev;
+                        j = j - 1;
+                    } else {
+                        break;
+                    }
+                }
+                list[j + 1] = cur;
+                i = i + 1;
+            }
+        }
+
+        public static void SortEntriesByPath(List<GitIndexEntry> list) {
+            int n = list.Count;
+            if (n <= 1) { return; }
+            GitIndex.QuickSortEntries(list, 0, n - 1);
+        }
+
+        private static void QuickSortEntries(List<GitIndexEntry> list, int lo, int hi) {
+            if (lo >= hi) { return; }
+            int i = lo;
+            int j = hi;
+            string pivot = list[lo + ((hi - lo) >> 1)].path;
+            while (i <= j) {
+                while (GitIndex.CompareUtf8(list[i].path, pivot) < 0) { i = i + 1; }
+                while (GitIndex.CompareUtf8(list[j].path, pivot) > 0) { j = j - 1; }
+                if (i <= j) {
+                    GitIndexEntry tmp = list[i];
+                    list[i] = list[j];
+                    list[j] = tmp;
+                    i = i + 1;
+                    j = j - 1;
+                }
+            }
+            if (lo < j) { GitIndex.QuickSortEntries(list, lo, j); }
+            if (i < hi) { GitIndex.QuickSortEntries(list, i, hi); }
+        }
+
+        public static int CompareUtf8(string a, string b) {
+            int la = a.Length;
+            int lb = b.Length;
+            int minLen = la < lb ? la : lb;
+            int i = 0;
+            while (i < minLen) {
+                int ca = a[i] & 255;
+                int cb = b[i] & 255;
+                if (ca != cb) { return ca < cb ? -1 : 1; }
+                i = i + 1;
+            }
+            if (la == lb) { return 0; }
+            return la < lb ? -1 : 1;
+        }
+
+        private static void WriteU32BE(byte[] buf, int off, int v) {
+            buf[off] = (byte)((v >> 24) & 255);
+            buf[off + 1] = (byte)((v >> 16) & 255);
+            buf[off + 2] = (byte)((v >> 8) & 255);
+            buf[off + 3] = (byte)(v & 255);
+        }
+    }
+}

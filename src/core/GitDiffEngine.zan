@@ -1,0 +1,367 @@
+using System;
+using System.Text;
+using System.Collections.Generic;
+
+namespace ZanGit.Core {
+    // Pure Zan high-performance Myers O((N+M)D) line diff engine with unified hunk formatting.
+    public class GitDiffEngine {
+        public static bool IsBinary(byte[] data) {
+            if (data == null || data.Length == 0) { return false; }
+            int limit = data.Length < 8000 ? data.Length : 8000;
+            int i = 0;
+            while (i < limit) {
+                if (data[i] == 0) { return true; }
+                i = i + 1;
+            }
+            return false;
+        }
+
+        public static List<string> SplitLines(string text) {
+            List<string> lines = new List<string>();
+            if (text == null || text.Length == 0) { return lines; }
+            int n = text.Length;
+            int start = 0;
+            int i = 0;
+            while (i < n) {
+                int c = text[i] & 255;
+                if (c == 10) {
+                    int end = i;
+                    if (end > start && (text[end - 1] & 255) == 13) { end = end - 1; }
+                    lines.Add(text.Substring(start, end - start));
+                    start = i + 1;
+                }
+                i = i + 1;
+            }
+            if (start < n) {
+                int end = n;
+                if (end > start && (text[end - 1] & 255) == 13) { end = end - 1; }
+                lines.Add(text.Substring(start, end - start));
+            }
+            return lines;
+        }
+
+        public static GitDiffFile DiffBytes(string path, string status, byte[] oldBytes, byte[] newBytes) {
+            GitDiffFile df = new GitDiffFile(path, status);
+            if (GitDiffEngine.IsBinary(oldBytes) || GitDiffEngine.IsBinary(newBytes)) {
+                df.isBinary = true;
+                df.lines.Add(new GitDiffLine("M", 0, 0, "Binary files differ"));
+                return df;
+            }
+            string oldText = (oldBytes != null && oldBytes.Length > 0) ? Encoding.UTF8.GetString(oldBytes) : "";
+            string newText = (newBytes != null && newBytes.Length > 0) ? Encoding.UTF8.GetString(newBytes) : "";
+            return GitDiffEngine.DiffTexts(path, status, oldText, newText);
+        }
+
+        public static GitDiffFile DiffTexts(string path, string status, string oldText, string newText) {
+            GitDiffFile df = new GitDiffFile(path, status);
+            List<string> a = GitDiffEngine.SplitLines(oldText);
+            List<string> b = GitDiffEngine.SplitLines(newText);
+            int n = a.Count;
+            int m = b.Count;
+
+            // Fast common prefix / suffix trim
+            int prefix = 0;
+            while (prefix < n && prefix < m && a[prefix] == b[prefix]) {
+                prefix = prefix + 1;
+            }
+            int suffix = 0;
+            while (suffix < (n - prefix) && suffix < (m - prefix) && a[n - 1 - suffix] == b[m - 1 - suffix]) {
+                suffix = suffix + 1;
+            }
+
+            int midN = n - prefix - suffix;
+            int midM = m - prefix - suffix;
+
+            List<GitDiffLine> rawOps = new List<GitDiffLine>();
+            int pi = 0;
+            while (pi < prefix) {
+                rawOps.Add(new GitDiffLine(" ", pi + 1, pi + 1, a[pi]));
+                pi = pi + 1;
+            }
+
+            if (midN == 0 && midM > 0) {
+                int j = 0;
+                while (j < midM) {
+                    rawOps.Add(new GitDiffLine("+", 0, prefix + j + 1, b[prefix + j]));
+                    df.added = df.added + 1;
+                    j = j + 1;
+                }
+            } else if (midM == 0 && midN > 0) {
+                int i = 0;
+                while (i < midN) {
+                    rawOps.Add(new GitDiffLine("-", prefix + i + 1, 0, a[prefix + i]));
+                    df.deleted = df.deleted + 1;
+                    i = i + 1;
+                }
+            } else if (midN > 0 && midM > 0) {
+                int maxD = midN + midM;
+                // Bound Myers trace memory for giant generated files; fall back to clean replace block
+                if (maxD > 2000) {
+                    int i = 0;
+                    while (i < midN) {
+                        rawOps.Add(new GitDiffLine("-", prefix + i + 1, 0, a[prefix + i]));
+                        df.deleted = df.deleted + 1;
+                        i = i + 1;
+                    }
+                    int j = 0;
+                    while (j < midM) {
+                        rawOps.Add(new GitDiffLine("+", 0, prefix + j + 1, b[prefix + j]));
+                        df.added = df.added + 1;
+                        j = j + 1;
+                    }
+                } else {
+                    GitDiffEngine.MyersCore(a, b, prefix, midN, midM, rawOps, df);
+                }
+            }
+
+            int si = 0;
+            while (si < suffix) {
+                int oi = n - suffix + si;
+                int ni = m - suffix + si;
+                rawOps.Add(new GitDiffLine(" ", oi + 1, ni + 1, a[oi]));
+                si = si + 1;
+            }
+
+            GitDiffEngine.BuildUnifiedHunks(rawOps, 3, df.lines);
+            return df;
+        }
+
+        private static void MyersCore(List<string> a, List<string> b, int prefix, int n, int m,
+                                      List<GitDiffLine> rawOps, GitDiffFile df) {
+            int max = n + m;
+            int offset = max;
+            int vLen = 2 * max + 1;
+            int[] v = new int[vLen];
+            List<int[]> trace = new List<int[]>();
+
+            int d = 0;
+            bool found = false;
+            while (d <= max && !found) {
+                int[] snap = new int[vLen];
+                Array.Copy(v, 0, snap, 0, vLen);
+                trace.Add(snap);
+
+                int k = -d;
+                while (k <= d) {
+                    int x = 0;
+                    if (k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1])) {
+                        x = v[offset + k + 1];
+                    } else {
+                        x = v[offset + k - 1] + 1;
+                    }
+                    int y = x - k;
+                    while (x < n && y < m && a[prefix + x] == b[prefix + y]) {
+                        x = x + 1;
+                        y = y + 1;
+                    }
+                    v[offset + k] = x;
+                    if (x >= n && y >= m) {
+                        found = true;
+                        break;
+                    }
+                    k = k + 2;
+                }
+                if (!found) { d = d + 1; }
+            }
+
+            // Backtrack edit script
+            List<GitDiffLine> rev = new List<GitDiffLine>();
+            int cx = n;
+            int cy = m;
+            int step = trace.Count - 1;
+            while (step >= 0 && (cx > 0 || cy > 0)) {
+                int[] prevV = trace[step];
+                int k = cx - cy;
+                int prevK = 0;
+                if (k == -step || (k != step && prevV[offset + k - 1] < prevV[offset + k + 1])) {
+                    prevK = k + 1;
+                } else {
+                    prevK = k - 1;
+                }
+                int prevX = prevV[offset + prevK];
+                int prevY = prevX - prevK;
+
+                while (cx > prevX && cy > prevY) {
+                    rev.Add(new GitDiffLine(" ", prefix + cx, prefix + cy, a[prefix + cx - 1]));
+                    cx = cx - 1;
+                    cy = cy - 1;
+                }
+                if (step > 0) {
+                    if (cx == prevX) {
+                        rev.Add(new GitDiffLine("+", 0, prefix + cy, b[prefix + cy - 1]));
+                        df.added = df.added + 1;
+                        cy = cy - 1;
+                    } else {
+                        rev.Add(new GitDiffLine("-", prefix + cx, 0, a[prefix + cx - 1]));
+                        df.deleted = df.deleted + 1;
+                        cx = cx - 1;
+                    }
+                }
+                step = step - 1;
+            }
+            while (cx > 0 && cy > 0) {
+                rev.Add(new GitDiffLine(" ", prefix + cx, prefix + cy, a[prefix + cx - 1]));
+                cx = cx - 1;
+                cy = cy - 1;
+            }
+
+            int ri = rev.Count - 1;
+            while (ri >= 0) {
+                rawOps.Add(rev[ri]);
+                ri = ri - 1;
+            }
+        }
+
+        private static void BuildUnifiedHunks(List<GitDiffLine> rawOps, int context, List<GitDiffLine> outLines) {
+            int total = rawOps.Count;
+            int i = 0;
+            while (i < total) {
+                if (rawOps[i].kind == " ") {
+                    i = i + 1;
+                    continue;
+                }
+                int hunkStart = i - context;
+                if (hunkStart < 0) { hunkStart = 0; }
+                int hunkEnd = i;
+                int j = i;
+                while (j < total) {
+                    if (rawOps[j].kind != " ") {
+                        hunkEnd = j + context;
+                        if (hunkEnd >= total) { hunkEnd = total - 1; }
+                    } else if (j > hunkEnd) {
+                        break;
+                    }
+                    j = j + 1;
+                }
+
+                int oldStart = 0;
+                int oldCount = 0;
+                int newStart = 0;
+                int newCount = 0;
+                int k = hunkStart;
+                while (k <= hunkEnd) {
+                    GitDiffLine dl = rawOps[k];
+                    if (dl.kind != "+") {
+                        if (oldStart == 0) { oldStart = dl.oldLine; }
+                        oldCount = oldCount + 1;
+                    }
+                    if (dl.kind != "-") {
+                        if (newStart == 0) { newStart = dl.newLine; }
+                        newCount = newCount + 1;
+                    }
+                    k = k + 1;
+                }
+                string hdr = "@@ -" + Convert.ToString(oldStart) + "," + Convert.ToString(oldCount) +
+                             " +" + Convert.ToString(newStart) + "," + Convert.ToString(newCount) + " @@";
+                outLines.Add(new GitDiffLine("@", oldStart, newStart, hdr));
+                k = hunkStart;
+                while (k <= hunkEnd) {
+                    outLines.Add(rawOps[k]);
+                    k = k + 1;
+                }
+                i = hunkEnd + 1;
+            }
+        }
+
+        public static List<GitDiffFile> DiffTrees(GitObjectStore store, string oldTreeOid, string newTreeOid) {
+            Dictionary<string, GitTreeEntry> oldMap = new Dictionary<string, GitTreeEntry>();
+            Dictionary<string, GitTreeEntry> newMap = new Dictionary<string, GitTreeEntry>();
+            if (oldTreeOid != null && oldTreeOid.Length == 40) {
+                store.FlattenTree(oldTreeOid, "", oldMap);
+            }
+            if (newTreeOid != null && newTreeOid.Length == 40) {
+                store.FlattenTree(newTreeOid, "", newMap);
+            }
+
+            List<string> allPaths = new List<string>();
+            HashSet<string> seen = new HashSet<string>();
+            foreach (string k in newMap.Keys) {
+                if (seen.Add(k)) { allPaths.Add(k); }
+            }
+            foreach (string k in oldMap.Keys) {
+                if (seen.Add(k)) { allPaths.Add(k); }
+            }
+            GitDiffEngine.SortStrings(allPaths);
+
+            List<GitDiffFile> result = new List<GitDiffFile>();
+            int i = 0;
+            while (i < allPaths.Count) {
+                string p = allPaths[i];
+                GitTreeEntry oe = null;
+                GitTreeEntry ne = null;
+                bool hasOld = oldMap.TryGetValue(p, out oe);
+                bool hasNew = newMap.TryGetValue(p, out ne);
+                if (hasOld && hasNew) {
+                    if (oe.oid != ne.oid) {
+                        byte[] ob = store.ReadBlobBytes(oe.oid);
+                        byte[] nb = store.ReadBlobBytes(ne.oid);
+                        result.Add(GitDiffEngine.DiffBytes(p, "M", ob, nb));
+                    }
+                } else if (hasNew) {
+                    byte[] nb = store.ReadBlobBytes(ne.oid);
+                    result.Add(GitDiffEngine.DiffBytes(p, "A", new byte[0], nb));
+                } else if (hasOld) {
+                    byte[] ob = store.ReadBlobBytes(oe.oid);
+                    result.Add(GitDiffEngine.DiffBytes(p, "D", ob, new byte[0]));
+                }
+                i = i + 1;
+            }
+            return result;
+        }
+
+        public static string FormatDiffText(List<GitDiffFile> files, int maxLines) {
+            StringBuilder sb = new StringBuilder();
+            int emitted = 0;
+            int fi = 0;
+            while (fi < files.Count) {
+                GitDiffFile f = files[fi];
+                sb.Append("diff --git a/");
+                sb.Append(f.path);
+                sb.Append(" b/");
+                sb.Append(f.path);
+                sb.Append("  [");
+                sb.Append(f.status);
+                sb.Append(" +");
+                sb.Append(Convert.ToString(f.added));
+                sb.Append(" -");
+                sb.Append(Convert.ToString(f.deleted));
+                sb.Append("]\n");
+                int li = 0;
+                while (li < f.lines.Count) {
+                    if (maxLines > 0 && emitted >= maxLines) {
+                        sb.Append("... (diff truncated for display) ...\n");
+                        return sb.ToString();
+                    }
+                    GitDiffLine dl = f.lines[li];
+                    if (dl.kind == "@" || dl.kind == "M") {
+                        sb.Append(dl.text);
+                    } else {
+                        sb.Append(dl.kind);
+                        sb.Append(dl.text);
+                    }
+                    sb.Append("\n");
+                    emitted = emitted + 1;
+                    li = li + 1;
+                }
+                sb.Append("\n");
+                fi = fi + 1;
+            }
+            return sb.ToString();
+        }
+
+        private static void SortStrings(List<string> list) {
+            int n = list.Count;
+            int i = 1;
+            while (i < n) {
+                string cur = list[i];
+                int j = i - 1;
+                while (j >= 0 && GitIndex.CompareUtf8(list[j], cur) > 0) {
+                    list[j + 1] = list[j];
+                    j = j - 1;
+                }
+                list[j + 1] = cur;
+                i = i + 1;
+            }
+        }
+    }
+}

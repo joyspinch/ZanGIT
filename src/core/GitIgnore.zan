@@ -1,0 +1,122 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+
+namespace ZanGit.Core {
+    public class GitIgnoreRule {
+        public string pattern;
+        public bool negated;
+        public bool dirOnly;
+        public bool anchored;
+        public bool hasSlash;
+
+        public GitIgnoreRule(string pat, bool neg, bool dir, bool anch, bool slash) {
+            this.pattern = pat;
+            this.negated = neg;
+            this.dirOnly = dir;
+            this.anchored = anch;
+            this.hasSlash = slash;
+        }
+    }
+
+    // Fast .gitignore and .git/info/exclude matcher.
+    public class GitIgnore {
+        private List<GitIgnoreRule> rules;
+
+        public GitIgnore() {
+            this.rules = new List<GitIgnoreRule>();
+        }
+
+        public void LoadFile(string path) {
+            if (!File.Exists(path)) { return; }
+            string content = File.ReadAllText(path);
+            if (content == null || content.Length == 0) { return; }
+            List<string> lines = content.Split("\n");
+            int i = 0;
+            while (i < lines.Count) {
+                string line = lines[i].Trim();
+                if (line.Length > 0 && !line.StartsWith("#")) {
+                    bool neg = false;
+                    if (line.StartsWith("!")) {
+                        neg = true;
+                        line = line.Substring(1);
+                    }
+                    bool dirOnly = false;
+                    if (line.EndsWith("/")) {
+                        dirOnly = true;
+                        line = line.Substring(0, line.Length - 1);
+                    }
+                    bool anchored = false;
+                    if (line.StartsWith("/")) {
+                        anchored = true;
+                        line = line.Substring(1);
+                    }
+                    if (line.Length > 0) {
+                        bool hasSlash = line.IndexOf("/") >= 0;
+                        this.rules.Add(new GitIgnoreRule(line, neg, dirOnly, anchored, hasSlash));
+                    }
+                }
+                i = i + 1;
+            }
+        }
+
+        public bool IsIgnored(string relPath, bool isDir) {
+            if (relPath == ".git" || relPath.StartsWith(".git/")) { return true; }
+            string baseName = relPath;
+            int lastSlash = relPath.LastIndexOf("/");
+            if (lastSlash >= 0) {
+                baseName = relPath.Substring(lastSlash + 1);
+            }
+
+            bool ignored = false;
+            int i = 0;
+            while (i < this.rules.Count) {
+                GitIgnoreRule r = this.rules[i];
+                if (r.dirOnly && !isDir) {
+                    i = i + 1;
+                    continue;
+                }
+                bool matched = false;
+                if (r.anchored || r.hasSlash) {
+                    matched = GitIgnore.GlobMatch(r.pattern, relPath);
+                } else {
+                    matched = GitIgnore.GlobMatch(r.pattern, baseName) || GitIgnore.GlobMatch(r.pattern, relPath);
+                }
+                if (matched) {
+                    ignored = !r.negated;
+                }
+                i = i + 1;
+            }
+            return ignored;
+        }
+
+        public static bool GlobMatch(string pat, string text) {
+            int pi = 0;
+            int ti = 0;
+            int starIdx = -1;
+            int matchIdx = 0;
+            int plen = pat.Length;
+            int tlen = text.Length;
+            while (ti < tlen) {
+                if (pi < plen && ((pat[pi] & 255) == 63 || (pat[pi] & 255) == (text[ti] & 255))) {
+                    pi = pi + 1;
+                    ti = ti + 1;
+                } else if (pi < plen && (pat[pi] & 255) == 42) {
+                    starIdx = pi;
+                    matchIdx = ti;
+                    pi = pi + 1;
+                } else if (starIdx != -1) {
+                    pi = starIdx + 1;
+                    matchIdx = matchIdx + 1;
+                    ti = matchIdx;
+                } else {
+                    return false;
+                }
+            }
+            while (pi < plen && (pat[pi] & 255) == 42) {
+                pi = pi + 1;
+            }
+            return pi == plen;
+        }
+    }
+}

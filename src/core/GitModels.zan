@@ -1,0 +1,214 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZanGit.Core {
+    public class GitObject {
+        public string oid;
+        public string kind; // "commit", "tree", "blob", "tag"
+        public int size;
+        public byte[] data;
+
+        public GitObject(string o, string k, byte[] d) {
+            this.oid = o;
+            this.kind = k;
+            this.data = d;
+            this.size = d != null ? d.Length : 0;
+        }
+    }
+
+    public class GitTreeEntry {
+        public string mode;
+        public string name;
+        public string oid;
+        public bool isDir;
+
+        public GitTreeEntry(string m, string n, string o) {
+            this.mode = m;
+            this.name = n;
+            this.oid = o;
+            this.isDir = (m == "40000" || m == "040000");
+        }
+    }
+
+    public class GitCommit {
+        public string oid;
+        public string shortOid;
+        public string treeOid;
+        public List<string> parents;
+        public string authorName;
+        public string authorEmail;
+        public long authorTime;
+        public string authorTz;
+        public string committerName;
+        public string committerEmail;
+        public long committerTime;
+        public string summary;
+        public string fullMessage;
+        public List<string> refs;
+        public int lane;
+        public string graphPrefix;
+
+        public GitCommit() {
+            this.oid = "";
+            this.shortOid = "";
+            this.treeOid = "";
+            this.parents = new List<string>();
+            this.authorName = "";
+            this.authorEmail = "";
+            this.authorTime = 0;
+            this.authorTz = "+0000";
+            this.committerName = "";
+            this.committerEmail = "";
+            this.committerTime = 0;
+            this.summary = "";
+            this.fullMessage = "";
+            this.refs = new List<string>();
+            this.lane = 0;
+            this.graphPrefix = "*";
+        }
+    }
+
+    public class GitRef {
+        public string name;        // e.g. "refs/heads/main"
+        public string shortName;   // e.g. "main"
+        public string oid;
+        public string kind;        // "local", "remote", "tag", "head", "stash"
+        public bool isCurrent;
+        public bool isSymbolic;
+        public string targetRef;
+
+        public GitRef(string n, string sn, string o, string k) {
+            this.name = n;
+            this.shortName = sn;
+            this.oid = o;
+            this.kind = k;
+            this.isCurrent = false;
+            this.isSymbolic = false;
+            this.targetRef = "";
+        }
+    }
+
+    public class GitIndexEntry {
+        public long ctimeSec;
+        public long ctimeNano;
+        public long mtimeSec;
+        public long mtimeNano;
+        public int dev;
+        public int ino;
+        public int mode;
+        public int uid;
+        public int gid;
+        public int fileSize;
+        public string oid;
+        public int flags;
+        public string path;
+
+        public GitIndexEntry() {
+            this.oid = "";
+            this.path = "";
+            this.mode = 33188; // 0100644
+        }
+    }
+
+    public class GitStatusItem {
+        public string path;
+        public string indexStatus;    // " ", "A", "M", "D"
+        public string worktreeStatus; // " ", "M", "D", "?"
+        public string oid;
+        public string oldOid;
+        public long fileSize;
+
+        public GitStatusItem(string p, string idxSt, string wtSt) {
+            this.path = p;
+            this.indexStatus = idxSt;
+            this.worktreeStatus = wtSt;
+            this.oid = "";
+            this.oldOid = "";
+            this.fileSize = 0;
+        }
+
+        public bool IsStaged() {
+            return this.indexStatus != " " && this.indexStatus != "" && this.indexStatus != "?";
+        }
+
+        public bool IsUnstaged() {
+            return this.worktreeStatus != " " && this.worktreeStatus != "";
+        }
+
+        public string Code() {
+            return this.indexStatus + this.worktreeStatus;
+        }
+    }
+
+    public class GitDiffLine {
+        public string kind; // " ", "+", "-", "@", "M"
+        public int oldLine;
+        public int newLine;
+        public string text;
+
+        public GitDiffLine(string k, int oLine, int nLine, string t) {
+            this.kind = k;
+            this.oldLine = oLine;
+            this.newLine = nLine;
+            this.text = t;
+        }
+    }
+
+    public class GitDiffFile {
+        public string path;
+        public string oldPath;
+        public string status; // "A", "M", "D", "R"
+        public int added;
+        public int deleted;
+        public bool isBinary;
+        public List<GitDiffLine> lines;
+
+        public GitDiffFile(string p, string st) {
+            this.path = p;
+            this.oldPath = p;
+            this.status = st;
+            this.added = 0;
+            this.deleted = 0;
+            this.isBinary = false;
+            this.lines = new List<GitDiffLine>();
+        }
+    }
+
+    public class GitRepoStats {
+        public int looseObjectCount;
+        public int packCount;
+        public int packedObjectCount;
+        public int indexEntryCount;
+        public int localBranchCount;
+        public int remoteBranchCount;
+        public int tagCount;
+        public int stashCount;
+        public long statusMs;
+        public long logMs;
+
+        public GitRepoStats() {
+            this.looseObjectCount = 0;
+            this.packCount = 0;
+            this.packedObjectCount = 0;
+            this.indexEntryCount = 0;
+            this.localBranchCount = 0;
+            this.remoteBranchCount = 0;
+            this.tagCount = 0;
+            this.stashCount = 0;
+            this.statusMs = 0;
+            this.logMs = 0;
+        }
+    }
+
+    public class GitOpResult {
+        public bool ok;
+        public string message;
+        public string output;
+
+        public GitOpResult(bool success, string msg, string outText) {
+            this.ok = success;
+            this.message = msg;
+            this.output = outText;
+        }
+    }
+}

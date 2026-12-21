@@ -1,0 +1,5 @@
+name = ZanGIT
+type = gui
+entry = src/app/ZanGitApp.zan
+target = exe
+capabilities = ["Clipboard", "File", "Native", "Net", "Process"]

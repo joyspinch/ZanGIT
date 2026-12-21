@@ -1,0 +1,255 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+
+namespace ZanGit.Core {
+    // Native Git Packfile v2 (.idx + .pack) reader with binary search and OFS_DELTA / REF_DELTA reconstruction.
+    public class GitPackReader {
+        public string idxPath;
+        public string packPath;
+        private byte[] idxData;
+        private byte[] packData;
+        private int[] fanout;
+        private int totalObjects;
+        private int oidTableOffset;
+        private int offsetTableOffset;
+        private int largeOffsetTableOffset;
+        private bool valid;
+        private Dictionary<long, GitObject> offsetCache;
+
+        public GitPackReader(string idxFile, string packFile) {
+            this.idxPath = idxFile;
+            this.packPath = packFile;
+            this.valid = false;
+            this.totalObjects = 0;
+            this.fanout = new int[256];
+            this.offsetCache = new Dictionary<long, GitObject>();
+            this.LoadIdx();
+        }
+
+        public bool IsValid() { return this.valid; }
+        public int ObjectCount() { return this.totalObjects; }
+
+        private void LoadIdx() {
+            if (!File.Exists(this.idxPath) || !File.Exists(this.packPath)) { return; }
+            byte[] data = File.ReadAllBytes(this.idxPath);
+            if (data == null || data.Length < 1064) { return; }
+            // Magic: 0xff 0x74 0x4f 0x63, Version: 2
+            if ((data[0] & 255) != 255 || (data[1] & 255) != 116 ||
+                (data[2] & 255) != 79 || (data[3] & 255) != 99) {
+                return;
+            }
+            int ver = GitPackReader.ReadU32BE(data, 4);
+            if (ver != 2) { return; }
+
+            this.idxData = data;
+            int i = 0;
+            while (i < 256) {
+                this.fanout[i] = GitPackReader.ReadU32BE(data, 8 + i * 4);
+                i = i + 1;
+            }
+            this.totalObjects = this.fanout[255];
+            this.oidTableOffset = 8 + 256 * 4; // 1032
+            // Skip OID table (20*N) and CRC table (4*N)
+            this.offsetTableOffset = this.oidTableOffset + this.totalObjects * 24;
+            this.largeOffsetTableOffset = this.offsetTableOffset + this.totalObjects * 4;
+            if (this.largeOffsetTableOffset > data.Length) { return; }
+            this.valid = true;
+        }
+
+        private void EnsurePackLoaded() {
+            if (this.packData != null) { return; }
+            this.packData = File.ReadAllBytes(this.packPath);
+        }
+
+        public long FindPackOffset(byte[] oidBytes) {
+            if (!this.valid || oidBytes == null || oidBytes.Length < 20) { return -1L; }
+            int firstByte = oidBytes[0] & 255;
+            int lo = firstByte == 0 ? 0 : this.fanout[firstByte - 1];
+            int hi = this.fanout[firstByte] - 1;
+            while (lo <= hi) {
+                int mid = lo + ((hi - lo) >> 1);
+                int off = this.oidTableOffset + mid * 20;
+                int cmp = GitOid.CompareBytes(this.idxData, off, oidBytes, 0);
+                if (cmp == 0) {
+                    int rawOff = GitPackReader.ReadU32BE(this.idxData, this.offsetTableOffset + mid * 4);
+                    if ((rawOff & 0x80000000) == 0) {
+                        return (long)rawOff;
+                    }
+                    int largeIdx = rawOff & 0x7fffffff;
+                    int largePos = this.largeOffsetTableOffset + largeIdx * 8;
+                    if (largePos + 8 > this.idxData.Length) { return -1L; }
+                    return GitPackReader.ReadU64BE(this.idxData, largePos);
+                }
+                if (cmp < 0) { lo = mid + 1; }
+                else { hi = mid - 1; }
+            }
+            return -1L;
+        }
+
+        public GitObject ReadObject(string oidHex, byte[] oidBytes, GitObjectStore store) {
+            long packOff = this.FindPackOffset(oidBytes);
+            if (packOff < 0L) { return null; }
+            return this.ReadAtOffset(packOff, oidHex, store, 0);
+        }
+
+        public GitObject ReadAtOffset(long packOff, string oidHex, GitObjectStore store, int depth) {
+            if (depth > 64) { return null; }
+            GitObject cached = null;
+            if (this.offsetCache.TryGetValue(packOff, out cached) && cached != null) {
+                if (oidHex != "" && cached.oid == "") { cached.oid = oidHex; }
+                return cached;
+            }
+            this.EnsurePackLoaded();
+            if (this.packData == null || packOff < 12L || packOff >= (long)this.packData.Length) {
+                return null;
+            }
+
+            int pos = (int)packOff;
+            int b = this.packData[pos] & 255;
+            pos = pos + 1;
+            int objType = (b >> 4) & 7;
+            long size = (long)(b & 15);
+            int shift = 4;
+            while ((b & 128) != 0 && pos < this.packData.Length) {
+                b = this.packData[pos] & 255;
+                pos = pos + 1;
+                size = size | ((long)(b & 127) << shift);
+                shift = shift + 7;
+            }
+
+            GitObject result = null;
+            if (objType >= 1 && objType <= 4) {
+                string kind = GitPackReader.TypeToKind(objType);
+                int maxOut = (int)size + 64;
+                if (maxOut < 4096) { maxOut = 4096; }
+                byte[] inflated = GitZlib.Decompress(this.packData, pos, this.packData.Length - pos, maxOut);
+                if (inflated == null) { return null; }
+                result = new GitObject(oidHex, kind, inflated);
+            } else if (objType == 6) {
+                // OBJ_OFS_DELTA: negative relative offset encoded in big-endian 7-bit chunks
+                int c = this.packData[pos] & 255;
+                pos = pos + 1;
+                long relOff = (long)(c & 127);
+                while ((c & 128) != 0 && pos < this.packData.Length) {
+                    c = this.packData[pos] & 255;
+                    pos = pos + 1;
+                    relOff = ((relOff + 1L) << 7) | (long)(c & 127);
+                }
+                long baseOff = packOff - relOff;
+                if (baseOff < 12L) { return null; }
+                int maxOut = (int)size + 64;
+                if (maxOut < 4096) { maxOut = 4096; }
+                byte[] delta = GitZlib.Decompress(this.packData, pos, this.packData.Length - pos, maxOut);
+                if (delta == null) { return null; }
+                GitObject baseObj = this.ReadAtOffset(baseOff, "", store, depth + 1);
+                if (baseObj == null || baseObj.data == null) { return null; }
+                byte[] patched = GitPackReader.ApplyDelta(baseObj.data, delta);
+                if (patched == null) { return null; }
+                result = new GitObject(oidHex, baseObj.kind, patched);
+            } else if (objType == 7) {
+                // OBJ_REF_DELTA: 20-byte base OID follows header
+                if (pos + 20 > this.packData.Length) { return null; }
+                string baseOid = GitOid.BytesToHex(this.packData, pos);
+                pos = pos + 20;
+                int maxOut = (int)size + 64;
+                if (maxOut < 4096) { maxOut = 4096; }
+                byte[] delta = GitZlib.Decompress(this.packData, pos, this.packData.Length - pos, maxOut);
+                if (delta == null) { return null; }
+                GitObject baseObj = store.ReadObject(baseOid);
+                if (baseObj == null || baseObj.data == null) { return null; }
+                byte[] patched = GitPackReader.ApplyDelta(baseObj.data, delta);
+                if (patched == null) { return null; }
+                result = new GitObject(oidHex, baseObj.kind, patched);
+            }
+
+            if (result != null) {
+                if (this.offsetCache.Count > 2048) {
+                    this.offsetCache.Clear();
+                }
+                this.offsetCache[packOff] = result;
+            }
+            return result;
+        }
+
+        public static byte[] ApplyDelta(byte[] baseData, byte[] delta) {
+            if (baseData == null || delta == null || delta.Length < 2) { return null; }
+            int pos = 0;
+            // Read source size varint
+            long srcSize = GitPackReader.ReadDeltaVarint(delta, ref pos);
+            if (srcSize != (long)baseData.Length) { return null; }
+            // Read target size varint
+            long dstSize = GitPackReader.ReadDeltaVarint(delta, ref pos);
+            if (dstSize < 0L || dstSize > 268435456L) { return null; }
+
+            byte[] outBuf = new byte[(int)dstSize];
+            int outPos = 0;
+            while (pos < delta.Length) {
+                int cmd = delta[pos] & 255;
+                pos = pos + 1;
+                if ((cmd & 128) != 0) {
+                    int cpOff = 0;
+                    int cpSize = 0;
+                    if ((cmd & 1) != 0) { cpOff = cpOff | (delta[pos] & 255); pos = pos + 1; }
+                    if ((cmd & 2) != 0) { cpOff = cpOff | ((delta[pos] & 255) << 8); pos = pos + 1; }
+                    if ((cmd & 4) != 0) { cpOff = cpOff | ((delta[pos] & 255) << 16); pos = pos + 1; }
+                    if ((cmd & 8) != 0) { cpOff = cpOff | ((delta[pos] & 255) << 24); pos = pos + 1; }
+                    if ((cmd & 16) != 0) { cpSize = cpSize | (delta[pos] & 255); pos = pos + 1; }
+                    if ((cmd & 32) != 0) { cpSize = cpSize | ((delta[pos] & 255) << 8); pos = pos + 1; }
+                    if ((cmd & 64) != 0) { cpSize = cpSize | ((delta[pos] & 255) << 16); pos = pos + 1; }
+                    if (cpSize == 0) { cpSize = 65536; }
+                    if (cpOff < 0 || cpSize < 0 || cpOff + cpSize > baseData.Length || outPos + cpSize > outBuf.Length) {
+                        return null;
+                    }
+                    Buffer.BlockCopy(baseData, cpOff, outBuf, outPos, cpSize);
+                    outPos = outPos + cpSize;
+                } else if (cmd > 0) {
+                    if (pos + cmd > delta.Length || outPos + cmd > outBuf.Length) {
+                        return null;
+                    }
+                    Buffer.BlockCopy(delta, pos, outBuf, outPos, cmd);
+                    pos = pos + cmd;
+                    outPos = outPos + cmd;
+                } else {
+                    return null;
+                }
+            }
+            if (outPos != (int)dstSize) { return null; }
+            return outBuf;
+        }
+
+        private static long ReadDeltaVarint(byte[] buf, ref int pos) {
+            long val = 0L;
+            int shift = 0;
+            while (pos < buf.Length) {
+                int b = buf[pos] & 255;
+                pos = pos + 1;
+                val = val | ((long)(b & 127) << shift);
+                if ((b & 128) == 0) { break; }
+                shift = shift + 7;
+            }
+            return val;
+        }
+
+        private static string TypeToKind(int t) {
+            if (t == 1) { return "commit"; }
+            if (t == 2) { return "tree"; }
+            if (t == 3) { return "blob"; }
+            if (t == 4) { return "tag"; }
+            return "unknown";
+        }
+
+        public static int ReadU32BE(byte[] data, int off) {
+            return ((data[off] & 255) << 24)
+                 | ((data[off + 1] & 255) << 16)
+                 | ((data[off + 2] & 255) << 8)
+                 | (data[off + 3] & 255);
+        }
+
+        public static long ReadU64BE(byte[] data, int off) {
+            long hi = (long)(uint)GitPackReader.ReadU32BE(data, off);
+            long lo = (long)(uint)GitPackReader.ReadU32BE(data, off + 4);
+            return (hi << 32) | lo;
+        }
+    }
+}

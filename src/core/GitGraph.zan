@@ -1,0 +1,168 @@
+using System;
+using System.Text;
+using System.Collections.Generic;
+
+namespace ZanGit.Core {
+    // Commit DAG walker (committer-time priority order) + branch lane topology layout.
+    public class GitGraph {
+        public static List<GitCommit> WalkLog(GitObjectStore store, List<string> startOids,
+                                              Dictionary<string, List<string>> refLabels,
+                                              int maxCount, string searchQuery) {
+            List<GitCommit> result = new List<GitCommit>();
+            if (store == null || startOids == null || startOids.Count == 0) { return result; }
+            if (maxCount <= 0) { maxCount = 200; }
+
+            string queryLower = "";
+            if (searchQuery != null && searchQuery.Trim().Length > 0) {
+                queryLower = GitOid.ToLowerHex(searchQuery.Trim());
+            }
+
+            // Frontier sorted by committerTime descending (bounded active tips)
+            List<GitCommit> frontier = new List<GitCommit>();
+            HashSet<string> seen = new HashSet<string>();
+
+            int i = 0;
+            while (i < startOids.Count) {
+                string oid = startOids[i];
+                if (oid != null && oid.Length == 40 && seen.Add(oid)) {
+                    GitCommit c = store.ParseCommit(oid);
+                    if (c != null) {
+                        GitGraph.InsertByTimeDesc(frontier, c);
+                    }
+                }
+                i = i + 1;
+            }
+
+            // Track active lanes (each slot holds the next expected OID on that lane)
+            List<string> lanes = new List<string>();
+            int scanned = 0;
+            int scanLimit = queryLower.Length > 0 ? (maxCount * 10) : maxCount;
+            if (scanLimit < 500 && queryLower.Length > 0) { scanLimit = 500; }
+
+            while (frontier.Count > 0 && result.Count < maxCount && scanned < scanLimit) {
+                GitCommit cur = frontier[0];
+                frontier.RemoveAt(0);
+                scanned = scanned + 1;
+
+                // Attach ref labels
+                List<string> labels = null;
+                if (refLabels != null && refLabels.TryGetValue(cur.oid, out labels) && labels != null) {
+                    int li = 0;
+                    while (li < labels.Count) {
+                        cur.refs.Add(labels[li]);
+                        li = li + 1;
+                    }
+                }
+
+                // Assign lane
+                int laneIdx = GitGraph.FindLane(lanes, cur.oid);
+                if (laneIdx < 0) {
+                    laneIdx = lanes.Count;
+                    lanes.Add(cur.oid);
+                }
+                cur.lane = laneIdx;
+                cur.graphPrefix = GitGraph.BuildGraphPrefix(lanes.Count, laneIdx, cur.parents.Count > 1);
+
+                // Update lanes with parents
+                if (cur.parents.Count == 0) {
+                    lanes.RemoveAt(laneIdx);
+                } else {
+                    string firstParent = cur.parents[0];
+                    int existingFirst = GitGraph.FindLane(lanes, firstParent);
+                    if (existingFirst >= 0 && existingFirst != laneIdx) {
+                        lanes.RemoveAt(laneIdx);
+                    } else {
+                        lanes[laneIdx] = firstParent;
+                    }
+                    int pi = 1;
+                    while (pi < cur.parents.Count) {
+                        string pOid = cur.parents[pi];
+                        if (GitGraph.FindLane(lanes, pOid) < 0 && lanes.Count < 8) {
+                            lanes.Add(pOid);
+                        }
+                        pi = pi + 1;
+                    }
+                }
+
+                // Filter by search query if active
+                bool match = true;
+                if (queryLower.Length > 0) {
+                    string oidLow = GitOid.ToLowerHex(cur.oid);
+                    string msgLow = GitOid.ToLowerHex(cur.summary);
+                    string authLow = GitOid.ToLowerHex(cur.authorName);
+                    match = oidLow.StartsWith(queryLower) || msgLow.IndexOf(queryLower) >= 0 || authLow.IndexOf(queryLower) >= 0;
+                }
+                if (match) {
+                    result.Add(cur);
+                }
+
+                // Push parents into frontier
+                int p = 0;
+                while (p < cur.parents.Count) {
+                    string pOid = cur.parents[p];
+                    if (seen.Add(pOid)) {
+                        GitCommit pc = store.ParseCommit(pOid);
+                        if (pc != null) {
+                            GitGraph.InsertByTimeDesc(frontier, pc);
+                        }
+                    }
+                    p = p + 1;
+                }
+            }
+            return result;
+        }
+
+        private static int FindLane(List<string> lanes, string oid) {
+            int i = 0;
+            while (i < lanes.Count) {
+                if (lanes[i] == oid) { return i; }
+                i = i + 1;
+            }
+            return -1;
+        }
+
+        private static string BuildGraphPrefix(int laneCount, int activeLane, bool isMerge) {
+            int cols = laneCount;
+            if (cols < 1) { cols = 1; }
+            if (cols > 6) { cols = 6; }
+            StringBuilder sb = new StringBuilder();
+            int i = 0;
+            while (i < cols) {
+                if (i == activeLane) {
+                    sb.Append(isMerge ? "M" : "*");
+                } else {
+                    sb.Append("|");
+                }
+                if (i + 1 < cols) { sb.Append(" "); }
+                i = i + 1;
+            }
+            return sb.ToString();
+        }
+
+        private static void InsertByTimeDesc(List<GitCommit> list, GitCommit item) {
+            int i = 0;
+            while (i < list.Count) {
+                if (item.committerTime > list[i].committerTime) {
+                    list.Insert(i, item);
+                    return;
+                }
+                i = i + 1;
+            }
+            list.Add(item);
+        }
+
+        public static string FormatRelativeTime(long unixSec) {
+            if (unixSec <= 0L) { return "-"; }
+            long nowSec = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+            long diff = nowSec - unixSec;
+            if (diff < 0L) { diff = 0L; }
+            if (diff < 60L) { return Convert.ToString(diff) + "s ago"; }
+            if (diff < 3600L) { return Convert.ToString(diff / 60L) + "m ago"; }
+            if (diff < 86400L) { return Convert.ToString(diff / 3600L) + "h ago"; }
+            long days = diff / 86400L;
+            if (days < 30L) { return Convert.ToString(days) + "d ago"; }
+            if (days < 365L) { return Convert.ToString(days / 30L) + "mo ago"; }
+            return Convert.ToString(days / 365L) + "y ago";
+        }
+    }
+}

@@ -1,0 +1,275 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Diagnostics;
+using ZanGit.Core;
+
+namespace ZanGit.Cli {
+    public class ZanGitCli {
+        public static int Main(string[] args) {
+            if (args == null || args.Length == 0) {
+                ZanGitCli.PrintUsage();
+                return 0;
+            }
+            string cmd = args[0];
+            string repoPath = Directory.GetCurrentDirectory();
+            int argStart = 1;
+            if (cmd == "-C" && args.Length >= 3) {
+                repoPath = args[1];
+                cmd = args[2];
+                argStart = 3;
+            }
+
+            if (cmd == "init") {
+                string target = args.Length > argStart ? args[argStart] : repoPath;
+                GitRepository created = GitRepository.Init(target);
+                Console.WriteLine("Initialized empty ZanGIT repository in " + created.gitDir);
+                return 0;
+            }
+
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) {
+                Console.WriteLine("fatal: not a git repository: " + repoPath);
+                return 128;
+            }
+
+            if (cmd == "status") {
+                return ZanGitCli.CmdStatus(repo);
+            }
+            if (cmd == "log") {
+                int maxCount = 20;
+                string search = "";
+                int i = argStart;
+                while (i < args.Length) {
+                    if (args[i] == "-n" && i + 1 < args.Length) {
+                        maxCount = ZanGitCli.ParseIntSafe(args[i + 1], 20);
+                        i = i + 2;
+                    } else if (args[i] == "--grep" && i + 1 < args.Length) {
+                        search = args[i + 1];
+                        i = i + 2;
+                    } else {
+                        i = i + 1;
+                    }
+                }
+                return ZanGitCli.CmdLog(repo, maxCount, search);
+            }
+            if (cmd == "branch") {
+                if (args.Length > argStart) {
+                    if (args[argStart] == "-d" && args.Length > argStart + 1) {
+                        GitOpResult dr = repo.DeleteBranch(args[argStart + 1]);
+                        Console.WriteLine(dr.message);
+                        return dr.ok ? 0 : 1;
+                    }
+                    GitOpResult cr = repo.CreateBranch(args[argStart], "");
+                    Console.WriteLine(cr.message);
+                    return cr.ok ? 0 : 1;
+                }
+                return ZanGitCli.CmdBranches(repo);
+            }
+            if (cmd == "checkout") {
+                if (args.Length <= argStart) {
+                    Console.WriteLine("usage: zangit checkout <branch>");
+                    return 1;
+                }
+                GitOpResult r = repo.CheckoutBranch(args[argStart]);
+                Console.WriteLine(r.message);
+                return r.ok ? 0 : 1;
+            }
+            if (cmd == "tag") {
+                if (args.Length > argStart) {
+                    GitOpResult r = repo.CreateTag(args[argStart], "");
+                    Console.WriteLine(r.message);
+                    return r.ok ? 0 : 1;
+                }
+                int i = 0;
+                while (i < repo.refs.Count) {
+                    if (repo.refs[i].kind == "tag") {
+                        Console.WriteLine(repo.refs[i].shortName);
+                    }
+                    i = i + 1;
+                }
+                return 0;
+            }
+            if (cmd == "add") {
+                if (args.Length <= argStart) {
+                    Console.WriteLine("usage: zangit add <path|.>");
+                    return 1;
+                }
+                string p = args[argStart];
+                GitOpResult r = (p == "." || p == "-A" || p == "--all") ? repo.StageAll() : repo.StageFile(p);
+                Console.WriteLine(r.message);
+                return r.ok ? 0 : 1;
+            }
+            if (cmd == "unstage") {
+                if (args.Length <= argStart) {
+                    GitOpResult r = repo.UnstageAll();
+                    Console.WriteLine(r.message);
+                    return r.ok ? 0 : 1;
+                }
+                GitOpResult r2 = repo.UnstageFile(args[argStart]);
+                Console.WriteLine(r2.message);
+                return r2.ok ? 0 : 1;
+            }
+            if (cmd == "commit") {
+                string msg = "";
+                bool amend = false;
+                int i = argStart;
+                while (i < args.Length) {
+                    if (args[i] == "-m" && i + 1 < args.Length) {
+                        msg = args[i + 1];
+                        i = i + 2;
+                    } else if (args[i] == "--amend") {
+                        amend = true;
+                        i = i + 1;
+                    } else {
+                        i = i + 1;
+                    }
+                }
+                GitOpResult r = repo.Commit(msg, amend);
+                Console.WriteLine(r.message);
+                return r.ok ? 0 : 1;
+            }
+            if (cmd == "diff") {
+                if (args.Length > argStart) {
+                    string target = args[argStart];
+                    string oid = repo.ResolveRef(target);
+                    if (oid != "") {
+                        List<GitDiffFile> files = repo.GetCommitDiff(oid);
+                        Console.WriteLine(GitDiffEngine.FormatDiffText(files, 400));
+                        return 0;
+                    }
+                    GitDiffFile df = repo.GetWorktreeDiff(target, false);
+                    List<GitDiffFile> single = new List<GitDiffFile>();
+                    single.Add(df);
+                    Console.WriteLine(GitDiffEngine.FormatDiffText(single, 400));
+                    return 0;
+                }
+                List<GitStatusItem> items = repo.GetStatus();
+                List<GitDiffFile> diffs = new List<GitDiffFile>();
+                int i = 0;
+                while (i < items.Count) {
+                    if (items[i].worktreeStatus == "M" || items[i].worktreeStatus == "D") {
+                        diffs.Add(repo.GetWorktreeDiff(items[i].path, false));
+                    }
+                    i = i + 1;
+                }
+                Console.WriteLine(GitDiffEngine.FormatDiffText(diffs, 400));
+                return 0;
+            }
+            if (cmd == "bench") {
+                return ZanGitCli.CmdBench(repo);
+            }
+
+            Console.WriteLine("Unknown command: " + cmd);
+            ZanGitCli.PrintUsage();
+            return 1;
+        }
+
+        private static int CmdStatus(GitRepository repo) {
+            List<GitStatusItem> items = repo.GetStatus();
+            Console.WriteLine("## " + repo.currentBranch + " (" + Convert.ToString(items.Count) + " changes, " +
+                              Convert.ToString(repo.lastStats.statusMs) + " ms)");
+            int i = 0;
+            while (i < items.Count) {
+                GitStatusItem st = items[i];
+                Console.WriteLine(st.Code() + " " + st.path);
+                i = i + 1;
+            }
+            return 0;
+        }
+
+        private static int CmdLog(GitRepository repo, int maxCount, string search) {
+            List<GitCommit> commits = repo.GetLog(maxCount, "ALL", search);
+            int i = 0;
+            while (i < commits.Count) {
+                GitCommit c = commits[i];
+                string refBadge = "";
+                if (c.refs.Count > 0) {
+                    refBadge = " (" + c.refs[0];
+                    int ri = 1;
+                    while (ri < c.refs.Count) {
+                        refBadge = refBadge + ", " + c.refs[ri];
+                        ri = ri + 1;
+                    }
+                    refBadge = refBadge + ")";
+                }
+                Console.WriteLine(c.graphPrefix + " " + c.shortOid + refBadge + " " + c.summary +
+                                  " [" + c.authorName + ", " + GitGraph.FormatRelativeTime(c.committerTime) + "]");
+                i = i + 1;
+            }
+            return 0;
+        }
+
+        private static int CmdBranches(GitRepository repo) {
+            int i = 0;
+            while (i < repo.refs.Count) {
+                GitRef r = repo.refs[i];
+                if (r.kind == "local") {
+                    string mark = r.isCurrent ? "* " : "  ";
+                    Console.WriteLine(mark + r.shortName + "  " + GitOid.Short(r.oid));
+                }
+                i = i + 1;
+            }
+            return 0;
+        }
+
+        private static int CmdBench(GitRepository repo) {
+            Console.WriteLine("=== ZanGIT Pure-Zan Engine vs Official git CLI Benchmark ===");
+            Console.WriteLine("Repo: " + repo.workDir);
+
+            // 1. Status benchmark
+            long t0 = Stopwatch.GetMilliseconds();
+            List<GitStatusItem> st = repo.GetStatus();
+            long zanStatusMs = Stopwatch.GetMilliseconds() - t0;
+
+            List<string> gitStatusArgs = new List<string>();
+            gitStatusArgs.Add("-C"); gitStatusArgs.Add(repo.workDir);
+            gitStatusArgs.Add("status"); gitStatusArgs.Add("--porcelain");
+            long g0 = Stopwatch.GetMilliseconds();
+            ProcessResult gsr = Process.CaptureSafe("git", gitStatusArgs, 30000);
+            long gitStatusMs = Stopwatch.GetMilliseconds() - g0;
+
+            // 2. Log -n 100 benchmark
+            long t1 = Stopwatch.GetMilliseconds();
+            List<GitCommit> log = repo.GetLog(100, "HEAD", "");
+            long zanLogMs = Stopwatch.GetMilliseconds() - t1;
+
+            List<string> gitLogArgs = new List<string>();
+            gitLogArgs.Add("-C"); gitLogArgs.Add(repo.workDir);
+            gitLogArgs.Add("log"); gitLogArgs.Add("-n"); gitLogArgs.Add("100");
+            gitLogArgs.Add("--oneline");
+            long g1 = Stopwatch.GetMilliseconds();
+            ProcessResult glr = Process.CaptureSafe("git", gitLogArgs, 30000);
+            long gitLogMs = Stopwatch.GetMilliseconds() - g1;
+
+            GitRepoStats stats = repo.CollectStats();
+            Console.WriteLine("Objects: " + Convert.ToString(stats.looseObjectCount) + " loose, " +
+                              Convert.ToString(stats.packCount) + " pack(s) (" + Convert.ToString(stats.packedObjectCount) +
+                              " packed), " + Convert.ToString(stats.indexEntryCount) + " index entries");
+            Console.WriteLine("Status  : Pure Zan = " + Convert.ToString(zanStatusMs) + " ms (" + Convert.ToString(st.Count) +
+                              " items) | git CLI = " + Convert.ToString(gitStatusMs) + " ms");
+            Console.WriteLine("Log(100): Pure Zan = " + Convert.ToString(zanLogMs) + " ms (" + Convert.ToString(log.Count) +
+                              " commits) | git CLI = " + Convert.ToString(gitLogMs) + " ms");
+            return 0;
+        }
+
+        private static int ParseIntSafe(string s, int fallback) {
+            if (s == null || s.Length == 0) { return fallback; }
+            int v = 0;
+            int i = 0;
+            while (i < s.Length) {
+                int c = s[i] & 255;
+                if (c < 48 || c > 57) { return fallback; }
+                v = v * 10 + (c - 48);
+                i = i + 1;
+            }
+            return v > 0 ? v : fallback;
+        }
+
+        private static void PrintUsage() {
+            Console.WriteLine("ZanGIT - Pure-Zan High-Performance Git Engine & CLI");
+            Console.WriteLine("Usage: zangit [-C <repo>] <command> [args]");
+            Console.WriteLine("Commands: init, status, log [-n N] [--grep Q], diff [ref|file], add <path|.>, unstage [path], commit -m <msg> [--amend], branch [name|-d name], checkout <branch>, tag [name], bench");
+        }
+    }
+}

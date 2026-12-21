@@ -1,0 +1,393 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+namespace ZanGit.Core {
+    // Pure-Zan Git write operations (stage, unstage, discard, commit, branch, tag, checkout) + remote transport.
+    public partial class GitRepository {
+        public GitOpResult StageFile(string relPath) {
+            if (relPath == null || relPath.Trim().Length == 0) {
+                return new GitOpResult(false, "Path is empty", "");
+            }
+            string clean = GitRepository.NormalizeRelPath(relPath);
+            this.index.Load();
+            string fullPath = Path.Combine(this.workDir, clean);
+            if (!File.Exists(fullPath)) {
+                // Stage deletion
+                bool removed = this.index.RemovePath(clean);
+                if (removed) {
+                    this.index.Save();
+                    return new GitOpResult(true, "Staged deletion: " + clean, "");
+                }
+                return new GitOpResult(false, "File not found: " + clean, "");
+            }
+
+            byte[] content = File.ReadAllBytes(fullPath);
+            string blobOid = this.store.WriteObject("blob", content);
+            GitIndexEntry e = new GitIndexEntry();
+            long mtime = FileInfo.GetLastWriteTime(fullPath);
+            long ctime = FileInfo.GetCreationTime(fullPath);
+            e.ctimeSec = ctime > 0L ? ctime : mtime;
+            e.mtimeSec = mtime;
+            e.mode = File.IsExecutable(fullPath) ? 33261 : 33188; // 0100755 or 0100644
+            e.fileSize = content.Length;
+            e.oid = blobOid;
+            e.path = clean;
+            this.index.SetEntry(e);
+            this.index.Save();
+            return new GitOpResult(true, "Staged: " + clean, blobOid);
+        }
+
+        public GitOpResult StageAll() {
+            List<GitStatusItem> items = this.GetStatus();
+            int stagedCount = 0;
+            this.index.Load();
+            int i = 0;
+            while (i < items.Count) {
+                GitStatusItem st = items[i];
+                if (st.IsUnstaged()) {
+                    string fullPath = Path.Combine(this.workDir, st.path);
+                    if (!File.Exists(fullPath)) {
+                        if (this.index.RemovePath(st.path)) {
+                            stagedCount = stagedCount + 1;
+                        }
+                    } else {
+                        byte[] content = File.ReadAllBytes(fullPath);
+                        string blobOid = this.store.WriteObject("blob", content);
+                        GitIndexEntry e = new GitIndexEntry();
+                        long mtime = FileInfo.GetLastWriteTime(fullPath);
+                        long ctime = FileInfo.GetCreationTime(fullPath);
+                        e.ctimeSec = ctime > 0L ? ctime : mtime;
+                        e.mtimeSec = mtime;
+                        e.mode = File.IsExecutable(fullPath) ? 33261 : 33188;
+                        e.fileSize = content.Length;
+                        e.oid = blobOid;
+                        e.path = st.path;
+                        this.index.SetEntry(e);
+                        stagedCount = stagedCount + 1;
+                    }
+                }
+                i = i + 1;
+            }
+            if (stagedCount > 0) {
+                this.index.Save();
+            }
+            return new GitOpResult(true, "Staged " + Convert.ToString(stagedCount) + " file(s)", "");
+        }
+
+        public GitOpResult UnstageFile(string relPath) {
+            string clean = GitRepository.NormalizeRelPath(relPath);
+            this.index.Load();
+
+            // Check if path exists in HEAD tree
+            GitTreeEntry headEntry = null;
+            if (this.headOid != "") {
+                GitCommit hc = this.store.ParseCommit(this.headOid);
+                if (hc != null) {
+                    Dictionary<string, GitTreeEntry> hmap = new Dictionary<string, GitTreeEntry>();
+                    this.store.FlattenTree(hc.treeOid, "", hmap);
+                    hmap.TryGetValue(clean, out headEntry);
+                }
+            }
+
+            if (headEntry != null) {
+                GitIndexEntry e = new GitIndexEntry();
+                e.path = clean;
+                e.oid = headEntry.oid;
+                e.mode = headEntry.mode == "100755" ? 33261 : 33188;
+                byte[] blob = this.store.ReadBlobBytes(headEntry.oid);
+                e.fileSize = blob.Length;
+                this.index.SetEntry(e);
+            } else {
+                this.index.RemovePath(clean);
+            }
+            this.index.Save();
+            return new GitOpResult(true, "Unstaged: " + clean, "");
+        }
+
+        public GitOpResult UnstageAll() {
+            this.index.Load();
+            Dictionary<string, GitTreeEntry> hmap = new Dictionary<string, GitTreeEntry>();
+            if (this.headOid != "") {
+                GitCommit hc = this.store.ParseCommit(this.headOid);
+                if (hc != null) {
+                    this.store.FlattenTree(hc.treeOid, "", hmap);
+                }
+            }
+            this.index.entries.Clear();
+            this.index.byPath.Clear();
+            foreach (GitTreeEntry he in hmap.Values) {
+                GitIndexEntry e = new GitIndexEntry();
+                e.path = he.name;
+                e.oid = he.oid;
+                e.mode = he.mode == "100755" ? 33261 : 33188;
+                byte[] blob = this.store.ReadBlobBytes(he.oid);
+                e.fileSize = blob.Length;
+                string fullPath = Path.Combine(this.workDir, he.name);
+                if (File.Exists(fullPath)) {
+                    e.mtimeSec = FileInfo.GetLastWriteTime(fullPath);
+                    e.ctimeSec = FileInfo.GetCreationTime(fullPath);
+                }
+                this.index.SetEntry(e);
+            }
+            this.index.Save();
+            return new GitOpResult(true, "Unstaged all changes", "");
+        }
+
+        public GitOpResult DiscardWorktreeFile(string relPath) {
+            string clean = GitRepository.NormalizeRelPath(relPath);
+            this.index.Load();
+            GitIndexEntry ie = null;
+            string fullPath = Path.Combine(this.workDir, clean);
+            if (this.index.byPath.TryGetValue(clean, out ie) && ie != null) {
+                byte[] blob = this.store.ReadBlobBytes(ie.oid);
+                string parentDir = Path.GetDirectoryName(fullPath);
+                if (parentDir != null && parentDir != "") {
+                    Directory.CreateDirectoryRecursive(parentDir);
+                }
+                File.WriteAllBytes(fullPath, blob);
+                return new GitOpResult(true, "Restored from index: " + clean, "");
+            }
+            if (File.Exists(fullPath)) {
+                File.Delete(fullPath);
+                return new GitOpResult(true, "Removed untracked file: " + clean, "");
+            }
+            return new GitOpResult(false, "File not found: " + clean, "");
+        }
+
+        // Pure-Zan native commit: builds Git tree objects, writes commit object, updates ref + reflog.
+        public GitOpResult Commit(string message, bool amend) {
+            if (message == null || message.Trim().Length == 0) {
+                return new GitOpResult(false, "Commit message cannot be empty", "");
+            }
+            this.index.Load();
+            if (this.index.entries.Count == 0) {
+                return new GitOpResult(false, "Nothing staged to commit", "");
+            }
+
+            string treeOid = this.index.WriteTree(this.store);
+            string authorName = this.GetConfigValue("user", "name");
+            if (authorName == "") { authorName = "ZanGIT User"; }
+            string authorEmail = this.GetConfigValue("user", "email");
+            if (authorEmail == "") { authorEmail = "user@zangit.local"; }
+            long nowSec = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+            string tz = "+0000";
+
+            StringBuilder body = new StringBuilder();
+            body.Append("tree ");
+            body.Append(treeOid);
+            body.Append("\n");
+
+            if (amend && this.headOid != "") {
+                GitCommit oldHead = this.store.ParseCommit(this.headOid);
+                if (oldHead != null) {
+                    int pi = 0;
+                    while (pi < oldHead.parents.Count) {
+                        body.Append("parent ");
+                        body.Append(oldHead.parents[pi]);
+                        body.Append("\n");
+                        pi = pi + 1;
+                    }
+                }
+            } else if (this.headOid != "") {
+                body.Append("parent ");
+                body.Append(this.headOid);
+                body.Append("\n");
+            }
+
+            string sigLine = authorName + " <" + authorEmail + "> " + Convert.ToString(nowSec) + " " + tz;
+            body.Append("author ");
+            body.Append(sigLine);
+            body.Append("\ncommitter ");
+            body.Append(sigLine);
+            body.Append("\n\n");
+            body.Append(message.TrimEnd());
+            body.Append("\n");
+
+            byte[] commitBytes = Encoding.UTF8.GetBytes(body.ToString());
+            string newOid = this.store.WriteObject("commit", commitBytes);
+            string oldOid = this.headOid != "" ? this.headOid : GitOid.ZeroHex;
+
+            // Update branch ref or detached HEAD
+            if (this.headRefName != "") {
+                string refPath = Path.Combine(this.gitDir, this.headRefName);
+                string refDir = Path.GetDirectoryName(refPath);
+                if (refDir != null && refDir != "") {
+                    Directory.CreateDirectoryRecursive(refDir);
+                }
+                File.WriteAllText(refPath, newOid + "\n");
+                this.AppendReflog(this.headRefName, oldOid, newOid, sigLine, "commit: " + GitRepository.FirstLine(message));
+            } else {
+                File.WriteAllText(Path.Combine(this.gitDir, "HEAD"), newOid + "\n");
+            }
+            this.AppendReflog("HEAD", oldOid, newOid, sigLine, "commit: " + GitRepository.FirstLine(message));
+
+            this.RefreshMetadata();
+            return new GitOpResult(true, "Committed " + GitOid.Short(newOid) + ": " + GitRepository.FirstLine(message), newOid);
+        }
+
+        private void AppendReflog(string refName, string oldOid, string newOid, string sigLine, string reason) {
+            string logPath = Path.Combine(Path.Combine(this.gitDir, "logs"), refName);
+            string logDir = Path.GetDirectoryName(logPath);
+            if (logDir != null && logDir != "") {
+                Directory.CreateDirectoryRecursive(logDir);
+            }
+            string entry = oldOid + " " + newOid + " " + sigLine + "\t" + reason + "\n";
+            File.AppendAllText(logPath, entry);
+        }
+
+        public GitOpResult CreateBranch(string branchName, string startPoint) {
+            if (branchName == null || branchName.Trim().Length == 0) {
+                return new GitOpResult(false, "Branch name is empty", "");
+            }
+            string clean = branchName.Trim();
+            string targetOid = (startPoint != null && startPoint.Trim().Length > 0)
+                ? this.ResolveRef(startPoint)
+                : this.headOid;
+            if (targetOid == "") {
+                return new GitOpResult(false, "Cannot create branch on unborn HEAD", "");
+            }
+            string refPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "heads"), clean);
+            if (File.Exists(refPath)) {
+                return new GitOpResult(false, "Branch already exists: " + clean, "");
+            }
+            string refDir = Path.GetDirectoryName(refPath);
+            if (refDir != null && refDir != "") {
+                Directory.CreateDirectoryRecursive(refDir);
+            }
+            File.WriteAllText(refPath, targetOid + "\n");
+            this.RefreshMetadata();
+            return new GitOpResult(true, "Created branch " + clean + " at " + GitOid.Short(targetOid), targetOid);
+        }
+
+        public GitOpResult DeleteBranch(string branchName) {
+            string clean = branchName.Trim();
+            if (clean == this.currentBranch) {
+                return new GitOpResult(false, "Cannot delete currently checked-out branch: " + clean, "");
+            }
+            string refPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "heads"), clean);
+            if (!File.Exists(refPath)) {
+                return new GitOpResult(false, "Branch not found: " + clean, "");
+            }
+            File.Delete(refPath);
+            this.RefreshMetadata();
+            return new GitOpResult(true, "Deleted branch: " + clean, "");
+        }
+
+        public GitOpResult CheckoutBranch(string branchName) {
+            string clean = branchName.Trim();
+            string targetOid = this.ResolveRef("refs/heads/" + clean);
+            if (targetOid == "") {
+                return new GitOpResult(false, "Local branch not found: " + clean, "");
+            }
+            GitCommit targetCommit = this.store.ParseCommit(targetOid);
+            if (targetCommit == null) {
+                return new GitOpResult(false, "Target commit unreadable: " + targetOid, "");
+            }
+
+            // Diff current tree vs target tree and update worktree + index cleanly
+            Dictionary<string, GitTreeEntry> oldMap = new Dictionary<string, GitTreeEntry>();
+            if (this.headOid != "") {
+                GitCommit curCommit = this.store.ParseCommit(this.headOid);
+                if (curCommit != null) {
+                    this.store.FlattenTree(curCommit.treeOid, "", oldMap);
+                }
+            }
+            Dictionary<string, GitTreeEntry> newMap = new Dictionary<string, GitTreeEntry>();
+            this.store.FlattenTree(targetCommit.treeOid, "", newMap);
+
+            // Remove files present in old tree but absent in new tree
+            foreach (string oldPath in oldMap.Keys) {
+                if (!newMap.ContainsKey(oldPath)) {
+                    string full = Path.Combine(this.workDir, oldPath);
+                    if (File.Exists(full)) { File.Delete(full); }
+                }
+            }
+
+            // Write new/changed files and rebuild index
+            this.index.entries.Clear();
+            this.index.byPath.Clear();
+            foreach (GitTreeEntry ne in newMap.Values) {
+                GitTreeEntry oe = null;
+                bool same = oldMap.TryGetValue(ne.name, out oe) && oe != null && oe.oid == ne.oid;
+                string full = Path.Combine(this.workDir, ne.name);
+                byte[] blob = this.store.ReadBlobBytes(ne.oid);
+                if (!same || !File.Exists(full)) {
+                    string dir = Path.GetDirectoryName(full);
+                    if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
+                    File.WriteAllBytes(full, blob);
+                    if (ne.mode == "100755") { File.SetExecutable(full, true); }
+                }
+                GitIndexEntry ie = new GitIndexEntry();
+                ie.path = ne.name;
+                ie.oid = ne.oid;
+                ie.mode = ne.mode == "100755" ? 33261 : 33188;
+                ie.fileSize = blob.Length;
+                ie.mtimeSec = FileInfo.GetLastWriteTime(full);
+                ie.ctimeSec = FileInfo.GetCreationTime(full);
+                this.index.SetEntry(ie);
+            }
+            this.index.Save();
+
+            File.WriteAllText(Path.Combine(this.gitDir, "HEAD"), "ref: refs/heads/" + clean + "\n");
+            this.RefreshMetadata();
+            return new GitOpResult(true, "Switched to branch " + clean, targetOid);
+        }
+
+        public GitOpResult CreateTag(string tagName, string targetRef) {
+            string clean = tagName.Trim();
+            if (clean == "") { return new GitOpResult(false, "Tag name is empty", ""); }
+            string oid = (targetRef != null && targetRef.Trim().Length > 0)
+                ? this.ResolveRef(targetRef)
+                : this.headOid;
+            if (oid == "") { return new GitOpResult(false, "Target commit not found", ""); }
+            string tagPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "tags"), clean);
+            if (File.Exists(tagPath)) { return new GitOpResult(false, "Tag already exists: " + clean, ""); }
+            string dir = Path.GetDirectoryName(tagPath);
+            if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
+            File.WriteAllText(tagPath, oid + "\n");
+            this.RefreshMetadata();
+            return new GitOpResult(true, "Created tag " + clean + " -> " + GitOid.Short(oid), oid);
+        }
+
+        // Remote network sync (fetch/pull/push) using system git transport so SSH keys & credential helpers work out of the box.
+        public GitOpResult RemoteSync(string action) {
+            List<string> args = new List<string>();
+            args.Add("-C");
+            args.Add(this.workDir);
+            if (action == "fetch") {
+                args.Add("fetch");
+                args.Add("--all");
+                args.Add("--prune");
+            } else if (action == "pull") {
+                args.Add("pull");
+            } else if (action == "push") {
+                args.Add("push");
+            } else {
+                return new GitOpResult(false, "Unsupported remote action: " + action, "");
+            }
+            ProcessResult pr = Process.CaptureSafe("git", args, 60000);
+            this.store.ReloadPacks();
+            this.RefreshMetadata();
+            string combined = pr.Text();
+            if (pr.Ok()) {
+                return new GitOpResult(true, "Remote " + action + " succeeded", combined.Trim());
+            }
+            return new GitOpResult(false, "Remote " + action + " failed (exit " + Convert.ToString(pr.ExitCode()) + ")", combined.Trim());
+        }
+
+        private static string NormalizeRelPath(string p) {
+            string s = p.Trim().Replace("\\", "/");
+            while (s.StartsWith("./")) { s = s.Substring(2); }
+            while (s.StartsWith("/")) { s = s.Substring(1); }
+            return s;
+        }
+
+        private static string FirstLine(string s) {
+            int nl = s.IndexOf("\n");
+            return nl >= 0 ? s.Substring(0, nl).Trim() : s.Trim();
+        }
+    }
+}

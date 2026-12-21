@@ -1,0 +1,330 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using Zan.Security.Cryptography;
+
+namespace ZanGit.Core {
+    // Unified Git Object Database: loose objects + packfiles + bounded cache + atomic object writer.
+    public class GitObjectStore {
+        public string objectsDir;
+        private List<GitPackReader> packs;
+        private Dictionary<string, GitObject> cache;
+        private bool packsLoaded;
+
+        public GitObjectStore(string gitDir) {
+            this.objectsDir = Path.Combine(gitDir, "objects");
+            this.packs = new List<GitPackReader>();
+            this.cache = new Dictionary<string, GitObject>();
+            this.packsLoaded = false;
+        }
+
+        public void ReloadPacks() {
+            this.packs.Clear();
+            this.packsLoaded = true;
+            string packDir = Path.Combine(this.objectsDir, "pack");
+            if (!Directory.Exists(packDir)) { return; }
+            List<string> files = Directory.GetFiles(packDir);
+            int i = 0;
+            while (i < files.Count) {
+                string f = files[i];
+                if (f.EndsWith(".idx")) {
+                    string packFile = f.Substring(0, f.Length - 4) + ".pack";
+                    if (File.Exists(packFile)) {
+                        GitPackReader pr = new GitPackReader(f, packFile);
+                        if (pr.IsValid()) {
+                            this.packs.Add(pr);
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+        }
+
+        public int PackCount() {
+            if (!this.packsLoaded) { this.ReloadPacks(); }
+            return this.packs.Count;
+        }
+
+        public int PackedObjectCount() {
+            if (!this.packsLoaded) { this.ReloadPacks(); }
+            int total = 0;
+            int i = 0;
+            while (i < this.packs.Count) {
+                total = total + this.packs[i].ObjectCount();
+                i = i + 1;
+            }
+            return total;
+        }
+
+        public int CountLooseObjects() {
+            if (!Directory.Exists(this.objectsDir)) { return 0; }
+            int count = 0;
+            List<string> dirs = Directory.GetDirectoryPaths(this.objectsDir);
+            int i = 0;
+            while (i < dirs.Count) {
+                string name = Path.GetFileName(dirs[i]);
+                if (name.Length == 2 && name != "in" && name != "pa") {
+                    List<string> files = Directory.GetFiles(dirs[i]);
+                    count = count + files.Count;
+                }
+                i = i + 1;
+            }
+            return count;
+        }
+
+        public GitObject ReadObject(string oidHex) {
+            if (oidHex == null || oidHex.Length != 40) { return null; }
+            string key = GitOid.ToLowerHex(oidHex);
+            GitObject cached = null;
+            if (this.cache.TryGetValue(key, out cached) && cached != null) {
+                return cached;
+            }
+
+            // 1. Try loose object first
+            string loosePath = Path.Combine(Path.Combine(this.objectsDir, key.Substring(0, 2)), key.Substring(2));
+            if (File.Exists(loosePath)) {
+                GitObject loose = this.ReadLooseObject(key, loosePath);
+                if (loose != null) {
+                    this.PutCache(key, loose);
+                    return loose;
+                }
+            }
+
+            // 2. Try packfiles
+            if (!this.packsLoaded) { this.ReloadPacks(); }
+            byte[] oidBytes = GitOid.HexToBytes(key);
+            int i = 0;
+            while (i < this.packs.Count) {
+                GitObject packed = this.packs[i].ReadObject(key, oidBytes, this);
+                if (packed != null) {
+                    this.PutCache(key, packed);
+                    return packed;
+                }
+                i = i + 1;
+            }
+            return null;
+        }
+
+        private void PutCache(string key, GitObject obj) {
+            // Keep cache bounded; avoid caching huge blobs (> 512 KB)
+            if (obj.size > 524288) { return; }
+            if (this.cache.Count > 4096) {
+                this.cache.Clear();
+            }
+            this.cache[key] = obj;
+        }
+
+        private GitObject ReadLooseObject(string oidHex, string path) {
+            byte[] compressed = File.ReadAllBytes(path);
+            if (compressed == null || compressed.Length < 4) { return null; }
+            byte[] raw = GitZlib.Decompress(compressed, 0, compressed.Length, 134217728);
+            if (raw == null) { return null; }
+            int nulIdx = -1;
+            int i = 0;
+            int limit = raw.Length < 64 ? raw.Length : 64;
+            while (i < limit) {
+                if (raw[i] == 0) { nulIdx = i; break; }
+                i = i + 1;
+            }
+            if (nulIdx < 3) { return null; }
+            byte[] hdrBytes = new byte[nulIdx];
+            Buffer.BlockCopy(raw, 0, hdrBytes, 0, nulIdx);
+            string hdr = Encoding.UTF8.GetString(hdrBytes);
+            int sp = hdr.IndexOf(" ");
+            if (sp <= 0) { return null; }
+            string kind = hdr.Substring(0, sp);
+            int bodyLen = raw.Length - (nulIdx + 1);
+            byte[] body = new byte[bodyLen];
+            if (bodyLen > 0) {
+                Buffer.BlockCopy(raw, nulIdx + 1, body, 0, bodyLen);
+            }
+            return new GitObject(oidHex, kind, body);
+        }
+
+        public string ComputeOid(string kind, byte[] body) {
+            int bodyLen = body != null ? body.Length : 0;
+            string hdrStr = kind + " " + Convert.ToString(bodyLen);
+            byte[] hdrBytes = Encoding.UTF8.GetBytes(hdrStr);
+            byte[] full = new byte[hdrBytes.Length + 1 + bodyLen];
+            Buffer.BlockCopy(hdrBytes, 0, full, 0, hdrBytes.Length);
+            full[hdrBytes.Length] = 0;
+            if (bodyLen > 0) {
+                Buffer.BlockCopy(body, 0, full, hdrBytes.Length + 1, bodyLen);
+            }
+            byte[] digest = Sha1.HashBytes(full, full.Length);
+            return Sha1.ToHex(digest);
+        }
+
+        public string WriteObject(string kind, byte[] body) {
+            int bodyLen = body != null ? body.Length : 0;
+            string hdrStr = kind + " " + Convert.ToString(bodyLen);
+            byte[] hdrBytes = Encoding.UTF8.GetBytes(hdrStr);
+            byte[] full = new byte[hdrBytes.Length + 1 + bodyLen];
+            Buffer.BlockCopy(hdrBytes, 0, full, 0, hdrBytes.Length);
+            full[hdrBytes.Length] = 0;
+            if (bodyLen > 0) {
+                Buffer.BlockCopy(body, 0, full, hdrBytes.Length + 1, bodyLen);
+            }
+            byte[] digest = Sha1.HashBytes(full, full.Length);
+            string oid = Sha1.ToHex(digest);
+
+            string subDir = Path.Combine(this.objectsDir, oid.Substring(0, 2));
+            string objPath = Path.Combine(subDir, oid.Substring(2));
+            if (!File.Exists(objPath)) {
+                Directory.CreateDirectoryRecursive(subDir);
+                byte[] compressed = GitZlib.Compress(full, 6);
+                string tmpPath = objPath + ".tmp." + Convert.ToString(DateTime.GetCurrentUnixMilliseconds());
+                File.WriteAllBytes(tmpPath, compressed);
+                if (!File.Exists(objPath)) {
+                    File.Move(tmpPath, objPath);
+                } else {
+                    if (File.Exists(tmpPath)) { File.Delete(tmpPath); }
+                }
+            }
+            this.PutCache(oid, new GitObject(oid, kind, body != null ? body : new byte[0]));
+            return oid;
+        }
+
+        public GitCommit ParseCommit(string oidHex) {
+            GitObject obj = this.ReadObject(oidHex);
+            if (obj == null) { return null; }
+            // Dereference annotated tag if needed
+            if (obj.kind == "tag") {
+                string tagText = Encoding.UTF8.GetString(obj.data);
+                List<string> tlines = tagText.Split("\n");
+                int ti = 0;
+                while (ti < tlines.Count) {
+                    if (tlines[ti].StartsWith("object ")) {
+                        string targetOid = tlines[ti].Substring(7).Trim();
+                        return this.ParseCommit(targetOid);
+                    }
+                    ti = ti + 1;
+                }
+                return null;
+            }
+            if (obj.kind != "commit") { return null; }
+
+            GitCommit c = new GitCommit();
+            c.oid = obj.oid;
+            c.shortOid = GitOid.Short(obj.oid);
+            string text = Encoding.UTF8.GetString(obj.data);
+            int sep = text.IndexOf("\n\n");
+            string headerPart = sep >= 0 ? text.Substring(0, sep) : text;
+            string msgPart = sep >= 0 ? text.Substring(sep + 2) : "";
+            c.fullMessage = msgPart.TrimEnd();
+            int nl = c.fullMessage.IndexOf("\n");
+            c.summary = nl >= 0 ? c.fullMessage.Substring(0, nl).Trim() : c.fullMessage.Trim();
+
+            List<string> lines = headerPart.Split("\n");
+            int i = 0;
+            while (i < lines.Count) {
+                string line = lines[i];
+                if (line.StartsWith("tree ")) {
+                    c.treeOid = line.Substring(5).Trim();
+                } else if (line.StartsWith("parent ")) {
+                    c.parents.Add(line.Substring(7).Trim());
+                } else if (line.StartsWith("author ")) {
+                    GitObjectStore.ParseSignature(line.Substring(7), ref c.authorName, ref c.authorEmail, ref c.authorTime, ref c.authorTz);
+                } else if (line.StartsWith("committer ")) {
+                    string tz = "+0000";
+                    GitObjectStore.ParseSignature(line.Substring(10), ref c.committerName, ref c.committerEmail, ref c.committerTime, ref tz);
+                }
+                i = i + 1;
+            }
+            return c;
+        }
+
+        private static void ParseSignature(string sig, ref string name, ref string email, ref long timestamp, ref string tz) {
+            int lt = sig.IndexOf("<");
+            int gt = sig.IndexOf(">");
+            if (lt < 0 || gt < lt) {
+                name = sig.Trim();
+                return;
+            }
+            name = sig.Substring(0, lt).Trim();
+            email = sig.Substring(lt + 1, gt - lt - 1).Trim();
+            string rest = sig.Substring(gt + 1).Trim();
+            int sp = rest.IndexOf(" ");
+            if (sp > 0) {
+                string tsStr = rest.Substring(0, sp).Trim();
+                tz = rest.Substring(sp + 1).Trim();
+                timestamp = GitObjectStore.ParseLongSafe(tsStr);
+            } else if (rest.Length > 0) {
+                timestamp = GitObjectStore.ParseLongSafe(rest);
+            }
+        }
+
+        private static long ParseLongSafe(string s) {
+            if (s == null || s.Length == 0) { return 0L; }
+            long v = 0L;
+            int i = 0;
+            while (i < s.Length) {
+                int c = s[i] & 255;
+                if (c >= 48 && c <= 57) {
+                    v = v * 10L + (long)(c - 48);
+                } else {
+                    break;
+                }
+                i = i + 1;
+            }
+            return v;
+        }
+
+        public List<GitTreeEntry> ParseTree(string treeOid) {
+            List<GitTreeEntry> entries = new List<GitTreeEntry>();
+            GitObject obj = this.ReadObject(treeOid);
+            if (obj == null || obj.kind != "tree" || obj.data == null) { return entries; }
+            byte[] data = obj.data;
+            int pos = 0;
+            while (pos < data.Length) {
+                int sp = pos;
+                while (sp < data.Length && data[sp] != 32) { sp = sp + 1; }
+                if (sp >= data.Length) { break; }
+                byte[] modeB = new byte[sp - pos];
+                Buffer.BlockCopy(data, pos, modeB, 0, sp - pos);
+                string mode = Encoding.UTF8.GetString(modeB);
+
+                int nameStart = sp + 1;
+                int nul = nameStart;
+                while (nul < data.Length && data[nul] != 0) { nul = nul + 1; }
+                if (nul + 21 > data.Length) { break; }
+                byte[] nameB = new byte[nul - nameStart];
+                Buffer.BlockCopy(data, nameStart, nameB, 0, nul - nameStart);
+                string name = Encoding.UTF8.GetString(nameB);
+
+                string oid = GitOid.BytesToHex(data, nul + 1);
+                entries.Add(new GitTreeEntry(mode, name, oid));
+                pos = nul + 21;
+            }
+            return entries;
+        }
+
+        public void FlattenTree(string treeOid, string prefix, Dictionary<string, GitTreeEntry> outMap) {
+            List<GitTreeEntry> entries = this.ParseTree(treeOid);
+            int i = 0;
+            while (i < entries.Count) {
+                GitTreeEntry e = entries[i];
+                string fullPath = prefix == "" ? e.name : (prefix + "/" + e.name);
+                if (e.isDir) {
+                    this.FlattenTree(e.oid, fullPath, outMap);
+                } else {
+                    outMap[fullPath] = new GitTreeEntry(e.mode, fullPath, e.oid);
+                }
+                i = i + 1;
+            }
+        }
+
+        public byte[] ReadBlobBytes(string blobOid) {
+            GitObject obj = this.ReadObject(blobOid);
+            if (obj == null || obj.data == null) { return new byte[0]; }
+            return obj.data;
+        }
+
+        public string ReadBlobText(string blobOid) {
+            byte[] data = this.ReadBlobBytes(blobOid);
+            if (data == null || data.Length == 0) { return ""; }
+            return Encoding.UTF8.GetString(data);
+        }
+    }
+}
