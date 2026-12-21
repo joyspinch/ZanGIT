@@ -25,8 +25,11 @@ public class RepoSnapshot {
     public List<GitStashItem> stashes;
     public List<GitRemoteInfo> remotes;
     public GitRepoStats stats;
-    public List<GitDiffFile> initialDetailFiles;
-    public List<GitDiffLine> initialDiffLines;
+    public List<GitDiffFile> headCommitFiles;
+    public List<GitDiffLine> headCommitDiffLines;
+    public string headCommitHeader;
+    public List<GitDiffLine> firstWorktreeDiffLines;
+    public string firstWorktreeHeader;
     public string error;
 
     public RepoSnapshot() {
@@ -40,8 +43,11 @@ public class RepoSnapshot {
         this.stashes = new List<GitStashItem>();
         this.remotes = new List<GitRemoteInfo>();
         this.stats = new GitRepoStats();
-        this.initialDetailFiles = new List<GitDiffFile>();
-        this.initialDiffLines = new List<GitDiffLine>();
+        this.headCommitFiles = new List<GitDiffFile>();
+        this.headCommitDiffLines = new List<GitDiffLine>();
+        this.headCommitHeader = "Diff / 详情检视器";
+        this.firstWorktreeDiffLines = new List<GitDiffLine>();
+        this.firstWorktreeHeader = "工作区 Diff";
         this.error = "";
     }
 }
@@ -106,12 +112,29 @@ public partial class ZanGitApp : Form {
         if (ZanGitApp.workspace.skinName == "") {
             ZanGitApp.workspace.skinName = "obsidian";
         }
-        app.Skin.UseSkin(ZanGitApp.workspace.skinName);
+        if (app.Skin.SkinIndexOf(ZanGitApp.workspace.skinName) >= 0) {
+            app.Skin.ApplySkinName(ZanGitApp.workspace.skinName);
+        } else {
+            app.Skin.UseSkin(ZanGitApp.workspace.skinName);
+        }
+        string existingCss = app.Skin.appCss;
+        string rowCss = ZanGitStyle.GlobalCss();
+        app.UseAppCss(existingCss == "" ? rowCss : (existingCss + "\n" + rowCss));
+        app.Skin.themeMenuChange.Add(() => {
+            string sk = app.Skin.skinName;
+            if (sk != null && sk != "" && sk != ZanGitApp.workspace.skinName) {
+                ZanGitApp.workspace.skinName = sk;
+                ZanGitApp.workspace.Save();
+            }
+        });
 
         Control repoHost = form.Ctl("RepoListHost");
         if (repoHost != null) {
             ZanGitApp.repoListView = new ListView<RepoSummary>(RepoCardRow.Of);
-            ZanGitApp.repoListView.Class = "zgit-list grow";
+            ZanGitApp.repoListView.Class = "zgit-list flex-1 flat";
+            ZanGitApp.repoListView.Grow();
+            ZanGitApp.repoListView.WithFixedRowHeight(52);
+            ZanGitApp.repoListView.EmptyText("点击上方「+ 添加」或「批量扫描」导入本地仓库");
             ZanGitApp.repoListView.Bind(ZanGitApp.filteredRepoItems);
             ZanGitApp.repoListView.OnSelect(() => { ZanGitApp.OnSelectRepoRow(); });
             repoHost.Add(ZanGitApp.repoListView);
@@ -120,35 +143,51 @@ public partial class ZanGitApp : Form {
         Control centerHost = form.Ctl("CenterListHost");
         if (centerHost != null) {
             ZanGitApp.batchListView = new ListView<RepoSummary>(BatchRepoRow.Of);
-            ZanGitApp.batchListView.Class = "zgit-list grow";
+            ZanGitApp.batchListView.Class = "zgit-list flex-1 flat";
+            ZanGitApp.batchListView.Grow();
+            ZanGitApp.batchListView.WithFixedRowHeight(36);
+            ZanGitApp.batchListView.EmptyText("工作区暂无匹配仓库");
             ZanGitApp.batchListView.visible = false;
             ZanGitApp.batchListView.OnSelect(() => { ZanGitApp.OnSelectBatchRow(); });
             centerHost.Add(ZanGitApp.batchListView);
 
             ZanGitApp.commitListView = new ListView<GitCommit>(CommitGraphRow.Of);
-            ZanGitApp.commitListView.Class = "zgit-list grow";
+            ZanGitApp.commitListView.Class = "zgit-list flex-1 flat";
+            ZanGitApp.commitListView.Grow();
+            ZanGitApp.commitListView.WithFixedRowHeight(32);
+            ZanGitApp.commitListView.EmptyText("当前仓库暂无提交记录");
             ZanGitApp.commitListView.OnSelect(() => { ZanGitApp.OnSelectCommitRow(); });
             centerHost.Add(ZanGitApp.commitListView);
 
             ZanGitApp.statusListView = new ListView<GitStatusItem>(StatusFileRow.Of);
-            ZanGitApp.statusListView.Class = "zgit-list grow";
+            ZanGitApp.statusListView.Class = "zgit-list flex-1 flat";
+            ZanGitApp.statusListView.Grow();
+            ZanGitApp.statusListView.WithFixedRowHeight(32);
+            ZanGitApp.statusListView.EmptyText("工作区干净，无未提交变更");
             ZanGitApp.statusListView.visible = false;
             ZanGitApp.statusListView.OnSelect(() => { ZanGitApp.OnSelectStatusRow(); });
             centerHost.Add(ZanGitApp.statusListView);
 
             ZanGitApp.branchListView = new ListView<GitRef>(BranchRefRow.Of);
-            ZanGitApp.branchListView.Class = "zgit-list grow";
+            ZanGitApp.branchListView.Class = "zgit-list flex-1 flat";
+            ZanGitApp.branchListView.Grow();
+            ZanGitApp.branchListView.WithFixedRowHeight(32);
+            ZanGitApp.branchListView.EmptyText("暂无分支或标签");
             ZanGitApp.branchListView.visible = false;
             centerHost.Add(ZanGitApp.branchListView);
 
             ZanGitApp.stashListView = new ListView<GitStashItem>(StashRow.Of);
-            ZanGitApp.stashListView.Class = "zgit-list grow";
+            ZanGitApp.stashListView.Class = "zgit-list flex-1 flat";
+            ZanGitApp.stashListView.Grow();
+            ZanGitApp.stashListView.WithFixedRowHeight(32);
+            ZanGitApp.stashListView.EmptyText("当前仓库无储藏（Stash）记录");
             ZanGitApp.stashListView.visible = false;
             ZanGitApp.stashListView.OnSelect(() => { ZanGitApp.OnSelectStashRow(); });
             centerHost.Add(ZanGitApp.stashListView);
 
             ZanGitApp.guardReportView = new TextArea();
-            ZanGitApp.guardReportView.Class = "zgit-list grow";
+            ZanGitApp.guardReportView.Class = "zgit-textarea flex-1 plain";
+            ZanGitApp.guardReportView.Grow();
             ZanGitApp.guardReportView.ReadOnly(true);
             ZanGitApp.guardReportView.visible = false;
             centerHost.Add(ZanGitApp.guardReportView);
@@ -157,7 +196,10 @@ public partial class ZanGitApp : Form {
         Control detailFilesHost = form.Ctl("DetailFilesHost");
         if (detailFilesHost != null) {
             ZanGitApp.detailFilesListView = new ListView<GitDiffFile>(CommitFileRow.Of);
-            ZanGitApp.detailFilesListView.Class = "zgit-list grow";
+            ZanGitApp.detailFilesListView.Class = "zgit-list flex-1 flat";
+            ZanGitApp.detailFilesListView.Grow();
+            ZanGitApp.detailFilesListView.WithFixedRowHeight(28);
+            ZanGitApp.detailFilesListView.EmptyText("点选提交查看变更文件");
             ZanGitApp.detailFilesListView.Bind(ZanGitApp.currentDetailFiles);
             ZanGitApp.detailFilesListView.OnSelect(() => { ZanGitApp.OnSelectDetailFileRow(); });
             detailFilesHost.Add(ZanGitApp.detailFilesListView);
@@ -166,7 +208,10 @@ public partial class ZanGitApp : Form {
         Control diffHost = form.Ctl("DiffListHost");
         if (diffHost != null) {
             ZanGitApp.diffListView = new ListView<GitDiffLine>(DiffLineRow.Of);
-            ZanGitApp.diffListView.Class = "zgit-list grow";
+            ZanGitApp.diffListView.Class = "zgit-list flex-1 flat";
+            ZanGitApp.diffListView.Grow();
+            ZanGitApp.diffListView.WithFixedRowHeight(24);
+            ZanGitApp.diffListView.EmptyText("选择提交或工作区文件检视 Diff");
             ZanGitApp.diffListView.Bind(ZanGitApp.currentDiffLines);
             diffHost.Add(ZanGitApp.diffListView);
         }
@@ -235,17 +280,22 @@ public partial class ZanGitApp : Form {
     static void RebuildFilteredRepos() {
         ZanGitApp.filteredRepoItems = new List<RepoSummary>();
         string q = ZanGitApp.repoFilterText.ToLower();
+        int activeIdx = -1;
         int i = 0;
         while (i < ZanGitApp.allRepoItems.Count) {
             RepoSummary s = ZanGitApp.allRepoItems[i];
             bool matchDirty = !ZanGitApp.repoDirtyOnly || s.changeCount > 0 || s.hasLockFile;
             bool matchQuery = q == "" || s.name.ToLower().IndexOf(q) >= 0 || s.branch.ToLower().IndexOf(q) >= 0;
             if (matchDirty && matchQuery) {
+                if (s.active) { activeIdx = ZanGitApp.filteredRepoItems.Count; }
                 ZanGitApp.filteredRepoItems.Add(s);
             }
             i = i + 1;
         }
-        if (ZanGitApp.repoListView != null) { ZanGitApp.repoListView.Bind(ZanGitApp.filteredRepoItems); }
+        if (ZanGitApp.repoListView != null) {
+            ZanGitApp.repoListView.Bind(ZanGitApp.filteredRepoItems);
+            ZanGitApp.repoListView.SetSelectedProp(activeIdx);
+        }
         if (ZanGitApp.batchListView != null) { ZanGitApp.batchListView.Bind(ZanGitApp.filteredRepoItems); }
         ZanGitApp.UpdateWorkspaceCounter();
     }
@@ -284,6 +334,16 @@ public partial class ZanGitApp : Form {
             }
             return list;
         }, (List<RepoSummary> summaries) => {
+            string curActive = ZanGitApp.currentRepoPath != "" ? ZanGitApp.currentRepoPath : ZanGitApp.workspace.activeRepoPath;
+            int si = 0;
+            while (si < summaries.Count) {
+                RepoSummary rs = summaries[si];
+                rs.active = (rs.path == curActive);
+                if (rs.active && !deepStatus && ZanGitApp.lastSnap.repoPath == rs.path) {
+                    rs.changeCount = ZanGitApp.lastSnap.statusItems.Count;
+                }
+                si = si + 1;
+            }
             ZanGitApp.allRepoItems = summaries;
             ZanGitApp.RebuildFilteredRepos();
             if (deepStatus) {
@@ -319,14 +379,16 @@ public partial class ZanGitApp : Form {
             snap.stats = repo.CollectStats();
 
             if (snap.commits.Count > 0) {
-                snap.initialDetailFiles = repo.GetCommitDiff(snap.commits[0].oid);
+                GitCommit c0 = snap.commits[0];
+                snap.headCommitFiles = repo.GetCommitDiff(c0.oid);
+                snap.headCommitDiffLines = ZanGitApp.FlattenCommitDiff(c0, snap.headCommitFiles);
+                snap.headCommitHeader = "提交 " + c0.shortOid + " — " + c0.summary;
             }
             if (snap.statusItems.Count > 0) {
                 GitStatusItem first = snap.statusItems[0];
                 GitDiffFile df = repo.GetWorktreeDiff(first.path, first.IsStaged() && !first.IsUnstaged());
-                snap.initialDiffLines = ZanGitApp.FlattenSingleDiff(df);
-            } else if (snap.commits.Count > 0) {
-                snap.initialDiffLines = ZanGitApp.FlattenCommitDiff(snap.commits[0], snap.initialDetailFiles);
+                snap.firstWorktreeDiffLines = ZanGitApp.FlattenSingleDiff(df);
+                snap.firstWorktreeHeader = "工作区 Diff: " + first.path;
             }
             return snap;
         }, (RepoSnapshot snap) => {
@@ -386,14 +448,25 @@ public partial class ZanGitApp : Form {
         string leftText = snap.repoName + " [" + snap.branch + "] · " + Convert.ToString(snap.statusItems.Count) + " 项变更";
         ZanGitApp.SetStatus(leftText, perfText);
 
-        if (ZanGitApp.commitListView != null) { ZanGitApp.commitListView.Bind(snap.commits); }
-        if (ZanGitApp.statusListView != null) { ZanGitApp.statusListView.Bind(snap.statusItems); }
+        if (ZanGitApp.commitListView != null) {
+            ZanGitApp.commitListView.Bind(snap.commits);
+            ZanGitApp.commitListView.SetSelectedProp(snap.commits.Count > 0 ? 0 : -1);
+        }
+        if (ZanGitApp.statusListView != null) {
+            ZanGitApp.statusListView.Bind(snap.statusItems);
+            ZanGitApp.statusListView.SetSelectedProp(snap.statusItems.Count > 0 ? 0 : -1);
+        }
         if (ZanGitApp.branchListView != null) { ZanGitApp.branchListView.Bind(snap.refs); }
         if (ZanGitApp.stashListView != null) { ZanGitApp.stashListView.Bind(snap.stashes); }
 
-        ZanGitApp.UpdateDetailFiles(snap.initialDetailFiles, "Diff / 详情检视器");
-        ZanGitApp.currentDiffLines = snap.initialDiffLines;
-        if (ZanGitApp.diffListView != null) { ZanGitApp.diffListView.Bind(ZanGitApp.currentDiffLines); }
+        if (ZanGitApp.activeView == "changes" && snap.statusItems.Count > 0) {
+            ZanGitApp.UpdateDetailFiles(snap.headCommitFiles, snap.firstWorktreeHeader);
+            ZanGitApp.currentSelectedFilePath = snap.statusItems[0].path;
+            ZanGitApp.ShowDiffLines(snap.firstWorktreeDiffLines);
+        } else {
+            ZanGitApp.UpdateDetailFiles(snap.headCommitFiles, snap.headCommitHeader);
+            ZanGitApp.ShowDiffLines(snap.headCommitDiffLines);
+        }
         ZanGitApp.LogCommand("open", snap.repoName + " [" + snap.branch + "] status=" + Convert.ToString(snap.stats.statusMs) + "ms log=" + Convert.ToString(snap.stats.logMs) + "ms");
 
         ZanGitApp.SwitchCenterPane(ZanGitApp.activeView);
@@ -409,6 +482,11 @@ public partial class ZanGitApp : Form {
         }
     }
 
+    static void SyncNavActiveButton(string id, bool active) {
+        Button b = (Button)ZanGitApp.ui.Ctl(id);
+        if (b != null) { b.SetType(active ? "primary" : ""); }
+    }
+
     static void SwitchCenterPane(string view) {
         ZanGitApp.activeView = view;
         if (ZanGitApp.batchListView != null) { ZanGitApp.batchListView.visible = (view == "batch"); }
@@ -418,12 +496,28 @@ public partial class ZanGitApp : Form {
         if (ZanGitApp.stashListView != null) { ZanGitApp.stashListView.visible = (view == "stashes"); }
         if (ZanGitApp.guardReportView != null) { ZanGitApp.guardReportView.visible = (view == "guard"); }
 
+        ZanGitApp.SyncNavActiveButton("NavBatch", view == "batch");
+        ZanGitApp.SyncNavActiveButton("NavHistory", view == "history");
+        ZanGitApp.SyncNavActiveButton("NavChanges", view == "changes");
+        ZanGitApp.SyncNavActiveButton("NavBranches", view == "branches");
+        ZanGitApp.SyncNavActiveButton("NavStashes", view == "stashes");
+        ZanGitApp.SyncNavActiveButton("NavGuard", view == "guard");
+
         if (view == "batch") {
             ZanGitApp.SetActLabels("勾选/反选", "批量体检", "批量Fetch", "批量Pull", "批量Push", "批量提交", "批量切分支", "批量清锁");
         } else if (view == "history") {
             ZanGitApp.SetActLabels("Soft重置", "Mixed重置", "Hard重置", "CherryPick", "Revert撤销", "提交建分支", "提交建标签", "访达打开");
+            if (ZanGitApp.lastSnap.commits.Count > 0 && (ZanGitApp.commitListView == null || ZanGitApp.commitListView.SelectedIndex() <= 0)) {
+                ZanGitApp.UpdateDetailFiles(ZanGitApp.lastSnap.headCommitFiles, ZanGitApp.lastSnap.headCommitHeader);
+                ZanGitApp.ShowDiffLines(ZanGitApp.lastSnap.headCommitDiffLines);
+            }
         } else if (view == "changes") {
             ZanGitApp.SetActLabels("暂存选中", "取消选中", "全部暂存", "全部取消", "丢弃选中", "全部丢弃", "储藏Stash", "清理锁文件");
+            if (ZanGitApp.lastSnap.statusItems.Count > 0 && (ZanGitApp.statusListView == null || ZanGitApp.statusListView.SelectedIndex() <= 0)) {
+                ZanGitApp.currentSelectedFilePath = ZanGitApp.lastSnap.statusItems[0].path;
+                ZanGitApp.SetDiffHeader(ZanGitApp.lastSnap.firstWorktreeHeader);
+                ZanGitApp.ShowDiffLines(ZanGitApp.lastSnap.firstWorktreeDiffLines);
+            }
         } else if (view == "branches") {
             ZanGitApp.SetActLabels("切换分支", "新建分支", "删除分支", "合并Merge", "变基Rebase", "新建标签", "删除标签", "查看远端");
         } else if (view == "stashes") {

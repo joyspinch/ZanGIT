@@ -1,10 +1,168 @@
 using System;
+using System.Text;
 using Zan.Gui;
 using Zan.Gui.Widget;
 using Zan.Gui.Widgets;
 using ZanGit.Core;
 
-// Skin-harmonized native Zan.Gui ListView row widgets (zero custom painting; all colors flow from active skin tokens).
+// Global stylesheet & native Zan.Gui ListView row widgets for code-mounted controls.
+// Dynamic controls created in code do not carry HTML load-scope classes, so their rules
+// are registered into the global app stylesheet via app.UseAppCss(...) and consume 100%
+// skin-adaptive semantic tokens (--primary-soft-*, --success-soft-*, --warning-soft-*, --error-soft-*).
+public class ZanGitStyle {
+    public static string SanitizeLine(string raw) {
+        if (raw == null || raw == "") { return ""; }
+        int len = raw.Length;
+        bool needClean = false;
+        int i = 0;
+        while (i < len) {
+            int c = raw[i] & 255;
+            if (c == 9 || c == 10 || c == 13) { needClean = true; break; }
+            i = i + 1;
+        }
+        if (!needClean) { return raw; }
+        StringBuilder sb = new StringBuilder();
+        int last = 0;
+        i = 0;
+        while (i < len) {
+            int c = raw[i] & 255;
+            if (c == 9 || c == 10 || c == 13) {
+                if (i > last) { sb.Append(raw.Substring(last, i - last)); }
+                if (c == 9) { sb.Append("    "); }
+                else if (c == 10) { sb.Append(" "); }
+                last = i + 1;
+            }
+            i = i + 1;
+        }
+        if (last < len) { sb.Append(raw.Substring(last, len - last)); }
+        return sb.ToString();
+    }
+
+    public static string GlobalCss() {
+        return ".zgit-list { flex-grow: 1; flex-basis: 0; min-width: 0; min-height: 0; }\n"
+            + ".zgit-textarea { flex-grow: 1; flex-basis: 0; min-width: 0; min-height: 0; border-width: 0; background: transparent; }\n"
+            + ".zgit-row {\n"
+            + "  display: flex;\n"
+            + "  flex-direction: row;\n"
+            + "  align-items: center;\n"
+            + "  padding: 2px 10px;\n"
+            + "  gap: 8px;\n"
+            + "  min-width: 0;\n"
+            + "  overflow: hidden;\n"
+            + "  background: transparent;\n"
+            + "  border-bottom: 1px solid var(--divider);\n"
+            + "}\n"
+            + ".zgit-row-active {\n"
+            + "  background: var(--primary-soft-bg);\n"
+            + "  border-left: 3px solid var(--primary);\n"
+            + "  padding-left: 7px;\n"
+            + "}\n"
+            + ".zgit-col {\n"
+            + "  display: flex;\n"
+            + "  flex-direction: column;\n"
+            + "  justify-content: center;\n"
+            + "  gap: 2px;\n"
+            + "  flex-grow: 1;\n"
+            + "  min-width: 0;\n"
+            + "  overflow: hidden;\n"
+            + "}\n"
+            + ".zgit-row-top {\n"
+            + "  display: flex;\n"
+            + "  flex-direction: row;\n"
+            + "  align-items: center;\n"
+            + "  gap: 6px;\n"
+            + "  min-width: 0;\n"
+            + "}\n"
+            + ".zgit-commit-line {\n"
+            + "  display: flex;\n"
+            + "  flex-direction: row;\n"
+            + "  align-items: center;\n"
+            + "  gap: 8px;\n"
+            + "  flex-grow: 1;\n"
+            + "  min-width: 0;\n"
+            + "  overflow: hidden;\n"
+            + "}\n"
+            + ".zgit-title { font-size: var(--font-size-small); color: var(--text-primary); min-width: 0; }\n"
+            + ".zgit-sub { font-size: var(--font-size-tiny); color: var(--text-secondary); min-width: 0; }\n"
+            + ".zgit-commit-msg { font-size: var(--font-size-small); color: var(--text-primary); min-width: 0; }\n"
+            + ".zgit-meta { font-size: var(--font-size-tiny); color: var(--text-secondary); flex-shrink: 0; }\n"
+            + ".zgit-graph-col { width: 30px; flex-shrink: 0; font-size: var(--font-size-small); color: var(--primary-soft-fg); }\n"
+            + ".zgit-sha-pill {\n"
+            + "  padding: 1px 6px;\n"
+            + "  border-radius: var(--radius-small);\n"
+            + "  font-size: var(--font-size-tiny);\n"
+            + "  background: var(--bg-tertiary);\n"
+            + "  color: var(--text-secondary);\n"
+            + "  flex-shrink: 0;\n"
+            + "}\n"
+            + ".zgit-ref-pill {\n"
+            + "  padding: 1px 6px;\n"
+            + "  border-radius: var(--radius-small);\n"
+            + "  font-size: var(--font-size-tiny);\n"
+            + "  background: var(--primary-soft-bg);\n"
+            + "  color: var(--primary-soft-fg);\n"
+            + "  flex-shrink: 0;\n"
+            + "}\n"
+            + ".zgit-pill-ok {\n"
+            + "  padding: 1px 6px;\n"
+            + "  border-radius: var(--radius-small);\n"
+            + "  font-size: var(--font-size-tiny);\n"
+            + "  background: var(--success-soft-bg);\n"
+            + "  color: var(--success-soft-fg);\n"
+            + "  flex-shrink: 0;\n"
+            + "}\n"
+            + ".zgit-pill-warn {\n"
+            + "  padding: 1px 6px;\n"
+            + "  border-radius: var(--radius-small);\n"
+            + "  font-size: var(--font-size-tiny);\n"
+            + "  background: var(--warning-soft-bg);\n"
+            + "  color: var(--warning-soft-fg);\n"
+            + "  flex-shrink: 0;\n"
+            + "}\n"
+            + ".zgit-pill-danger {\n"
+            + "  padding: 1px 6px;\n"
+            + "  border-radius: var(--radius-small);\n"
+            + "  font-size: var(--font-size-tiny);\n"
+            + "  background: var(--error-soft-bg);\n"
+            + "  color: var(--error-soft-fg);\n"
+            + "  flex-shrink: 0;\n"
+            + "}\n"
+            + ".zgit-diff-row {\n"
+            + "  display: flex;\n"
+            + "  flex-direction: row;\n"
+            + "  align-items: center;\n"
+            + "  padding: 0 8px;\n"
+            + "  gap: 8px;\n"
+            + "  min-width: 0;\n"
+            + "  overflow: hidden;\n"
+            + "}\n"
+            + ".zgit-diff-inner {\n"
+            + "  display: flex;\n"
+            + "  flex-direction: row;\n"
+            + "  align-items: center;\n"
+            + "  gap: 8px;\n"
+            + "  flex-grow: 1;\n"
+            + "  min-width: 0;\n"
+            + "  overflow: hidden;\n"
+            + "}\n"
+            + ".zgit-diff-add { background: var(--success-soft-bg); }\n"
+            + ".zgit-diff-del { background: var(--error-soft-bg); }\n"
+            + ".zgit-diff-hunk { background: var(--primary-soft-bg); }\n"
+            + ".zgit-diff-meta { background: var(--bg-tertiary); border-bottom: 1px solid var(--divider); }\n"
+            + ".zgit-diff-ln {\n"
+            + "  width: 78px;\n"
+            + "  flex-shrink: 0;\n"
+            + "  text-align: right;\n"
+            + "  font-size: var(--font-size-tiny);\n"
+            + "  color: var(--text-tertiary);\n"
+            + "}\n"
+            + ".zgit-diff-code { font-size: var(--font-size-tiny); color: var(--text-primary); min-width: 0; }\n"
+            + ".zgit-diff-code-add { font-size: var(--font-size-tiny); color: var(--success-soft-fg); min-width: 0; }\n"
+            + ".zgit-diff-code-del { font-size: var(--font-size-tiny); color: var(--error-soft-fg); min-width: 0; }\n"
+            + ".zgit-diff-code-hunk { font-size: var(--font-size-tiny); color: var(--primary-soft-fg); min-width: 0; }\n"
+            + ".zgit-diff-code-meta { font-size: var(--font-size-tiny); color: var(--text-secondary); min-width: 0; }\n";
+    }
+}
 
 public class RepoCardRow : Control {
     public RepoSummary item;
@@ -17,7 +175,7 @@ public class RepoCardRow : Control {
         this.item = it;
 
         Flex col = Flex.Column();
-        col.AddClass("zgit-col grow");
+        col.AddClass("zgit-col flex-1");
         col.Justify("center");
         col.Grow();
 
@@ -25,23 +183,23 @@ public class RepoCardRow : Control {
         top.AddClass("zgit-row-top");
 
         Label chkLbl = new Label(it.selected ? "[✓]" : "[ ]");
-        chkLbl.AddClass(it.selected ? "zgit-pill-ok" : "zgit-meta");
+        chkLbl.AddClass(it.selected ? "zgit-pill-ok shrink-0" : "zgit-meta shrink-0");
         top.Add(chkLbl);
 
-        Label nameLbl = new Label(it.name);
-        nameLbl.AddClass("zgit-title grow");
+        Label nameLbl = new Label(ZanGitStyle.SanitizeLine(it.name));
+        nameLbl.AddClass("zgit-title strong flex-1");
         nameLbl.Grow();
         top.Add(nameLbl);
 
         string badgeTxt = it.hasLockFile ? "LOCK!" : (it.changeCount > 0 ? (Convert.ToString(it.changeCount) + " 变更") : "干净");
         Label badgeLbl = new Label(badgeTxt);
-        badgeLbl.AddClass(it.hasLockFile ? "zgit-pill-danger" : (it.changeCount > 0 ? "zgit-pill-warn" : "zgit-pill-ok"));
+        badgeLbl.AddClass(it.hasLockFile ? "zgit-pill-danger shrink-0" : (it.changeCount > 0 ? "zgit-pill-warn shrink-0" : "zgit-pill-ok shrink-0"));
         top.Add(badgeLbl);
         col.Add(top);
 
         string subTxt = it.branch + (it.headShort != "" ? (" · " + it.headShort) : "");
         if (it.lastBatchStatus != "") {
-            subTxt = subTxt + " · " + it.lastBatchStatus;
+            subTxt = subTxt + " · " + ZanGitStyle.SanitizeLine(it.lastBatchStatus);
         }
         Label subLbl = new Label(subTxt);
         subLbl.AddClass("zgit-sub");
@@ -55,7 +213,7 @@ public class RepoCardRow : Control {
     public override void OnMeasure(App app) {
         StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
         prefH = s.HeightOr(app.Scale(52));
-        prefW = app.Scale(230);
+        prefW = app.Scale(240);
     }
 }
 
@@ -70,31 +228,31 @@ public class BatchRepoRow : Control {
         this.item = it;
 
         Flex row = Flex.Row();
-        row.AddClass("zgit-commit-line grow");
+        row.AddClass("zgit-commit-line flex-1");
         row.Align("center");
         row.Grow();
 
-        Label chkLbl = new Label(it.selected ? "[✓ 已选]" : "[  未选]");
-        chkLbl.AddClass(it.selected ? "zgit-pill-ok" : "zgit-sha-pill");
+        Label chkLbl = new Label(it.selected ? "✓ 已选" : "未选");
+        chkLbl.AddClass(it.selected ? "zgit-pill-ok shrink-0" : "zgit-sha-pill shrink-0");
         row.Add(chkLbl);
 
-        Label nameLbl = new Label(it.name);
-        nameLbl.AddClass("zgit-title");
+        Label nameLbl = new Label(ZanGitStyle.SanitizeLine(it.name));
+        nameLbl.AddClass("zgit-title strong shrink-0");
         row.Add(nameLbl);
 
         Label brLbl = new Label(it.branch + (it.headShort != "" ? ("@" + it.headShort) : ""));
-        brLbl.AddClass("zgit-ref-pill");
+        brLbl.AddClass("zgit-ref-pill shrink-0");
         row.Add(brLbl);
 
         string stTxt = it.hasLockFile ? "LOCK 阻塞"
-                     : (it.changeCount > 0 ? ("变更 " + Convert.ToString(it.changeCount) + " (暂存 " + Convert.ToString(it.stagedCount) + ")") : "工作区干净");
+                     : (it.changeCount > 0 ? ("变更 " + Convert.ToString(it.changeCount) + " (暂存 " + Convert.ToString(it.stagedCount) + ")") : "干净");
         Label stLbl = new Label(stTxt);
-        stLbl.AddClass(it.hasLockFile ? "zgit-pill-danger" : (it.changeCount > 0 ? "zgit-pill-warn" : "zgit-pill-ok"));
+        stLbl.AddClass(it.hasLockFile ? "zgit-pill-danger shrink-0" : (it.changeCount > 0 ? "zgit-pill-warn shrink-0" : "zgit-pill-ok shrink-0"));
         row.Add(stLbl);
 
         string infoTxt = it.lastBatchStatus != "" ? it.lastBatchStatus : (it.remoteUrl != "" ? it.remoteUrl : it.path);
-        Label infoLbl = new Label(infoTxt);
-        infoLbl.AddClass("zgit-meta grow");
+        Label infoLbl = new Label(ZanGitStyle.SanitizeLine(infoTxt));
+        infoLbl.AddClass("zgit-sub flex-1");
         infoLbl.Grow();
         row.Add(infoLbl);
 
@@ -105,7 +263,7 @@ public class BatchRepoRow : Control {
 
     public override void OnMeasure(App app) {
         StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
-        prefH = s.HeightOr(app.Scale(38));
+        prefH = s.HeightOr(app.Scale(36));
         prefW = app.Scale(680);
     }
 }
@@ -121,34 +279,34 @@ public class CommitGraphRow : Control {
         this.item = it;
 
         Flex row = Flex.Row();
-        row.AddClass("zgit-commit-line grow");
+        row.AddClass("zgit-commit-line flex-1");
         row.Align("center");
         row.Grow();
 
         Label graphLbl = new Label(it.graphPrefix);
-        graphLbl.AddClass("zgit-graph-col");
+        graphLbl.AddClass("zgit-graph-col shrink-0");
         row.Add(graphLbl);
 
         Label shaLbl = new Label(it.shortOid);
-        shaLbl.AddClass("zgit-sha-pill");
+        shaLbl.AddClass("zgit-sha-pill shrink-0");
         row.Add(shaLbl);
 
         if (it.refs.Count > 0) {
             string refStr = it.refs[0];
             if (it.refs.Count > 1) { refStr = refStr + " +" + Convert.ToString(it.refs.Count - 1); }
             Label refLbl = new Label(refStr);
-            refLbl.AddClass("zgit-ref-pill");
+            refLbl.AddClass("zgit-ref-pill shrink-0");
             row.Add(refLbl);
         }
 
-        Label msgLbl = new Label(it.summary);
-        msgLbl.AddClass("zgit-commit-msg grow");
+        Label msgLbl = new Label(ZanGitStyle.SanitizeLine(it.summary));
+        msgLbl.AddClass("zgit-commit-msg flex-1");
         msgLbl.Grow();
         row.Add(msgLbl);
 
-        string metaTxt = it.authorName + " · " + GitGraph.FormatRelativeTime(it.committerTime);
+        string metaTxt = ZanGitStyle.SanitizeLine(it.authorName) + " · " + GitGraph.FormatRelativeTime(it.committerTime);
         Label metaLbl = new Label(metaTxt);
-        metaLbl.AddClass("zgit-meta");
+        metaLbl.AddClass("zgit-meta shrink-0");
         row.Add(metaLbl);
 
         this.Add(row);
@@ -158,7 +316,7 @@ public class CommitGraphRow : Control {
 
     public override void OnMeasure(App app) {
         StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
-        prefH = s.HeightOr(app.Scale(34));
+        prefH = s.HeightOr(app.Scale(32));
         prefW = app.Scale(600);
     }
 }
@@ -174,21 +332,21 @@ public class StatusFileRow : Control {
         this.item = it;
 
         Flex row = Flex.Row();
-        row.AddClass("zgit-commit-line grow");
+        row.AddClass("zgit-commit-line flex-1");
         row.Align("center");
         row.Grow();
 
         string scope = it.IsStaged() && it.IsUnstaged() ? "暂存+修改" : (it.IsStaged() ? "已暂存" : "未暂存");
         Label scopeLbl = new Label(scope);
-        scopeLbl.AddClass(it.IsStaged() ? "zgit-pill-ok" : "zgit-pill-warn");
+        scopeLbl.AddClass(it.IsStaged() ? "zgit-pill-ok shrink-0" : "zgit-pill-warn shrink-0");
         row.Add(scopeLbl);
 
-        Label codeLbl = new Label("[" + it.Code() + "]");
-        codeLbl.AddClass("zgit-sha-pill");
+        Label codeLbl = new Label(it.Code());
+        codeLbl.AddClass("zgit-sha-pill shrink-0");
         row.Add(codeLbl);
 
-        Label pathLbl = new Label(it.path);
-        pathLbl.AddClass("zgit-commit-msg grow");
+        Label pathLbl = new Label(ZanGitStyle.SanitizeLine(it.path));
+        pathLbl.AddClass("zgit-commit-msg flex-1");
         pathLbl.Grow();
         row.Add(pathLbl);
 
@@ -197,7 +355,7 @@ public class StatusFileRow : Control {
                 ? (Convert.ToString(it.fileSize / 1024L) + " KB")
                 : (Convert.ToString(it.fileSize) + " B");
             Label szLbl = new Label(sz);
-            szLbl.AddClass("zgit-meta");
+            szLbl.AddClass("zgit-meta shrink-0");
             row.Add(szLbl);
         }
 
@@ -208,7 +366,7 @@ public class StatusFileRow : Control {
 
     public override void OnMeasure(App app) {
         StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
-        prefH = s.HeightOr(app.Scale(34));
+        prefH = s.HeightOr(app.Scale(32));
         prefW = app.Scale(520);
     }
 }
@@ -224,23 +382,23 @@ public class BranchRefRow : Control {
         this.item = it;
 
         Flex row = Flex.Row();
-        row.AddClass("zgit-commit-line grow");
+        row.AddClass("zgit-commit-line flex-1");
         row.Align("center");
         row.Grow();
 
         string kindLabel = it.kind == "local" ? (it.isCurrent ? "当前" : "本地")
                          : (it.kind == "remote" ? "远端" : (it.kind == "tag" ? "标签" : it.kind));
         Label kLbl = new Label(kindLabel);
-        kLbl.AddClass(it.isCurrent ? "zgit-pill-ok" : (it.kind == "tag" ? "zgit-ref-pill" : "zgit-sha-pill"));
+        kLbl.AddClass(it.isCurrent ? "zgit-pill-ok shrink-0" : (it.kind == "tag" ? "zgit-ref-pill shrink-0" : "zgit-sha-pill shrink-0"));
         row.Add(kLbl);
 
-        Label nameLbl = new Label(it.shortName);
-        nameLbl.AddClass("zgit-commit-msg grow");
+        Label nameLbl = new Label(ZanGitStyle.SanitizeLine(it.shortName));
+        nameLbl.AddClass("zgit-commit-msg flex-1");
         nameLbl.Grow();
         row.Add(nameLbl);
 
         Label shaLbl = new Label(GitOid.Short(it.oid));
-        shaLbl.AddClass("zgit-meta");
+        shaLbl.AddClass("zgit-meta shrink-0");
         row.Add(shaLbl);
 
         this.Add(row);
@@ -250,7 +408,7 @@ public class BranchRefRow : Control {
 
     public override void OnMeasure(App app) {
         StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
-        prefH = s.HeightOr(app.Scale(34));
+        prefH = s.HeightOr(app.Scale(32));
         prefW = app.Scale(520);
     }
 }
@@ -266,20 +424,20 @@ public class StashRow : Control {
         this.item = it;
 
         Flex row = Flex.Row();
-        row.AddClass("zgit-commit-line grow");
+        row.AddClass("zgit-commit-line flex-1");
         row.Align("center");
         row.Grow();
 
         Label idxLbl = new Label(it.name);
-        idxLbl.AddClass("zgit-ref-pill");
+        idxLbl.AddClass("zgit-ref-pill shrink-0");
         row.Add(idxLbl);
 
         Label shaLbl = new Label(it.shortOid);
-        shaLbl.AddClass("zgit-sha-pill");
+        shaLbl.AddClass("zgit-sha-pill shrink-0");
         row.Add(shaLbl);
 
-        Label msgLbl = new Label(it.message);
-        msgLbl.AddClass("zgit-commit-msg grow");
+        Label msgLbl = new Label(ZanGitStyle.SanitizeLine(it.message));
+        msgLbl.AddClass("zgit-commit-msg flex-1");
         msgLbl.Grow();
         row.Add(msgLbl);
 
@@ -290,7 +448,7 @@ public class StashRow : Control {
 
     public override void OnMeasure(App app) {
         StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
-        prefH = s.HeightOr(app.Scale(34));
+        prefH = s.HeightOr(app.Scale(32));
         prefW = app.Scale(520);
     }
 }
@@ -306,22 +464,22 @@ public class CommitFileRow : Control {
         this.item = it;
 
         Flex row = Flex.Row();
-        row.AddClass("zgit-commit-line grow");
+        row.AddClass("zgit-commit-line flex-1");
         row.Align("center");
         row.Grow();
 
-        string stCls = it.status == "A" ? "zgit-pill-ok" : (it.status == "D" ? "zgit-pill-danger" : "zgit-pill-warn");
+        string stCls = it.status == "A" ? "zgit-pill-ok shrink-0" : (it.status == "D" ? "zgit-pill-danger shrink-0" : "zgit-pill-warn shrink-0");
         Label stLbl = new Label(it.status);
         stLbl.AddClass(stCls);
         row.Add(stLbl);
 
-        Label pathLbl = new Label(it.path);
-        pathLbl.AddClass("zgit-commit-msg grow");
+        Label pathLbl = new Label(ZanGitStyle.SanitizeLine(it.path));
+        pathLbl.AddClass("zgit-commit-msg flex-1");
         pathLbl.Grow();
         row.Add(pathLbl);
 
         Label statLbl = new Label("+" + Convert.ToString(it.added) + " -" + Convert.ToString(it.deleted));
-        statLbl.AddClass("zgit-meta");
+        statLbl.AddClass("zgit-meta shrink-0");
         row.Add(statLbl);
 
         this.Add(row);
@@ -331,7 +489,7 @@ public class CommitFileRow : Control {
 
     public override void OnMeasure(App app) {
         StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
-        prefH = s.HeightOr(app.Scale(30));
+        prefH = s.HeightOr(app.Scale(28));
         prefW = app.Scale(280);
     }
 }
@@ -344,31 +502,43 @@ public class DiffLineRow : Control {
     public DiffLineRow(GitDiffLine it) {
         this.InitControl("zgit_diffrow");
         string rowCls = "zgit-diff-row";
-        if (it.kind == "+") { rowCls = "zgit-diff-row zgit-diff-add"; }
-        else if (it.kind == "-") { rowCls = "zgit-diff-row zgit-diff-del"; }
-        else if (it.kind == "@") { rowCls = "zgit-diff-row zgit-diff-hunk"; }
-        else if (it.kind == "M") { rowCls = "zgit-diff-row zgit-diff-meta"; }
+        string codeCls = "zgit-diff-code flex-1";
+        if (it.kind == "+") {
+            rowCls = "zgit-diff-row zgit-diff-add";
+            codeCls = "zgit-diff-code-add flex-1";
+        } else if (it.kind == "-") {
+            rowCls = "zgit-diff-row zgit-diff-del";
+            codeCls = "zgit-diff-code-del flex-1";
+        } else if (it.kind == "@") {
+            rowCls = "zgit-diff-row zgit-diff-hunk";
+            codeCls = "zgit-diff-code-hunk flex-1";
+        } else if (it.kind == "M") {
+            rowCls = "zgit-diff-row zgit-diff-meta";
+            codeCls = "zgit-diff-code-meta strong flex-1";
+        }
         this.Class = rowCls;
         this.item = it;
 
         Flex row = Flex.Row();
-        row.AddClass("zgit-diff-inner grow");
+        row.AddClass("zgit-diff-inner flex-1");
         row.Align("center");
         row.Grow();
 
-        string ln = "";
-        if (it.kind == " " || it.kind == "+" || it.kind == "-") {
-            string oStr = it.oldLine > 0 ? Convert.ToString(it.oldLine) : "";
-            string nStr = it.newLine > 0 ? Convert.ToString(it.newLine) : "";
-            ln = oStr + " | " + nStr;
+        if (it.kind != "M") {
+            string ln = "";
+            if (it.kind == " " || it.kind == "+" || it.kind == "-") {
+                string oStr = it.oldLine > 0 ? Convert.ToString(it.oldLine) : "";
+                string nStr = it.newLine > 0 ? Convert.ToString(it.newLine) : "";
+                ln = oStr + " : " + nStr;
+            }
+            Label lnLbl = new Label(ln);
+            lnLbl.AddClass("zgit-diff-ln shrink-0");
+            row.Add(lnLbl);
         }
-        Label lnLbl = new Label(ln);
-        lnLbl.AddClass("zgit-diff-ln");
-        row.Add(lnLbl);
 
         string prefix = (it.kind == "@" || it.kind == "M") ? "" : (it.kind + " ");
-        Label codeLbl = new Label(prefix + it.text);
-        codeLbl.AddClass("zgit-diff-code grow");
+        Label codeLbl = new Label(prefix + ZanGitStyle.SanitizeLine(it.text));
+        codeLbl.AddClass(codeCls);
         codeLbl.Grow();
         row.Add(codeLbl);
 

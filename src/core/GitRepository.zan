@@ -483,6 +483,7 @@ namespace ZanGit.Core {
         }
 
         public GitRepoStats CollectStats() {
+            this.index.Load();
             this.lastStats.looseObjectCount = this.store.CountLooseObjects();
             this.lastStats.packCount = this.store.PackCount();
             this.lastStats.packedObjectCount = this.store.PackedObjectCount();

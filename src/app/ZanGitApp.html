@@ -6,6 +6,7 @@
 <style>
 #ZanGitApp {
   margin: 0;
+  padding: 0;
   background: var(--bg-primary);
   color: var(--text-primary);
 }
@@ -14,199 +15,209 @@
   border-right: 1px solid var(--divider);
   padding: 8px;
   gap: 6px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
-#RepoHeader, #RepoFilterBar, #RepoBatchBar, #RepoPathActions {
-  gap: 6px;
+#RepoHeader, #RepoFilterBar, #RepoPathActions {
+  display: flex;
+  flex-direction: row;
   align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+#RepoBatchBar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
 }
 #RepoListHost {
   background: var(--bg-primary);
   border: 1px solid var(--divider);
-  border-radius: 6px;
+  border-radius: var(--radius-medium);
   display: flex;
   flex-direction: column;
+  flex-grow: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 #MainWorkspace {
   background: var(--bg-primary);
   padding: 8px 10px;
-  gap: 8px;
+  gap: 6px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 #NavStrip, #ActionBar, #CommitBar {
   background: var(--bg-secondary);
   border: 1px solid var(--divider);
-  border-radius: 6px;
+  border-radius: var(--radius-medium);
   padding: 4px 8px;
   gap: 6px;
+  display: flex;
+  flex-direction: row;
   align-items: center;
+  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
 }
-#CenterListHost, #DiffListHost {
+#ActiveRepoBanner {
+  font-size: var(--font-size-small);
+  color: var(--text-secondary);
+  padding-left: 6px;
+  padding-right: 6px;
+  min-width: 0;
+}
+#CenterListHost {
   background: var(--bg-secondary);
   border: 1px solid var(--divider);
-  border-radius: 6px;
+  border-radius: var(--radius-medium);
   display: flex;
   flex-direction: column;
+  flex-grow: 1;
+  flex-basis: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
-.zgit-list { flex-grow: 1; }
-.zgit-row {
+#BottomSplit {
+  flex-grow: 1;
+  flex-basis: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 310px minmax(0, 1fr);
+  grid-template-rows: 30px minmax(0, 1fr);
+  gap: 6px;
+}
+#DetailFilesHeader, #DiffHeader {
   display: flex;
   flex-direction: row;
   align-items: center;
-  padding: 4px 10px;
-  border-bottom: 1px solid var(--divider);
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
 }
-.zgit-row-active {
-  background: var(--primary-soft-bg);
-}
-.zgit-col { gap: 2px; }
-.zgit-row-top { gap: 6px; align-items: center; }
-.zgit-title { font-size: 13px; color: var(--text-primary); }
-.zgit-sub { font-size: 12px; color: var(--text-secondary); }
-.zgit-commit-line { gap: 8px; }
-.zgit-graph-col { width: 34px; font-size: 13px; color: var(--primary-soft-fg); }
-.zgit-sha-pill {
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 12px;
-  background: var(--bg-primary);
+#DetailFilesTitle, #DiffHeaderTitle {
+  font-size: var(--font-size-small);
   color: var(--text-secondary);
+  min-width: 0;
 }
-.zgit-ref-pill {
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 12px;
-  background: var(--primary-soft-bg);
-  color: var(--primary-soft-fg);
-}
-.zgit-pill-ok {
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  background: var(--primary-soft-bg);
-  color: var(--primary-soft-fg);
-}
-.zgit-pill-warn {
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  background: rgba(245, 158, 11, 0.18);
-  color: #f59e0b;
-}
-.zgit-pill-danger {
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  background: rgba(239, 68, 68, 0.20);
-  color: #ef4444;
-}
-.zgit-commit-msg { font-size: 13px; color: var(--text-primary); }
-.zgit-meta { font-size: 12px; color: var(--text-secondary); }
-.zgit-diff-row {
+#DetailFilesHost, #DiffListHost {
+  background: var(--bg-secondary);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-medium);
   display: flex;
-  flex-direction: row;
-  align-items: center;
-  padding: 1px 8px;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
-.zgit-diff-add { background: rgba(34, 197, 94, 0.14); color: #22c55e; }
-.zgit-diff-del { background: rgba(239, 68, 68, 0.15); color: #f87171; }
-.zgit-diff-hunk { background: var(--primary-soft-bg); color: var(--primary-soft-fg); }
-.zgit-diff-meta { background: var(--bg-primary); color: var(--text-secondary); }
-.zgit-diff-inner { gap: 10px; }
-.zgit-diff-ln { width: 72px; font-size: 12px; color: var(--text-secondary); }
-.zgit-diff-code { font-size: 12px; color: var(--text-primary); }
 </style>
 </head>
-<body data-zan-design id="ZanGitApp" data-win-w="1420" data-win-h="880" data-win-title="ZanGIT — 纯 Zan 跨平台多仓库 Git 工作台" data-win-center="true" data-layout-mode="1" data-win-zoom="0" style="display:grid;grid-template-columns:276px minmax(0,1fr);grid-template-rows:38px minmax(0,1fr) 24px">
+<body data-zan-design id="ZanGitApp" data-win-w="1420" data-win-h="880" data-win-title="ZanGIT — 纯 Zan 跨平台多仓库 Git 工作台" data-win-center="true" style="display:grid;grid-template-columns:296px minmax(0,1fr);grid-template-rows:38px minmax(0,1fr) 26px">
   <toolbar id="TopHeader" data-label="主工具栏" data-x-options="[&quot;添加仓库:folder&quot;,&quot;批量扫描目录:search&quot;,&quot;刷新:refresh&quot;,&quot;-&quot;,&quot;拉取 Pull:arrow-down&quot;,&quot;推送 Push:arrow-up&quot;,&quot;抓取 Fetch:world&quot;,&quot;储藏 Stash:archive&quot;,&quot;-&quot;,&quot;批量中心:list&quot;,&quot;AI 哨兵:info-circle&quot;,&quot;性能对拍:play&quot;]" @item-click="OnHeaderCommand" style="min-width:0;min-height:0;height:38px;grid-column:1 / 3;grid-row:1"></toolbar>
 
-  <status-bar id="MainStatusBar" data-label="就绪" data-x-options="[&quot;就绪&quot;,&quot;Pure Zan Engine: 零子进程&quot;,&quot;&gt;多仓库工作区: 0&quot;]" style="min-width:0;min-height:0;height:24px;grid-column:1 / 3;grid-row:3"></status-bar>
+  <status-bar id="MainStatusBar" data-label="就绪" data-x-options="[&quot;就绪&quot;,&quot;Pure Zan Engine: 零子进程&quot;,&quot;&gt;多仓库工作区: 0&quot;]" style="min-width:0;min-height:0;height:26px;grid-column:1 / 3;grid-row:3"></status-bar>
 
-  <panel id="SidebarPanel" data-label="多仓库工作区" style="min-width:0;min-height:0;width:276px;grid-column:1;grid-row:2;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:24px 30px 30px minmax(0,1fr) 30px 30px 30px">
-    <label id="RepoListTitle" data-label="多仓库工作区 (0)" style="min-width:0;min-height:0;height:24px;font-size:14px;grid-column:1;grid-row:1"></label>
+  <panel id="SidebarPanel" data-label="多仓库工作区" style="grid-column:1;grid-row:2">
+    <label id="RepoListTitle" class="strong" data-label="多仓库工作区 (0)" style="flex-shrink:0"></label>
 
-    <panel id="RepoHeader" data-label="仓库操作" style="min-width:0;min-height:0;height:30px;grid-column:1;grid-row:2;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 56px;grid-template-rows:28px">
-      <button id="BtnAddRepo" data-label="+ 添加" @click="OnPickFolder" style="min-width:0;min-height:0;height:28px;grid-column:1;grid-row:1"></button>
-      <button id="BtnScanRepos" data-label="批量扫描" @click="OnScanWorkspaceFolder" style="min-width:0;min-height:0;height:28px;grid-column:2;grid-row:1"></button>
-      <button id="BtnRemoveRepo" data-label="移除" @click="OnRemoveActiveRepo" style="min-width:0;min-height:0;height:28px;grid-column:3;grid-row:1"></button>
+    <panel id="RepoHeader" data-label="仓库操作">
+      <button id="BtnAddRepo" class="small flex-1" data-label="+ 添加" @click="OnPickFolder"></button>
+      <button id="BtnScanRepos" class="small flex-1" data-label="批量扫描" @click="OnScanWorkspaceFolder"></button>
+      <button id="BtnRemoveRepo" class="small shrink-0" data-label="移除" @click="OnRemoveActiveRepo"></button>
     </panel>
 
-    <panel id="RepoFilterBar" data-label="仓库过滤" style="min-width:0;min-height:0;height:30px;grid-column:1;grid-row:3;display:grid;grid-template-columns:minmax(0,1fr) 48px 66px;grid-template-rows:28px">
-      <input id="RepoFilterInput" data-label="筛选仓库名/分支..." style="min-width:0;min-height:0;height:28px;grid-column:1;grid-row:1"></input>
-      <button id="BtnApplyRepoFilter" data-label="搜" @click="OnApplyRepoFilter" style="min-width:0;min-height:0;height:28px;grid-column:2;grid-row:1"></button>
-      <button id="BtnToggleDirtyOnly" data-label="仅脏库" @click="OnToggleDirtyOnly" style="min-width:0;min-height:0;height:28px;grid-column:3;grid-row:1"></button>
+    <panel id="RepoFilterBar" data-label="仓库过滤">
+      <input id="RepoFilterInput" class="small flex-1" data-label="筛选仓库名/分支..."></input>
+      <button id="BtnApplyRepoFilter" class="small shrink-0" data-label="筛选" @click="OnApplyRepoFilter"></button>
+      <button id="BtnToggleDirtyOnly" class="small shrink-0" data-label="仅脏库" @click="OnToggleDirtyOnly"></button>
     </panel>
 
-    <panel id="RepoListHost" data-label="仓库列表" style="min-width:0;min-height:0;grid-column:1;grid-row:4"></panel>
+    <panel id="RepoListHost" class="flex-1" data-label="仓库列表"></panel>
 
-    <panel id="RepoBatchBar" data-label="批量勾选" style="min-width:0;min-height:0;height:30px;grid-column:1;grid-row:5;display:grid;grid-template-columns:minmax(0,1fr) 54px 68px 54px;grid-template-rows:28px">
-      <button id="BtnToggleSelectRepo" data-label="勾选当前" @click="OnToggleSelectActiveRepo" style="min-width:0;min-height:0;height:28px;grid-column:1;grid-row:1"></button>
-      <button id="BtnSelectAllRepos" data-label="全选" @click="OnBatchSelectAll" style="min-width:0;min-height:0;height:28px;grid-column:2;grid-row:1"></button>
-      <button id="BtnSelectDirtyRepos" data-label="选脏库" @click="OnBatchSelectDirty" style="min-width:0;min-height:0;height:28px;grid-column:3;grid-row:1"></button>
-      <button id="BtnClearSelectRepos" data-label="清空" @click="OnBatchSelectNone" style="min-width:0;min-height:0;height:28px;grid-column:4;grid-row:1"></button>
+    <panel id="RepoBatchBar" data-label="批量勾选">
+      <button id="BtnToggleSelectRepo" class="small flex-1" data-label="当前" @click="OnToggleSelectActiveRepo"></button>
+      <button id="BtnSelectAllRepos" class="small flex-1" data-label="全选" @click="OnBatchSelectAll"></button>
+      <button id="BtnSelectDirtyRepos" class="small flex-1" data-label="脏库" @click="OnBatchSelectDirty"></button>
+      <button id="BtnClearSelectRepos" class="small flex-1" data-label="清空" @click="OnBatchSelectNone"></button>
     </panel>
 
-    <input id="RepoPathInput" data-label="本地路径 或 克隆目标目录..." style="min-width:0;min-height:0;height:30px;grid-column:1;grid-row:6"></input>
+    <input id="RepoPathInput" class="small shrink-0" data-label="本地路径 或 克隆目标目录..."></input>
 
-    <panel id="RepoPathActions" data-label="打开或初始化" style="min-width:0;min-height:0;height:30px;grid-column:1;grid-row:7;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:28px">
-      <button id="BtnOpenPath" data-label="打开路径" @click="OnOpenTypedPath" style="min-width:0;min-height:0;height:28px;grid-column:1;grid-row:1"></button>
-      <button id="BtnInitPath" data-label="初始化仓库" @click="OnInitTypedPath" style="min-width:0;min-height:0;height:28px;grid-column:2;grid-row:1"></button>
+    <panel id="RepoPathActions" data-label="打开或初始化">
+      <button id="BtnOpenPath" class="small flex-1" data-label="打开路径" @click="OnOpenTypedPath"></button>
+      <button id="BtnInitPath" class="small flex-1" data-label="初始化仓库" @click="OnInitTypedPath"></button>
     </panel>
   </panel>
 
-  <panel id="MainWorkspace" data-label="主工作区" style="min-width:0;min-height:0;grid-column:2;grid-row:2;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:40px 40px minmax(0,1fr) 40px minmax(0,1fr)">
-    <panel id="NavStrip" data-label="视图切换与检索" style="min-width:0;min-height:0;height:40px;grid-column:1;grid-row:1;display:grid;grid-template-columns:96px 86px 110px 100px 84px 78px minmax(0,1fr) 176px 52px 52px;grid-template-rows:30px">
-      <button id="NavBatch" data-label="批量中心 (0)" @click="OnNavBatch" style="min-width:0;min-height:0;height:30px;grid-column:1;grid-row:1"></button>
-      <button id="NavHistory" data-label="提交历史" @click="OnNavHistory" style="min-width:0;min-height:0;height:30px;grid-column:2;grid-row:1"></button>
-      <button id="NavChanges" data-label="变更 (0)" @click="OnNavChanges" style="min-width:0;min-height:0;height:30px;grid-column:3;grid-row:1"></button>
-      <button id="NavBranches" data-label="分支/标签 (0)" @click="OnNavBranches" style="min-width:0;min-height:0;height:30px;grid-column:4;grid-row:1"></button>
-      <button id="NavStashes" data-label="储藏 (0)" @click="OnNavStashes" style="min-width:0;min-height:0;height:30px;grid-column:5;grid-row:1"></button>
-      <button id="NavGuard" data-label="AI 哨兵" @click="OnNavGuard" style="min-width:0;min-height:0;height:30px;grid-column:6;grid-row:1"></button>
-      <label id="ActiveRepoBanner" data-label="未选择仓库" style="min-width:0;min-height:0;height:30px;font-size:13px;grid-column:7;grid-row:1"></label>
-      <input id="SearchInput" data-label="搜索提交/作者/SHA..." style="min-width:0;min-height:0;height:30px;grid-column:8;grid-row:1"></input>
-      <button id="BtnSearch" data-label="筛选" @click="OnSearchApply" style="min-width:0;min-height:0;height:30px;grid-column:9;grid-row:1"></button>
-      <button id="BtnClearSearch" data-label="重置" @click="OnSearchClear" style="min-width:0;min-height:0;height:30px;grid-column:10;grid-row:1"></button>
+  <panel id="MainWorkspace" data-label="主工作区" style="grid-column:2;grid-row:2">
+    <panel id="NavStrip" data-label="视图切换与检索">
+      <button id="NavBatch" class="small shrink-0" data-label="批量中心 (0)" @click="OnNavBatch"></button>
+      <button id="NavHistory" class="small shrink-0" data-label="提交历史" @click="OnNavHistory"></button>
+      <button id="NavChanges" class="small shrink-0" data-label="变更 (0)" @click="OnNavChanges"></button>
+      <button id="NavBranches" class="small shrink-0" data-label="分支/标签 (0)" @click="OnNavBranches"></button>
+      <button id="NavStashes" class="small shrink-0" data-label="储藏 (0)" @click="OnNavStashes"></button>
+      <button id="NavGuard" class="small shrink-0" data-label="AI 哨兵" @click="OnNavGuard"></button>
+      <label id="ActiveRepoBanner" class="flex-1" data-label="未选择仓库"></label>
+      <input id="SearchInput" class="small" data-label="搜索提交/作者/SHA..." style="width:184px;min-width:80px;flex-shrink:1"></input>
+      <button id="BtnSearch" class="small shrink-0" data-label="筛选" @click="OnSearchApply"></button>
+      <button id="BtnClearSearch" class="small shrink-0" data-label="重置" @click="OnSearchClear"></button>
     </panel>
 
-    <panel id="ActionBar" data-label="上下文操作栏" style="min-width:0;min-height:0;height:40px;grid-column:1;grid-row:2;display:grid;grid-template-columns:86px 86px 86px 86px 86px 86px 86px 86px minmax(0,1fr);grid-template-rows:30px">
-      <button id="ActBtn0" data-label="操作1" @click="OnActBtn0" style="min-width:0;min-height:0;height:30px;grid-column:1;grid-row:1"></button>
-      <button id="ActBtn1" data-label="操作2" @click="OnActBtn1" style="min-width:0;min-height:0;height:30px;grid-column:2;grid-row:1"></button>
-      <button id="ActBtn2" data-label="操作3" @click="OnActBtn2" style="min-width:0;min-height:0;height:30px;grid-column:3;grid-row:1"></button>
-      <button id="ActBtn3" data-label="操作4" @click="OnActBtn3" style="min-width:0;min-height:0;height:30px;grid-column:4;grid-row:1"></button>
-      <button id="ActBtn4" data-label="操作5" @click="OnActBtn4" style="min-width:0;min-height:0;height:30px;grid-column:5;grid-row:1"></button>
-      <button id="ActBtn5" data-label="操作6" @click="OnActBtn5" style="min-width:0;min-height:0;height:30px;grid-column:6;grid-row:1"></button>
-      <button id="ActBtn6" data-label="操作7" @click="OnActBtn6" style="min-width:0;min-height:0;height:30px;grid-column:7;grid-row:1"></button>
-      <button id="ActBtn7" data-label="操作8" @click="OnActBtn7" style="min-width:0;min-height:0;height:30px;grid-column:8;grid-row:1"></button>
-      <input id="ActParamInput" data-label="输入分支名 / 标签名 / 储藏备注 / 批量提交信息 / Clone URL..." style="min-width:0;min-height:0;height:30px;grid-column:9;grid-row:1"></input>
+    <panel id="ActionBar" data-label="上下文操作栏">
+      <button id="ActBtn0" class="small shrink-0" data-label="操作1" @click="OnActBtn0"></button>
+      <button id="ActBtn1" class="small shrink-0" data-label="操作2" @click="OnActBtn1"></button>
+      <button id="ActBtn2" class="small shrink-0" data-label="操作3" @click="OnActBtn2"></button>
+      <button id="ActBtn3" class="small shrink-0" data-label="操作4" @click="OnActBtn3"></button>
+      <button id="ActBtn4" class="small shrink-0" data-label="操作5" @click="OnActBtn4"></button>
+      <button id="ActBtn5" class="small shrink-0" data-label="操作6" @click="OnActBtn5"></button>
+      <button id="ActBtn6" class="small shrink-0" data-label="操作7" @click="OnActBtn6"></button>
+      <button id="ActBtn7" class="small shrink-0" data-label="操作8" @click="OnActBtn7"></button>
+      <input id="ActParamInput" class="small flex-1" data-label="参数: 分支/标签/备注/提交信息/URL..." style="min-width:80px"></input>
     </panel>
 
-    <panel id="CenterListHost" data-label="主交互列表" style="min-width:0;min-height:0;grid-column:1;grid-row:3"></panel>
+    <panel id="CenterListHost" class="flex-1" data-label="主交互列表"></panel>
 
-    <panel id="CommitBar" data-label="提交工具栏" style="min-width:0;min-height:0;height:40px;grid-column:1;grid-row:4;display:grid;grid-template-columns:52px 48px 72px 52px minmax(0,1fr) 86px 96px 96px;grid-template-rows:30px">
-      <button id="BtnTplFeat" data-label="feat:" @click="OnTplFeat" style="min-width:0;min-height:0;height:30px;grid-column:1;grid-row:1"></button>
-      <button id="BtnTplFix" data-label="fix:" @click="OnTplFix" style="min-width:0;min-height:0;height:30px;grid-column:2;grid-row:1"></button>
-      <button id="BtnTplRefactor" data-label="refactor:" @click="OnTplRefactor" style="min-width:0;min-height:0;height:30px;grid-column:3;grid-row:1"></button>
-      <button id="BtnTplPerf" data-label="perf:" @click="OnTplPerf" style="min-width:0;min-height:0;height:30px;grid-column:4;grid-row:1"></button>
-      <input id="CommitMsgInput" data-label="输入提交信息（Conventional Commits 一键前缀）..." style="min-width:0;min-height:0;height:30px;grid-column:5;grid-row:1"></input>
-      <button id="BtnToggleAmend" data-label="Amend: 关" @click="OnToggleAmend" style="min-width:0;min-height:0;height:30px;grid-column:6;grid-row:1"></button>
-      <button id="BtnCommitNow" data-label="提交 Commit" @click="OnCommitNow" style="min-width:0;min-height:0;height:30px;grid-column:7;grid-row:1"></button>
-      <button id="BtnCommitPush" data-label="提交并推送" @click="OnCommitAndPush" style="min-width:0;min-height:0;height:30px;grid-column:8;grid-row:1"></button>
+    <panel id="CommitBar" data-label="提交工具栏">
+      <button id="BtnTplFeat" class="small shrink-0" data-label="feat:" @click="OnTplFeat"></button>
+      <button id="BtnTplFix" class="small shrink-0" data-label="fix:" @click="OnTplFix"></button>
+      <button id="BtnTplRefactor" class="small shrink-0" data-label="refactor:" @click="OnTplRefactor"></button>
+      <button id="BtnTplPerf" class="small shrink-0" data-label="perf:" @click="OnTplPerf"></button>
+      <input id="CommitMsgInput" class="small flex-1" data-label="输入提交信息（Conventional Commits 一键前缀）..." style="min-width:120px"></input>
+      <button id="BtnToggleAmend" class="small shrink-0" data-label="Amend: 关" @click="OnToggleAmend"></button>
+      <button id="BtnCommitNow" class="small primary shrink-0" data-label="提交 Commit" @click="OnCommitNow"></button>
+      <button id="BtnCommitPush" class="small shrink-0" data-label="提交并推送" @click="OnCommitAndPush"></button>
     </panel>
 
-    <panel id="BottomSplit" data-label="提交文件与差异检视区" style="min-width:0;min-height:0;grid-column:1;grid-row:5;display:grid;grid-template-columns:300px minmax(0,1fr);grid-template-rows:28px minmax(0,1fr);gap:6px">
-      <panel id="DetailFilesHeader" data-label="文件详情工具栏" style="min-width:0;min-height:0;height:28px;grid-column:1;grid-row:1;display:grid;grid-template-columns:minmax(0,1fr) 68px 54px;grid-template-rows:26px;gap:4px">
-        <label id="DetailFilesTitle" data-label="变更文件 (0)" style="min-width:0;min-height:0;height:26px;font-size:12px;grid-column:1;grid-row:1"></label>
-        <button id="BtnFileHistory" data-label="文件历史" @click="OnShowFileHistory" style="min-width:0;min-height:0;height:26px;grid-column:2;grid-row:1"></button>
-        <button id="BtnFileBlame" data-label="Blame" @click="OnShowFileBlame" style="min-width:0;min-height:0;height:26px;grid-column:3;grid-row:1"></button>
+    <panel id="BottomSplit" data-label="提交文件与差异检视区">
+      <panel id="DetailFilesHeader" data-label="文件详情工具栏" style="grid-column:1;grid-row:1">
+        <label id="DetailFilesTitle" class="flex-1 strong" data-label="变更文件 (0)"></label>
+        <button id="BtnFileHistory" class="small shrink-0" data-label="文件历史" @click="OnShowFileHistory"></button>
+        <button id="BtnFileBlame" class="small shrink-0" data-label="Blame" @click="OnShowFileBlame"></button>
       </panel>
-      <panel id="DiffHeader" data-label="检视区工具栏" style="min-width:0;min-height:0;height:28px;grid-column:2;grid-row:1;display:grid;grid-template-columns:minmax(0,1fr) 74px 74px 74px 74px 66px;grid-template-rows:26px;gap:4px">
-        <label id="DiffHeaderTitle" data-label="Diff / 详情检视器" style="min-width:0;min-height:0;height:26px;font-size:12px;grid-column:1;grid-row:1"></label>
-        <button id="BtnShowWorktrees" data-label="Worktree" @click="OnShowWorktrees" style="min-width:0;min-height:0;height:26px;grid-column:2;grid-row:1"></button>
-        <button id="BtnShowStats" data-label="贡献统计" @click="OnShowAuthorStats" style="min-width:0;min-height:0;height:26px;grid-column:3;grid-row:1"></button>
-        <button id="BtnShowCmdLog" data-label="操作日志" @click="OnShowCommandLog" style="min-width:0;min-height:0;height:26px;grid-column:4;grid-row:1"></button>
-        <button id="BtnExportPatch" data-label="导出补丁" @click="OnExportPatch" style="min-width:0;min-height:0;height:26px;grid-column:5;grid-row:1"></button>
-        <button id="BtnOpenTerm" data-label="终端打开" @click="OnOpenTerminal" style="min-width:0;min-height:0;height:26px;grid-column:6;grid-row:1"></button>
+      <panel id="DiffHeader" data-label="检视区工具栏" style="grid-column:2;grid-row:1">
+        <label id="DiffHeaderTitle" class="flex-1 strong" data-label="Diff / 详情检视器"></label>
+        <button id="BtnShowWorktrees" class="small shrink-0" data-label="Worktree" @click="OnShowWorktrees"></button>
+        <button id="BtnShowStats" class="small shrink-0" data-label="贡献统计" @click="OnShowAuthorStats"></button>
+        <button id="BtnShowCmdLog" class="small shrink-0" data-label="操作日志" @click="OnShowCommandLog"></button>
+        <button id="BtnExportPatch" class="small shrink-0" data-label="导出补丁" @click="OnExportPatch"></button>
+        <button id="BtnOpenTerm" class="small shrink-0" data-label="终端打开" @click="OnOpenTerminal"></button>
       </panel>
-      <panel id="DetailFilesHost" data-label="提交文件列表" style="min-width:0;min-height:0;grid-column:1;grid-row:2;background:var(--bg-secondary);border:1px solid var(--divider);border-radius:6px;display:flex;flex-direction:column"></panel>
-      <panel id="DiffListHost" data-label="高亮 Diff 与批量结果检视器" style="min-width:0;min-height:0;grid-column:2;grid-row:2"></panel>
+      <panel id="DetailFilesHost" data-label="提交文件列表" style="grid-column:1;grid-row:2"></panel>
+      <panel id="DiffListHost" data-label="高亮 Diff 与批量结果检视器" style="grid-column:2;grid-row:2"></panel>
     </panel>
   </panel>
 </body>
