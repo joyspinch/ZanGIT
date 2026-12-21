@@ -16,6 +16,8 @@ namespace ZanGit.Core {
         public string currentBranch; // e.g. "main" or "(detached)"
         public List<GitRef> refs;
         public GitRepoStats lastStats;
+        private string cachedHeadOid;
+        private Dictionary<string, GitTreeEntry> cachedHeadMap;
 
         public GitRepository(string work, string git) {
             this.workDir = work;
@@ -27,6 +29,8 @@ namespace ZanGit.Core {
             this.currentBranch = "";
             this.refs = new List<GitRef>();
             this.lastStats = new GitRepoStats();
+            this.cachedHeadOid = "";
+            this.cachedHeadMap = null;
             this.RefreshMetadata();
         }
 
@@ -237,20 +241,31 @@ namespace ZanGit.Core {
             return "";
         }
 
-        // Fast pure-Zan repository status using .git/index stat cache + HEAD tree diff.
+        public Dictionary<string, GitTreeEntry> GetHeadTreeMap() {
+            if (this.headOid == "" || this.headOid.Length != 40) {
+                return new Dictionary<string, GitTreeEntry>();
+            }
+            if (this.cachedHeadMap != null && this.cachedHeadOid == this.headOid) {
+                return this.cachedHeadMap;
+            }
+            Dictionary<string, GitTreeEntry> headMap = new Dictionary<string, GitTreeEntry>();
+            GitCommit headCommit = this.store.ParseCommit(this.headOid);
+            if (headCommit != null && headCommit.treeOid != "") {
+                this.store.FlattenTree(headCommit.treeOid, "", headMap);
+            }
+            this.cachedHeadOid = this.headOid;
+            this.cachedHeadMap = headMap;
+            return headMap;
+        }
+
+        // Fast pure-Zan repository status using .git/index stat cache + cached HEAD tree diff.
         public List<GitStatusItem> GetStatus() {
             long t0 = Stopwatch.GetMilliseconds();
             this.index.Load();
             this.lastStats.indexEntryCount = this.index.entries.Count;
 
-            // 1. Load HEAD tree entries
-            Dictionary<string, GitTreeEntry> headMap = new Dictionary<string, GitTreeEntry>();
-            if (this.headOid != "" && this.headOid.Length == 40) {
-                GitCommit headCommit = this.store.ParseCommit(this.headOid);
-                if (headCommit != null && headCommit.treeOid != "") {
-                    this.store.FlattenTree(headCommit.treeOid, "", headMap);
-                }
-            }
+            // 1. Load cached HEAD tree entries (avoids re-inflating thousands of tree objects)
+            Dictionary<string, GitTreeEntry> headMap = this.GetHeadTreeMap();
 
             // 2. Load ignore rules
             GitIgnore ignore = new GitIgnore();
@@ -446,15 +461,11 @@ namespace ZanGit.Core {
                 byte[] headBytes = new byte[0];
                 bool inHead = false;
                 if (this.headOid != "") {
-                    GitCommit hc = this.store.ParseCommit(this.headOid);
-                    if (hc != null) {
-                        Dictionary<string, GitTreeEntry> hmap = new Dictionary<string, GitTreeEntry>();
-                        this.store.FlattenTree(hc.treeOid, "", hmap);
-                        GitTreeEntry he = null;
-                        if (hmap.TryGetValue(relPath, out he) && he != null) {
-                            headBytes = this.store.ReadBlobBytes(he.oid);
-                            inHead = true;
-                        }
+                    Dictionary<string, GitTreeEntry> hmap = this.GetHeadTreeMap();
+                    GitTreeEntry he = null;
+                    if (hmap.TryGetValue(relPath, out he) && he != null) {
+                        headBytes = this.store.ReadBlobBytes(he.oid);
+                        inHead = true;
                     }
                 }
                 byte[] idxBytes = (inIndex && ie != null) ? this.store.ReadBlobBytes(ie.oid) : new byte[0];

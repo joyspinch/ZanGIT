@@ -1,0 +1,100 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using Zan.Json;
+
+namespace ZanGit.Core {
+    // Persists multi-repo workspace list and user skin preference in ~/.zangit/workspace.json via Zan.Json.
+    public class GitWorkspaceStore {
+        public string skinName;
+        public string activeRepoPath;
+        public List<string> repoPaths;
+
+        public GitWorkspaceStore() {
+            this.skinName = "obsidian";
+            this.activeRepoPath = "";
+            this.repoPaths = new List<string>();
+        }
+
+        public static string ConfigPath() {
+            string home = Environment.GetEnvironmentVariable("HOME");
+            if (home == null || home == "") {
+                home = Environment.GetEnvironmentVariable("USERPROFILE");
+            }
+            if (home == null || home == "") { home = "."; }
+            return Path.Combine(Path.Combine(home, ".zangit"), "workspace.json");
+        }
+
+        public static GitWorkspaceStore Load() {
+            GitWorkspaceStore ws = new GitWorkspaceStore();
+            string path = GitWorkspaceStore.ConfigPath();
+            if (!File.Exists(path)) { return ws; }
+            string raw = File.ReadAllText(path);
+            if (raw == null || raw.Trim().Length == 0) { return ws; }
+            JsonValue root = JsonValue.Parse(raw);
+            if (root == null) { return ws; }
+
+            JsonValue sk = root.Get("skin");
+            if (sk != null && sk.Str() != "") { ws.skinName = sk.Str(); }
+            JsonValue act = root.Get("activeRepo");
+            if (act != null && act.Str() != "") { ws.activeRepoPath = act.Str(); }
+            JsonValue arr = root.Get("repos");
+            if (arr != null && arr.IsArray()) {
+                int cnt = arr.Count();
+                int i = 0;
+                while (i < cnt) {
+                    JsonValue item = arr.At(i);
+                    string rp = item != null ? item.Str() : "";
+                    if (rp != "" && Directory.Exists(rp)) {
+                        ws.AddRepoPath(rp);
+                    }
+                    i = i + 1;
+                }
+            }
+            return ws;
+        }
+
+        public bool AddRepoPath(string repoPath) {
+            if (repoPath == null || repoPath.Trim().Length == 0) { return false; }
+            string full = Path.GetFullPath(repoPath.Trim());
+            int i = 0;
+            while (i < this.repoPaths.Count) {
+                if (this.repoPaths[i] == full) { return false; }
+                i = i + 1;
+            }
+            this.repoPaths.Add(full);
+            return true;
+        }
+
+        public bool RemoveRepoPath(string repoPath) {
+            int i = 0;
+            while (i < this.repoPaths.Count) {
+                if (this.repoPaths[i] == repoPath) {
+                    this.repoPaths.RemoveAt(i);
+                    return true;
+                }
+                i = i + 1;
+            }
+            return false;
+        }
+
+        public void Save() {
+            string path = GitWorkspaceStore.ConfigPath();
+            string dir = Path.GetDirectoryName(path);
+            if (dir != null && dir != "") {
+                Directory.CreateDirectoryRecursive(dir);
+            }
+            JsonValue root = JsonValue.NewObject();
+            root.PutStr("skin", this.skinName);
+            root.PutStr("activeRepo", this.activeRepoPath);
+            JsonValue arr = JsonValue.NewArray();
+            int i = 0;
+            while (i < this.repoPaths.Count) {
+                arr.AppendStr(this.repoPaths[i]);
+                i = i + 1;
+            }
+            root.Put("repos", arr);
+            File.WriteAllText(path, root.ToJson());
+        }
+    }
+}

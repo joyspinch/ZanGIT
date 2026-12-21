@@ -10,17 +10,34 @@ namespace ZanGit.Core {
         public string indexPath;
         public List<GitIndexEntry> entries;
         public Dictionary<string, GitIndexEntry> byPath;
+        private long cachedMtime;
+        private long cachedSize;
 
         public GitIndex(string gitDir) {
             this.indexPath = Path.Combine(gitDir, "index");
             this.entries = new List<GitIndexEntry>();
             this.byPath = new Dictionary<string, GitIndexEntry>();
+            this.cachedMtime = -1L;
+            this.cachedSize = -1L;
         }
 
         public void Load() {
+            if (!File.Exists(this.indexPath)) {
+                this.entries.Clear();
+                this.byPath.Clear();
+                this.cachedMtime = -1L;
+                this.cachedSize = -1L;
+                return;
+            }
+            long mt = FileInfo.GetLastWriteTime(this.indexPath);
+            long sz = FileInfo.GetLength(this.indexPath);
+            if (mt > 0L && mt == this.cachedMtime && sz == this.cachedSize && this.entries.Count > 0) {
+                return;
+            }
+            this.cachedMtime = mt;
+            this.cachedSize = sz;
             this.entries.Clear();
             this.byPath.Clear();
-            if (!File.Exists(this.indexPath)) { return; }
             byte[] data = File.ReadAllBytes(this.indexPath);
             if (data == null || data.Length < 12) { return; }
             // Magic "DIRC"

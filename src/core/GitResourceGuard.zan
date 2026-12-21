@@ -1,0 +1,152 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+namespace ZanGit.Core {
+    public class RepoSummary {
+        public string path;
+        public string name;
+        public string branch;
+        public string headShort;
+        public int changeCount;
+        public bool hasLockFile;
+        public bool active;
+
+        public RepoSummary(string p, string n) {
+            this.path = p;
+            this.name = n;
+            this.branch = "-";
+            this.headShort = "";
+            this.changeCount = 0;
+            this.hasLockFile = false;
+            this.active = false;
+        }
+    }
+
+    public class GitProcessInfo {
+        public string pid;
+        public string cpu;
+        public string memKb;
+        public string command;
+
+        public GitProcessInfo(string p, string c, string m, string cmd) {
+            this.pid = p;
+            this.cpu = c;
+            this.memKb = m;
+            this.command = cmd;
+        }
+    }
+
+    // AI-Era Resource Guard: detects rogue official git helper storms (git-gc, git-repack, git-fsmonitor),
+    // stale .git/index.lock files, and discovers multi-repo workspaces with minimal disk I/O.
+    public class GitResourceGuard {
+        // Fast multi-repo discovery under a parent directory (e.g., ~/Desktop or zan-packages-split).
+        public static List<string> DiscoverRepositories(string rootDir, int maxDepth) {
+            List<string> found = new List<string>();
+            if (rootDir == null || rootDir.Trim().Length == 0 || !Directory.Exists(rootDir)) {
+                return found;
+            }
+            if (maxDepth <= 0) { maxDepth = 3; }
+            GitResourceGuard.ScanForRepos(Path.GetFullPath(rootDir), 0, maxDepth, found);
+            return found;
+        }
+
+        private static void ScanForRepos(string dir, int depth, int maxDepth, List<string> found) {
+            if (found.Count >= 200) { return; }
+            string dotGit = Path.Combine(dir, ".git");
+            if (Directory.Exists(dotGit) || File.Exists(dotGit)) {
+                found.Add(dir);
+                return;
+            }
+            if (depth >= maxDepth) { return; }
+            List<string> subs = Directory.GetDirectoryPaths(dir);
+            int i = 0;
+            while (i < subs.Count) {
+                string sub = subs[i];
+                string name = Path.GetFileName(sub);
+                if (!name.StartsWith(".") && name != "node_modules" && name != "build" && name != "target" && name != "Library") {
+                    GitResourceGuard.ScanForRepos(sub, depth + 1, maxDepth, found);
+                }
+                i = i + 1;
+            }
+        }
+
+        // Check for stale .git/index.lock or HEAD.lock left behind by concurrent AI agents / crashed git processes.
+        public static List<string> CheckLockFiles(string gitDir) {
+            List<string> locks = new List<string>();
+            if (gitDir == null || gitDir == "") { return locks; }
+            string idxLock = Path.Combine(gitDir, "index.lock");
+            if (File.Exists(idxLock)) { locks.Add(idxLock); }
+            string headLock = Path.Combine(gitDir, "HEAD.lock");
+            if (File.Exists(headLock)) { locks.Add(headLock); }
+            string packLock = Path.Combine(Path.Combine(gitDir, "objects"), "pack");
+            if (Directory.Exists(packLock)) {
+                List<string> files = Directory.GetFiles(packLock);
+                int i = 0;
+                while (i < files.Count) {
+                    if (files[i].EndsWith(".lock") || files[i].EndsWith(".tmp")) {
+                        locks.Add(files[i]);
+                    }
+                    i = i + 1;
+                }
+            }
+            return locks;
+        }
+
+        // Inspect active host git* helper processes (git-gc, git-repack, git-fsmonitor--daemon, git-pack-objects, etc.)
+        public static List<GitProcessInfo> ScanHostGitProcesses() {
+            List<GitProcessInfo> list = new List<GitProcessInfo>();
+            List<string> args = new List<string>();
+            args.Add("-eo");
+            args.Add("pid,pcpu,rss,comm,args");
+            ProcessResult pr = Process.CaptureSafe("ps", args, 5000);
+            if (!pr.Ok()) { return list; }
+            List<string> lines = pr.Lines();
+            int i = 1;
+            while (i < lines.Count) {
+                string line = lines[i].Trim();
+                if (line.Length > 0 && (line.IndexOf("/git") >= 0 || line.IndexOf(" git") >= 0 || line.IndexOf("git-") >= 0)) {
+                    // Exclude ZanGIT itself
+                    if (line.IndexOf("ZanGIT") < 0 && line.IndexOf("zangit-cli") < 0) {
+                        GitProcessInfo info = GitResourceGuard.ParsePsLine(line);
+                        if (info != null) { list.Add(info); }
+                    }
+                }
+                i = i + 1;
+            }
+            return list;
+        }
+
+        private static GitProcessInfo ParsePsLine(string line) {
+            List<string> parts = new List<string>();
+            int i = 0;
+            int n = line.Length;
+            while (i < n && parts.Count < 4) {
+                while (i < n && (line[i] & 255) == 32) { i = i + 1; }
+                int start = i;
+                while (i < n && (line[i] & 255) != 32) { i = i + 1; }
+                if (i > start) {
+                    parts.Add(line.Substring(start, i - start));
+                }
+            }
+            if (parts.Count < 4) { return null; }
+            while (i < n && (line[i] & 255) == 32) { i = i + 1; }
+            string cmd = i < n ? line.Substring(i) : parts[3];
+            return new GitProcessInfo(parts[0], parts[1], parts[2], cmd);
+        }
+
+        public static RepoSummary ProbeRepoQuick(string repoPath) {
+            string name = Path.GetFileName(repoPath);
+            RepoSummary s = new RepoSummary(repoPath, name);
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return s; }
+            s.path = repo.workDir;
+            s.name = Path.GetFileName(repo.workDir);
+            s.branch = repo.currentBranch != "" ? repo.currentBranch : "-";
+            s.headShort = GitOid.Short(repo.headOid);
+            s.hasLockFile = File.Exists(Path.Combine(repo.gitDir, "index.lock"));
+            return s;
+        }
+    }
+}

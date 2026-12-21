@@ -36,6 +36,8 @@ CORE_SRCS=(
   "$ROOT/src/core/GitGraph.zan"
   "$ROOT/src/core/GitRepository.zan"
   "$ROOT/src/core/GitRepository.Ops.zan"
+  "$ROOT/src/core/GitResourceGuard.zan"
+  "$ROOT/src/core/GitWorkspaceStore.zan"
 )
 
 TARGET="${1:-all}"
@@ -58,6 +60,7 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
     echo "[build] Compiling ZanGIT GUI..."
     "$ZANC" \
       "${CORE_SRCS[@]}" \
+      "$ROOT/src/app/ZanGitRows.zan" \
       "$ROOT/src/app/ZanGitApp.zan" \
       --entry "$ROOT/src/app/ZanGitApp.zan" \
       --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
