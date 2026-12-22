@@ -4,6 +4,7 @@ using System.Text;
 using System.Collections.Generic;
 using System.Diagnostics;
 using Zan.Json;
+using Zan.Keychain;
 
 namespace ZanGit.Core {
     public class GitHostCredential {
@@ -59,6 +60,10 @@ namespace ZanGit.Core {
     // - Manages SSH IdentityFile selection, ED25519 key generation, StrictHostKeyChecking=accept-new, and known_hosts repair
     // - Diagnoses remote clone/fetch/pull/push failures into actionable self-healing recovery flows
     public class GitAuthManager {
+        public const string KeychainService = "com.zanlang.zangit";
+        private static Keychain? customKeychain = null;
+        private static string customAuthConfigPath = "";
+
         public List<GitHostCredential> credentials;
         public List<string> trustedSslOrigins;
         public string customCaCertPath;
@@ -70,6 +75,25 @@ namespace ZanGit.Core {
         public static string HttpPrefix() { return "http:" + "//"; }
         public static string SshPrefix() { return "ssh:" + "//"; }
 
+        public static void UseKeychain(Keychain? kc) {
+            GitAuthManager.customKeychain = kc;
+        }
+
+        public static void UseAuthConfigPath(string? path) {
+            GitAuthManager.customAuthConfigPath = path != null ? path.Trim() : "";
+        }
+
+        private static Keychain ResolveKeychain() {
+            Keychain? cur = GitAuthManager.customKeychain;
+            if (cur != null) { return cur; }
+            return Keychain.Shared();
+        }
+
+        public static string KeychainAccountKey(string origin, string username) {
+            string cleanUser = username != null ? username.Trim() : "";
+            return "cred|" + origin + "|" + cleanUser;
+        }
+
         public GitAuthManager() {
             this.credentials = new List<GitHostCredential>();
             this.trustedSslOrigins = new List<string>();
@@ -80,6 +104,9 @@ namespace ZanGit.Core {
         }
 
         public static string AuthConfigPath() {
+            if (GitAuthManager.customAuthConfigPath != "") {
+                return GitAuthManager.customAuthConfigPath;
+            }
             return Path.Combine(Path.Combine(GitPlatform.HomeDir(), ".zangit"), "auth.json");
         }
 
@@ -94,27 +121,28 @@ namespace ZanGit.Core {
             if (!File.Exists(path)) { return mgr; }
             string raw = File.ReadAllText(path);
             if (raw == null || raw.Trim() == "") { return mgr; }
-            JsonValue root = JsonValue.Parse(raw);
+            JsonValue? root = null;
+            try { root = JsonValue.Parse(raw); } catch (Exception) { root = null; }
             if (root == null || !root.IsObject()) { return mgr; }
 
-            JsonValue ca = root.Get("customCaCertPath");
+            JsonValue? ca = root.Get("customCaCertPath");
             if (ca != null) { mgr.customCaCertPath = ca.Str(); }
 
-            JsonValue natSsl = root.Get("useNativeOsSslBackend");
+            JsonValue? natSsl = root.Get("useNativeOsSslBackend");
             if (natSsl != null) { mgr.useNativeOsSslBackend = natSsl.Bool(); }
 
-            JsonValue sshKey = root.Get("defaultSshKeyPath");
+            JsonValue? sshKey = root.Get("defaultSshKeyPath");
             if (sshKey != null) { mgr.defaultSshKeyPath = sshKey.Str(); }
 
-            JsonValue autoSsh = root.Get("autoAcceptNewSshHost");
+            JsonValue? autoSsh = root.Get("autoAcceptNewSshHost");
             if (autoSsh != null) { mgr.autoAcceptNewSshHost = autoSsh.Bool(); }
 
-            JsonValue sslArr = root.Get("trustedSslOrigins");
+            JsonValue? sslArr = root.Get("trustedSslOrigins");
             if (sslArr != null && sslArr.IsArray()) {
                 int n = sslArr.Count();
                 int i = 0;
                 while (i < n) {
-                    JsonValue it = sslArr.At(i);
+                    JsonValue? it = sslArr.At(i);
                     string orig = GitAuthManager.NormalizeOriginKey(it != null ? it.Str() : "");
                     if (orig != "" && !mgr.IsSslOriginTrusted(orig)) {
                         mgr.trustedSslOrigins.Add(orig);
@@ -123,32 +151,47 @@ namespace ZanGit.Core {
                 }
             }
 
-            JsonValue credArr = root.Get("credentials");
+            Keychain kc = GitAuthManager.ResolveKeychain();
+            bool hadLegacyPlaintext = false;
+            JsonValue? credArr = root.Get("credentials");
             if (credArr != null && credArr.IsArray()) {
                 int cn = credArr.Count();
                 int ci = 0;
                 while (ci < cn) {
-                    JsonValue cObj = credArr.At(ci);
+                    JsonValue? cObj = credArr.At(ci);
                     if (cObj != null && cObj.IsObject()) {
-                        JsonValue oVal = cObj.Get("origin");
-                        JsonValue uVal = cObj.Get("username");
-                        JsonValue sVal = cObj.Get("secret");
+                        JsonValue? oVal = cObj.Get("origin");
+                        JsonValue? uVal = cObj.Get("username");
+                        JsonValue? sVal = cObj.Get("secret");
                         string orig = GitAuthManager.NormalizeOriginKey(oVal != null ? oVal.Str() : "");
-                        string user = uVal != null ? uVal.Str() : "";
-                        string sec = sVal != null ? sVal.Str() : "";
-                        if (orig != "" && sec != "") {
-                            mgr.SetCredential(orig, user, sec);
+                        string user = uVal != null ? uVal.Str().Trim() : "";
+                        string legacySec = sVal != null ? sVal.Str().Trim() : "";
+                        if (orig != "") {
+                            string kcKey = GitAuthManager.KeychainAccountKey(orig, user);
+                            string kcSec = kc.TryGet(GitAuthManager.KeychainService, kcKey, "");
+                            if (kcSec != "") {
+                                mgr.SetCredential(orig, user, kcSec);
+                                if (legacySec != "") { hadLegacyPlaintext = true; }
+                            } else if (legacySec != "") {
+                                mgr.SetCredential(orig, user, legacySec);
+                                if (kc.Set(GitAuthManager.KeychainService, kcKey, legacySec)) {
+                                    hadLegacyPlaintext = true;
+                                }
+                            }
                         }
                     }
                     ci = ci + 1;
                 }
+            }
+            if (hadLegacyPlaintext) {
+                mgr.Save();
             }
             return mgr;
         }
 
         public void Save() {
             string path = GitAuthManager.AuthConfigPath();
-            string dir = Path.GetDirectoryName(path);
+            string? dir = Path.GetDirectoryName(path);
             if (dir != null && dir != "") {
                 Directory.CreateDirectoryRecursive(dir);
             }
@@ -166,26 +209,24 @@ namespace ZanGit.Core {
             }
             root.Put("trustedSslOrigins", sslArr);
 
+            Keychain kc = GitAuthManager.ResolveKeychain();
             JsonValue credArr = JsonValue.NewArray();
             i = 0;
             while (i < this.credentials.Count) {
                 GitHostCredential c = this.credentials[i];
+                if (c.origin != "" && c.secret != "") {
+                    kc.Set(GitAuthManager.KeychainService, GitAuthManager.KeychainAccountKey(c.origin, c.username), c.secret);
+                }
                 JsonValue cObj = JsonValue.NewObject();
                 cObj.PutStr("origin", c.origin);
                 cObj.PutStr("username", c.username);
-                cObj.PutStr("secret", c.secret);
                 credArr.Append(cObj);
                 i = i + 1;
             }
             root.Put("credentials", credArr);
 
             File.WriteAllText(path, root.ToJson());
-            if (!GitPlatform.IsWindows() && File.Exists("/bin/chmod")) {
-                List<string> cArgs = new List<string>();
-                cArgs.Add("600");
-                cArgs.Add(path);
-                Process.CaptureSafe("/bin/chmod", cArgs, 2000);
-            }
+            File.SetPermissions(path, 384);
         }
 
         // Normalizes a URL or bare host (e.g. "github.com", "https://user@git.corp:8443/a/b.git") to "https://host[:port]"
@@ -340,7 +381,7 @@ namespace ZanGit.Core {
             return s;
         }
 
-        public GitHostCredential FindCredential(string hostOrUrl) {
+        public GitHostCredential? FindCredential(string hostOrUrl) {
             string orig = GitAuthManager.NormalizeOriginKey(hostOrUrl);
             if (orig == "") { return null; }
             int i = 0;
@@ -364,9 +405,13 @@ namespace ZanGit.Core {
             if (orig == "" || secret == null || secret.Trim() == "") { return; }
             string cleanUser = username != null ? username.Trim() : "";
             string cleanSec = secret.Trim();
+            Keychain kc = GitAuthManager.ResolveKeychain();
             int i = 0;
             while (i < this.credentials.Count) {
                 if (this.credentials[i].origin == orig) {
+                    if (this.credentials[i].username != cleanUser) {
+                        kc.Delete(GitAuthManager.KeychainService, GitAuthManager.KeychainAccountKey(orig, this.credentials[i].username));
+                    }
                     this.credentials[i].username = cleanUser;
                     this.credentials[i].secret = cleanSec;
                     return;
@@ -378,9 +423,12 @@ namespace ZanGit.Core {
 
         public bool RemoveCredential(string hostOrUrl) {
             string orig = GitAuthManager.NormalizeOriginKey(hostOrUrl);
+            Keychain kc = GitAuthManager.ResolveKeychain();
             int i = 0;
             while (i < this.credentials.Count) {
-                if (this.credentials[i].origin == orig || this.credentials[i].origin == hostOrUrl) {
+                GitHostCredential cur = this.credentials[i];
+                if (cur.origin == orig || cur.origin == hostOrUrl) {
+                    kc.Delete(GitAuthManager.KeychainService, GitAuthManager.KeychainAccountKey(cur.origin, cur.username));
                     this.credentials.RemoveAt(i);
                     return true;
                 }
@@ -531,7 +579,7 @@ namespace ZanGit.Core {
                     k = k + 1;
                 }
                 if (!exactCovered && targetOrig != "") {
-                    GitHostCredential fallbackCred = this.FindCredential(targetOrig);
+                    GitHostCredential? fallbackCred = this.FindCredential(targetOrig);
                     if (fallbackCred != null && fallbackCred.secret != "") {
                         string hdr2 = GitAuthManager.BuildBasicAuthHeaderValue(targetOrig, fallbackCred.username, fallbackCred.secret);
                         args.Add("-c");
@@ -543,7 +591,7 @@ namespace ZanGit.Core {
             }
 
             // 4. Non-hanging SSH transport & optional custom IdentityFile
-            string envSsh = Environment.GetEnvironmentVariable("GIT_SSH_COMMAND");
+            string? envSsh = Environment.GetEnvironmentVariable("GIT_SSH_COMMAND");
             string effSshKey = repoSshKey != "" ? repoSshKey : (this.defaultSshKeyPath != null ? this.defaultSshKeyPath.Trim() : "");
             if (effSshKey != "" && File.Exists(effSshKey)) {
                 string cleanKey = effSshKey.Replace("\\", "/").Replace("\"", "\\\"");

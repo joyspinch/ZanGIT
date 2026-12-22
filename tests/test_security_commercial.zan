@@ -1,0 +1,108 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Zan.AppUpdate;
+using Zan.Commercial;
+using Zan.Keychain;
+using ZanGit.Core;
+
+class ZanGitSecurityCommercialTests {
+    static string TestModulus() {
+        return "debcb3b7008e48defc8db6000d2126eff4aa4433d5763c155a64abef69235e231e947ce814ca501305a8766d8ff195cf9acc60cc9689ca4d65c16bef4e4e7d24062e1c2ac331532ce97449b849afbec021e15af89dd7cbf11a557fa98e349975c56cf7978fa666b78e8f2dfe7f4741b722aed320016c7fee08b622d05c3e62f2aef1f5a9a7a090321c0dfaceaf7782ca21865402ed2059050218fc067553367be4017e991b65eb23da72ae67a65f97b26639130bbf6018290db1614c2fd43995bd71d2c3711e2505775e249f8d75ae60d32907f36b837b1c5e3fab703fab109884c47446556aff3b067788b6992f430b341c9c5b74c002d4d5cc26f36bdeb73d";
+    }
+
+    static string TestPrivExp() {
+        return "0a4be65c916d17bf73cf82e8408875b740d3f07db097e68ca52658bab89d443032ed1c7e125ca234283e37faa0c818a11025490744214005c66c592be6ee8d6de6cee709ef5bde735f2265f85bddab8a25b6cd76073e99cf538f3c177a3b026a15938fe42f7ae5838596a702bd5f02fc6f366e3796a142f908698fb545425eb55bae5e6015d373aa985e2cf65ff641979f544ef539af323f675d90c418ef544f36299e032e440a69ead2c7f175c7d876ac8834bc1e6c60f11fc9052b83fc72d52d83bc57029ecbb7a3cc32515e4c3b09cc2a0c818c984ebd015cfee2f2f7b5331289ea58a1dd15b8e4253e201cc49a9e09ab398981b90b33067bfa30d29600f1";
+    }
+
+    static void Assert(bool cond, string msg) {
+        if (!cond) {
+            Console.ErrorWriteLine("[FAIL] " + msg);
+            Environment.Exit(1);
+        }
+    }
+
+    public static async int Main() {
+        string root = Path.Combine("/tmp", "zangit_sec_" + Convert.ToString(Environment.ProcessId));
+        Directory.CreateDirectoryRecursive(root);
+        try {
+            // 1. GitAuthManager: PAT token stored in Zan.Keychain, zero plaintext in auth.json
+            string vaultDir = Path.Combine(root, "vault");
+            string authJson = Path.Combine(root, "auth.json");
+            Keychain kc = Keychain.CreateVaultOnly(vaultDir);
+            GitAuthManager.UseKeychain(kc);
+            GitAuthManager.UseAuthConfigPath(authJson);
+
+            string corpHost = GitAuthManager.HttpsPrefix() + "git.corp.local:8443";
+            GitAuthManager mgr = new GitAuthManager();
+            mgr.SetCredential(corpHost, "octo", "ghp_TopSecretPatToken_2026_XYZ");
+            mgr.Save();
+
+            string diskText = File.ReadAllText(authJson);
+            Assert(diskText.IndexOf("ghp_TopSecretPatToken_2026_XYZ") < 0, "auth.json contains zero plaintext PAT token");
+            Assert(diskText.IndexOf("\"secret\"") < 0, "auth.json omits secret key");
+
+            GitAuthManager loaded = GitAuthManager.Load();
+            GitHostCredential? found = loaded.FindCredential(corpHost);
+            Assert(found != null && found.secret == "ghp_TopSecretPatToken_2026_XYZ", "loaded PAT token from Zan.Keychain");
+
+            // 2. Legacy auth.json with plaintext "secret" auto-migrates to Keychain and scrubs disk
+            string legacyHost = GitAuthManager.HttpsPrefix() + "gitlab.corp.local";
+            File.WriteAllText(authJson, "{\"credentials\":[{\"origin\":\"" + legacyHost + "\",\"username\":\"oauth2\",\"secret\":\"glpat_LegacyPlaintextToken_999\"}]}");
+            GitAuthManager mig = GitAuthManager.Load();
+            GitHostCredential? migCred = mig.FindCredential(legacyHost);
+            Assert(migCred != null && migCred.secret == "glpat_LegacyPlaintextToken_999", "legacy plaintext PAT migrated");
+            string scrubbedText = File.ReadAllText(authJson);
+            Assert(scrubbedText.IndexOf("glpat_LegacyPlaintextToken_999") < 0, "legacy plaintext PAT scrubbed from auth.json");
+            Assert(mig.RemoveCredential(legacyHost), "remove credential");
+            mig.Save();
+            Assert(!kc.Has(GitAuthManager.KeychainService, GitAuthManager.KeychainAccountKey(legacyHost, "oauth2")), "removed credential purged from Keychain");
+
+            // 3. GitCommercialService: RS256 signed offline certificate pass + tamper rejection
+            string licDir = Path.Combine(root, "lic");
+            LicenseClient lic = GitCommercialService.CreateLicenseClient(licDir, kc);
+            lic.VendorPublicKey(TestModulus(), "010001");
+            string certJson = LicenseClient.MakeCertificate(
+                GitCommercialService.ProductId,
+                lic.DeviceFp(),
+                "enterprise-team",
+                DateTime.UtcNow().ToUnixSeconds() + 86400L,
+                TestModulus(),
+                TestPrivExp());
+            Assert(lic.InstallCertificate(certJson).ok, "install RS256 certificate");
+            LicenseCheckResult okRes = await lic.Check();
+            Assert(okRes.ok, "RS256 offline certificate verified");
+
+            string badCert = certJson.Replace("enterprise-team", "tampered-team");
+            lic.InstallCertificate(badCert);
+            LicenseCheckResult badRes = await lic.Check();
+            Assert(!badRes.ok, "tampered RS256 certificate rejected");
+
+            // 4. GitCommercialService + Zan.AppUpdate: RS256 signed manifest & SHA-256 zip verification
+            string pkgSrc = Path.Combine(root, "pkg_src");
+            Directory.CreateDirectoryRecursive(pkgSrc);
+            File.WriteAllText(Path.Combine(pkgSrc, "zangit-cli"), "ZANGIT_BIN_V0_2_0");
+            string zipPath = Path.Combine(root, "release.zip");
+            string mfPath = Path.Combine(root, "manifest.json");
+            UpdateManifest? mf = ReleasePackager.Pack(pkgSrc, zipPath, mfPath, "ZanGIT", "0.2.0", "Security hardening", "", null);
+            Assert(mf != null, "pack update bundle");
+            ReleasePackager.SignManifest(mf!, TestModulus(), TestPrivExp());
+            mf!.SaveToFile(mfPath);
+
+            AppUpdater.SetTrustedSigner(TestModulus(), "010001");
+            GitOpResult updOk = GitCommercialService.VerifySignedUpdateBundle(mfPath, zipPath, "0.1.0");
+            Assert(updOk.ok, "RS256 signed update manifest & SHA-256 zip verified");
+
+            AppUpdater.SetTrustedSigner("", "");
+            GitOpResult updNoAnchor = GitCommercialService.VerifySignedUpdateBundle(mfPath, zipPath, "0.1.0");
+            Assert(!updNoAnchor.ok, "unsigned trust anchor rejected fail-closed");
+
+            Console.WriteLine("[ZanGIT] All Keychain, Commercial RS256 & AppUpdate tests passed with zero leaks.");
+            return 0;
+        } finally {
+            GitAuthManager.UseKeychain(null);
+            GitAuthManager.UseAuthConfigPath("");
+            try { if (Directory.Exists(root)) { Directory.DeleteRecursive(root); } } catch (Exception) { }
+        }
+    }
+}

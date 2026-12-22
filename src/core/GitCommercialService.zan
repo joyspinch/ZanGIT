@@ -1,0 +1,98 @@
+using System;
+using System.IO;
+using Zan.AppUpdate;
+using Zan.Commercial;
+using Zan.Keychain;
+
+namespace ZanGit.Core {
+    // ZanGIT 商业授权（Zan.Commercial RS256 离线验签/在线座位）与签名自动更新（Zan.AppUpdate RS256 清单 + SHA-256 整包校验）服务。
+    // 本地 Git 引擎、仓库管理与分支提交功能永久免登录离线可用；企业批量治理、团队签名策略与自动更新统一经此门面核验。
+    public class GitCommercialService {
+        public const string ProductId = "zangit";
+        public const string VendorName = "Zan Software";
+        public const string AppVersion = "0.1.0";
+
+        public static string DefaultStateDir() {
+            return Path.Combine(Path.Combine(GitPlatform.HomeDir(), ".zangit"), "license");
+        }
+
+        public static LicenseClient CreateLicenseClient(string stateDir = "", Keychain? customKc = null) {
+            LicenseClient cli = new LicenseClient();
+            string? envUrl = Environment.GetEnvironmentVariable("ZANGIT_LICENSE_SERVER_URL");
+            cli.Server(envUrl != null ? envUrl.Trim() : "", GitCommercialService.VendorName);
+            cli.Product(GitCommercialService.ProductId);
+            string dir = (stateDir != null && stateDir.Trim() != "") ? stateDir.Trim() : GitCommercialService.DefaultStateDir();
+            cli.WithStateDir(dir);
+            if (customKc != null) {
+                cli.WithKeychain(customKc);
+            }
+            string? pubPem = Environment.GetEnvironmentVariable("ZANGIT_LICENSE_PUBKEY_PEM");
+            if (pubPem != null && pubPem.Trim() != "") {
+                cli.VendorPublicKeyPemBundle(pubPem.Replace("\\n", "\n"));
+            } else {
+                string? pubHex = Environment.GetEnvironmentVariable("ZANGIT_LICENSE_PUBKEY_HEX");
+                if (pubHex != null && pubHex.Trim() != "") {
+                    cli.VendorPublicKey(pubHex.Trim(), "010001");
+                }
+            }
+            return cli;
+        }
+
+        public static bool ConfigureUpdateTrustAnchor() {
+            string? pem = Environment.GetEnvironmentVariable("ZANGIT_UPDATE_PUBKEY_PEM");
+            if (pem != null && pem.Trim() != "") {
+                return AppUpdater.SetTrustedSignerPemBundle(pem.Replace("\\n", "\n"));
+            }
+            string? hex = Environment.GetEnvironmentVariable("ZANGIT_UPDATE_PUBKEY_HEX");
+            if (hex != null && hex.Trim() != "") {
+                AppUpdater.SetTrustedSigner(hex.Trim(), "010001");
+                return true;
+            }
+            string localPem = Path.Combine(Path.Combine(GitPlatform.HomeDir(), ".zangit"), "update_pubkey.pem");
+            if (File.Exists(localPem)) {
+                try {
+                    return AppUpdater.SetTrustedSignerPemBundle(File.ReadAllText(localPem));
+                } catch (Exception) { }
+            }
+            return false;
+        }
+
+        public static GitOpResult VerifySignedUpdateBundle(string manifestPath, string zipPath, string currentVersion = "") {
+            UpdateManifest? m = UpdateManifest.LoadFromFile(manifestPath);
+            if (m == null || !AppUpdater.ValidManifest(m)) {
+                return new GitOpResult(false, "更新清单格式无效或缺少 SHA-256 摘要", manifestPath);
+            }
+            if (!AppUpdater.VerifyManifestSignature(m, null)) {
+                return new GitOpResult(false, "更新清单 RS256 签名核验失败（缺可信公钥或签名被篡改）", m.version);
+            }
+            if (zipPath != null && zipPath.Trim() != "") {
+                if (!AppUpdater.VerifyZipPackage(zipPath.Trim(), m.packageSha256, null)) {
+                    return new GitOpResult(false, "更新包 SHA-256 摘要校验失败", zipPath);
+                }
+            }
+            string curVer = (currentVersion != null && currentVersion.Trim() != "") ? currentVersion.Trim() : GitCommercialService.AppVersion;
+            bool newer = AppUpdater.HasNewVersion(curVer, m.version);
+            string msg = newer
+                ? ("发现已通过 RS256 签名与 SHA-256 校验的新版本 v" + m.version)
+                : ("更新包签名与 SHA-256 校验通过（远端 v" + m.version + "，当前 v" + curVer + "）");
+            return new GitOpResult(true, msg, m.version);
+        }
+
+        public static GitOpResult VerifyInstalledIntegrity(string appDir) {
+            string dir = (appDir != null && appDir.Trim() != "") ? appDir.Trim() : ".";
+            string mfPath = Path.Combine(dir, "manifest.json");
+            if (!File.Exists(mfPath)) {
+                return new GitOpResult(false, "目标目录未部署签名 manifest.json: " + mfPath, "");
+            }
+            UpdateManifest? m = UpdateManifest.LoadFromFile(mfPath);
+            if (m == null) {
+                return new GitOpResult(false, "解析 manifest.json 失败", mfPath);
+            }
+            IntegrityReport rep = TamperDetector.Check(dir, m, null);
+            if (rep.isClean) {
+                return new GitOpResult(true, "安装目录完整性核验通过 (" + Convert.ToString(rep.okCount) + "/" + Convert.ToString(rep.totalChecked) + " 文件 SHA-256 一致)", m.version);
+            }
+            return new GitOpResult(false, "安装目录完整性异常: 篡改=" + Convert.ToString(rep.tamperedCount) + ", 缺失=" + Convert.ToString(rep.missingCount), m.version);
+        }
+    }
+}
