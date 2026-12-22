@@ -45,6 +45,7 @@ CORE_SRCS=(
   "$ROOT/src/core/GitAdvanced.zan"
   "$ROOT/src/core/GitResourceGuard.zan"
   "$ROOT/src/core/GitWorkspaceStore.zan"
+  "$ROOT/src/diagnostics/GitDiagnosticsService.zan"
 )
 
 TARGET="${1:-all}"

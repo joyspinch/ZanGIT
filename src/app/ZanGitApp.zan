@@ -139,10 +139,24 @@ public class WorkspaceTabs : Tabs {
 [HtmlView("ZanGitApp.html")]
 public partial class ZanGitApp : Form {
     public static void Main(string[] args) {
+        GitDiagnosticsService.Bootstrap();
+        int diagCode = 0;
+        if (GitDiagnosticsService.TryHandleCliArgs(args, out diagCode)) {
+            GitDiagnosticsService.Shutdown();
+            if (diagCode != 0) { Environment.Exit(diagCode); }
+            return;
+        }
         if (args != null && args.Length > 0 && args[0] != "" && !args[0].StartsWith("-")) {
             ZanGitApp.initialRepoPath = args[0];
         }
-        new ZanGitApp().Show();
+        try {
+            new ZanGitApp().Show();
+        } catch (Exception ex) {
+            GitDiagnosticsService.RecordException("main_window", ex, true);
+            throw ex;
+        } finally {
+            GitDiagnosticsService.Shutdown();
+        }
     }
 
     private static Form ui;
@@ -266,6 +280,7 @@ public partial class ZanGitApp : Form {
         ZanGitApp.RebuildTopTabItems(startIdx);
         ZanGitApp.SwitchTopTab(startIdx);
         ZanGitApp.RefreshRepoManagerListAsync(true);
+        GitDiagnosticsService.MarkHealthy();
     }
 
     public override void OnKeyDown(RoutedEventArgs e) {

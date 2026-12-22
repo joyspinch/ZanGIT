@@ -1,0 +1,80 @@
+using System;
+using System.IO;
+using Zan.Diagnostics;
+using Zan.IO.Compression;
+using Zan.Json;
+using ZanGit.Core;
+
+class GitCrashDiagnosticsTest {
+    static void Check(bool ok, string label) {
+        if (!ok) {
+            Console.ErrorWriteLine("[FAIL] " + label);
+            Environment.Exit(1);
+        }
+    }
+
+    public static int Main() {
+        string root = Path.Combine(Directory.GetCurrentDirectory(), "_scratch_zangit_diag_" + Convert.ToString(DateTime.GetCurrentUnixMilliseconds()));
+        Directory.CreateDirectoryRecursive(root);
+        try {
+            File.WriteAllText(Path.Combine(root, "workspace.json"),
+                "{\"skinName\":\"obsidian\",\"activeRepoPath\":\"/Users/GitDevPrivate/repos/core\"}");
+            File.WriteAllText(Path.Combine(root, "auth.json"),
+                "{\"credentials\":[{\"origin\":\"git.zan.local\",\"username\":\"dev\",\"token\":\"ghp_GitPatLeak601\"}],\"defaultSshKeyPath\":\"/Users/GitDevPrivate/.ssh/id_ed25519\"}");
+            File.WriteAllText(Path.Combine(root, "zangit.log"),
+                "2026-12-22 push Authorization: Basic GitBasicSecret602 repo=/Users/GitDevPrivate/repos/core\n");
+            string sshKeyFile = Path.Combine(root, "id_rsa.key");
+            File.WriteAllText(sshKeyFile, "GIT_RAW_SSH_PRIVATE_KEY_603");
+
+            CrashBootStatus b1 = GitDiagnosticsService.Bootstrap(root);
+            Check(!b1.enterSafeMode, "ZanGIT initial boot healthy");
+            CrashGuard.RegisterConfigFile(sshKeyFile);
+
+            string gitCrash = GitDiagnosticsService.RecordException("pack_reader", new Exception("Corrupt pack github_pat_GitFinePat604"), true);
+            Check(gitCrash.Length > 0 && File.Exists(gitCrash), "ZanGIT crash report written");
+            string gitCrashText = File.ReadAllText(gitCrash);
+            Check(gitCrashText.IndexOf("0x") >= 0 && gitCrashText.IndexOf("GitFinePat604") < 0, "ZanGIT stack sampled & fine-grained PAT redacted");
+
+            CrashGuard.SimulateAbnormalExitForTest();
+            GitDiagnosticsService.Bootstrap(root);
+            CrashGuard.SimulateAbnormalExitForTest();
+            CrashBootStatus b3 = GitDiagnosticsService.Bootstrap(root);
+            Check(b3.enterSafeMode, "ZanGIT consecutive crashes enter safe mode");
+            GitDiagnosticsService.MarkHealthy();
+            Check(!CrashGuard.IsSafeMode(), "ZanGIT MarkHealthy clears safe mode");
+
+            string gitDiagJson = Path.Combine(root, "zangit_diag.json");
+            string gitDiagErr = "";
+            Check(GitDiagnosticsService.ExportDiagnostics(gitDiagJson, out gitDiagErr), "ZanGIT export JSON diagnostic bundle: " + gitDiagErr);
+            string gitBundle = File.ReadAllText(gitDiagJson);
+            Check(gitBundle.IndexOf("obsidian") >= 0, "ZanGIT non-sensitive skinName preserved");
+            Check(gitBundle.IndexOf("GitDevPrivate") < 0
+                && gitBundle.IndexOf("GitPatLeak601") < 0
+                && gitBundle.IndexOf("GitBasicSecret602") < 0
+                && gitBundle.IndexOf("GIT_RAW_SSH_PRIVATE_KEY_603") < 0,
+                "ZanGIT diagnostic bundle scrubs tokens/paths & blocks .key");
+
+            string gitDiagZip = Path.Combine(root, "zangit_diag.zip");
+            string[] gitArgs = new string[2];
+            gitArgs[0] = "--export-diagnostics";
+            gitArgs[1] = gitDiagZip;
+            int gitExit = 99;
+            Check(GitDiagnosticsService.TryHandleCliArgs(gitArgs, out gitExit) && gitExit == 0 && File.Exists(gitDiagZip),
+                "ZanGIT CLI --export-diagnostics .zip");
+            using (FileStream fs = FileStream.Open(gitDiagZip, "rb")) {
+                ZipFileReader zr = new ZipFileReader(fs);
+                byte[] mfRaw = zr.Read("manifest.json", 262144);
+                JsonValue mf = JsonValue.Parse(mfRaw.ToStr(0, mfRaw.Length));
+                JsonValue? cfgs = mf.Get("includedConfigs");
+                Check(cfgs != null && cfgs.Count() == 2, "ZanGIT ZIP includes workspace.json + auth.json and blocks id_rsa.key");
+            }
+
+            GitDiagnosticsService.Shutdown();
+            Console.WriteLine("[ZanGIT Crash+Diagnostics] PASS");
+            return 0;
+        } finally {
+            GitDiagnosticsService.Shutdown();
+            try { if (Directory.Exists(root)) { Directory.DeleteRecursive(root); } } catch (Exception) { }
+        }
+    }
+}

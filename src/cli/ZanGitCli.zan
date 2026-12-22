@@ -8,8 +8,15 @@ using ZanGit.Core;
 namespace ZanGit.Cli {
     public class ZanGitCli {
         public static int Main(string[] args) {
+            GitDiagnosticsService.Bootstrap();
+            int diagExit = 0;
+            if (GitDiagnosticsService.TryHandleCliArgs(args, out diagExit)) {
+                GitDiagnosticsService.Shutdown();
+                return diagExit;
+            }
             if (args == null || args.Length == 0) {
                 ZanGitCli.PrintUsage();
+                GitDiagnosticsService.Shutdown();
                 return 0;
             }
             string cmd = args[0];
@@ -21,6 +28,11 @@ namespace ZanGit.Cli {
                 argStart = 3;
             }
 
+            if (cmd == "diagnostics") {
+                int rc = ZanGitCli.CmdDiagnostics(args, argStart);
+                GitDiagnosticsService.Shutdown();
+                return rc;
+            }
             if (cmd == "init") {
                 string target = args.Length > argStart ? args[argStart] : repoPath;
                 GitRepository? created = GitRepository.Init(target);
@@ -708,10 +720,26 @@ namespace ZanGit.Cli {
             return 1;
         }
 
+        private static int CmdDiagnostics(string[] args, int argStart) {
+            string sub = args.Length > argStart ? args[argStart] : "export";
+            if (sub == "export" && args.Length > argStart + 1) {
+                string outFile = args[argStart + 1];
+                string err = "";
+                if (!GitDiagnosticsService.ExportDiagnostics(outFile, out err)) {
+                    Console.ErrorWriteLine("fatal: " + err);
+                    return 1;
+                }
+                Console.WriteLine("Exported sanitized diagnostic bundle: " + outFile);
+                return 0;
+            }
+            Console.WriteLine("usage: zangit diagnostics export <out.zip|out.json>");
+            return 1;
+        }
+
         private static void PrintUsage() {
             Console.WriteLine("ZanGIT - Pure-Zan Cross-Platform High-Performance Git Engine & CLI (" + GitPlatform.OSName() + ")");
             Console.WriteLine("Usage: zangit [-C <repo>] <command> [args]");
-            Console.WriteLine("Commands: init, clone <url> <dir>, status, log [-n N] [--grep Q], diff [ref|file], add <path|.>, unstage [path], commit -m <msg> [--amend], fetch, pull, push, auth [...], license [...], update [...], config [...], remote [...], ignore [...], batch, bench");
+            Console.WriteLine("Commands: init, clone <url> <dir>, status, log [-n N] [--grep Q], diff [ref|file], add <path|.>, unstage [path], commit -m <msg> [--amend], fetch, pull, push, auth [...], license [...], update [...], diagnostics [...], config [...], remote [...], ignore [...], batch, bench");
         }
     }
 }

@@ -1,0 +1,66 @@
+using System;
+using System.IO;
+using Zan.Diagnostics;
+
+namespace ZanGit.Core;
+
+// ZanGIT 崩溃守护、原生堆栈采样与工作区/认证配置自动脱敏诊断包服务（桌面端与 CLI 共用）。
+public static class GitDiagnosticsService {
+    public const string ProductName = "ZanGIT";
+    public const string ProductVersion = "0.1.0";
+
+    public static string DefaultConfigDir() {
+        string? home = Environment.GetEnvironmentVariable("HOME");
+        if (home == null || home.Length == 0) {
+            home = Environment.GetEnvironmentVariable("USERPROFILE");
+        }
+        if (home == null || home.Length == 0) {
+            return ".zangit";
+        }
+        return Path.Combine(home, ".zangit");
+    }
+
+    public static CrashBootStatus Bootstrap(string? customConfigDir = null) {
+        string dir = (customConfigDir != null && customConfigDir.Length > 0)
+            ? customConfigDir
+            : GitDiagnosticsService.DefaultConfigDir();
+        CrashBootStatus status = CrashGuard.Install(
+            GitDiagnosticsService.ProductName,
+            GitDiagnosticsService.ProductVersion,
+            dir);
+        CrashGuard.RegisterConfigFile(Path.Combine(dir, "workspace.json"));
+        CrashGuard.RegisterConfigFile(Path.Combine(dir, "auth.json"));
+        CrashGuard.RegisterConfigFile(Path.Combine(Path.Combine(dir, "commercial_license"), "license.json"));
+        CrashGuard.RegisterLogFile(Path.Combine(dir, "zangit.log"));
+        CrashGuard.RecordBreadcrumb("boot", "ZanGIT diagnostics initialized");
+        return status;
+    }
+
+    public static bool TryHandleCli(out int exitCode) {
+        return CrashGuard.TryHandleCli(out exitCode);
+    }
+
+    public static bool TryHandleCliArgs(string[]? args, out int exitCode) {
+        return CrashGuard.TryHandleCliArgs(args, out exitCode);
+    }
+
+    public static bool ExportDiagnostics(string outPath, out string err) {
+        return CrashGuard.ExportDiagnostics(outPath, out err);
+    }
+
+    public static void RecordBreadcrumb(string category, string detail) {
+        CrashGuard.RecordBreadcrumb(category, detail);
+    }
+
+    public static string RecordException(string stage, Exception? ex, bool unhandled = true) {
+        return CrashGuard.RecordException(stage, ex, unhandled ? "unhandled" : "handled");
+    }
+
+    public static void MarkHealthy() {
+        CrashGuard.MarkHealthy();
+    }
+
+    public static void Shutdown() {
+        CrashGuard.Shutdown();
+    }
+}

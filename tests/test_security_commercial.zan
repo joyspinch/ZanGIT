@@ -97,9 +97,50 @@ class ZanGitSecurityCommercialTests {
             GitOpResult updNoAnchor = GitCommercialService.VerifySignedUpdateBundle(mfPath, zipPath, "0.1.0");
             Assert(!updNoAnchor.ok, "unsigned trust anchor rejected fail-closed");
 
-            Console.WriteLine("[ZanGIT] All Keychain, Commercial RS256 & AppUpdate tests passed with zero leaks.");
+            // 5. GitDiagnosticsService: CrashGuard stack sampling + workspace.json / auth.json / zangit.log redaction + SSH key exclusion
+            string gitCfgDir = Path.Combine(root, "zangit_cfg");
+            Directory.CreateDirectoryRecursive(gitCfgDir);
+            File.WriteAllText(Path.Combine(gitCfgDir, "workspace.json"),
+                "{\"skinName\":\"obsidian\",\"activeRepoPath\":\"/Users/GitDevPrivate/repos/core\"}");
+            File.WriteAllText(Path.Combine(gitCfgDir, "auth.json"),
+                "{\"credentials\":[{\"origin\":\"git.zan.local\",\"username\":\"dev\",\"token\":\"ghp_GitPatLeak601\"}],\"defaultSshKeyPath\":\"/Users/GitDevPrivate/.ssh/id_ed25519\"}");
+            File.WriteAllText(Path.Combine(gitCfgDir, "zangit.log"),
+                "2026-12-22 push Authorization: Basic GitBasicSecret602 repo=/Users/GitDevPrivate/repos/core\n");
+            string sshKeyFile = Path.Combine(gitCfgDir, "id_rsa.key");
+            File.WriteAllText(sshKeyFile, "GIT_RAW_SSH_PRIVATE_KEY_603");
+
+            GitDiagnosticsService.Bootstrap(gitCfgDir);
+            Zan.Diagnostics.CrashGuard.RegisterConfigFile(sshKeyFile);
+            string gitCrash = GitDiagnosticsService.RecordException("pack_reader", new Exception("Corrupt pack github_pat_GitFinePat604"), true);
+            Assert(gitCrash.Length > 0 && File.Exists(gitCrash), "ZanGIT crash report written");
+            string gitCrashText = File.ReadAllText(gitCrash);
+            Assert(gitCrashText.IndexOf("0x") >= 0 && gitCrashText.IndexOf("GitFinePat604") < 0, "ZanGIT stack sampled & fine-grained PAT redacted");
+
+            string gitDiagJson = Path.Combine(root, "zangit_diag.json");
+            string gitDiagErr = "";
+            Assert(GitDiagnosticsService.ExportDiagnostics(gitDiagJson, out gitDiagErr), "ZanGIT export JSON diagnostic bundle: " + gitDiagErr);
+            string gitBundle = File.ReadAllText(gitDiagJson);
+            Assert(gitBundle.IndexOf("obsidian") >= 0, "ZanGIT non-sensitive skinName preserved");
+            Assert(gitBundle.IndexOf("GitDevPrivate") < 0
+                && gitBundle.IndexOf("GitPatLeak601") < 0
+                && gitBundle.IndexOf("GitBasicSecret602") < 0
+                && gitBundle.IndexOf("GIT_RAW_SSH_PRIVATE_KEY_603") < 0,
+                "ZanGIT diagnostic bundle scrubs tokens/paths & blocks .key");
+
+            string gitDiagZip = Path.Combine(root, "zangit_diag.zip");
+            string[] gitArgs = new string[2];
+            gitArgs[0] = "--export-diagnostics";
+            gitArgs[1] = gitDiagZip;
+            int gitExit = 99;
+            Assert(GitDiagnosticsService.TryHandleCliArgs(gitArgs, out gitExit) && gitExit == 0 && File.Exists(gitDiagZip),
+                "ZanGIT CLI --export-diagnostics .zip");
+            GitDiagnosticsService.MarkHealthy();
+            GitDiagnosticsService.Shutdown();
+
+            Console.WriteLine("[ZanGIT] All Keychain, Commercial RS256, AppUpdate & CrashDiagnostics tests passed with zero leaks.");
             return 0;
         } finally {
+            GitDiagnosticsService.Shutdown();
             GitAuthManager.UseKeychain(null);
             GitAuthManager.UseAuthConfigPath("");
             try { if (Directory.Exists(root)) { Directory.DeleteRecursive(root); } } catch (Exception) { }
