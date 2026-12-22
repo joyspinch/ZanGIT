@@ -1,36 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <!-- Deep obsidian midnight squircle gradient -->
+    <!-- Deep warm espresso-obsidian squircle gradient -->
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#17233B"/>
-      <stop offset="48%" stop-color="#0F172A"/>
-      <stop offset="100%" stop-color="#090E1A"/>
+      <stop offset="0%" stop-color="#2E1C14"/>
+      <stop offset="48%" stop-color="#1D1310"/>
+      <stop offset="100%" stop-color="#120B09"/>
     </linearGradient>
 
-    <!-- Soft ambient cyan-sapphire glow behind the Git-Z mark -->
-    <radialGradient id="ambientGlow" cx="50%" cy="46%" r="52%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28"/>
-      <stop offset="55%" stop-color="#2563EB" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#0F172A" stop-opacity="0"/>
+    <!-- Soft ambient warm amber glow behind the Git-Z mark -->
+    <radialGradient id="ambientGlow" cx="50%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#F97316" stop-opacity="0.30"/>
+      <stop offset="52%" stop-color="#EA580C" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#1D1310" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Rim highlight -->
+    <!-- Warm bronze-gold rim highlight -->
     <linearGradient id="rimGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.42"/>
-      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#1E293B" stop-opacity="0.40"/>
+      <stop offset="0%" stop-color="#FDBA74" stop-opacity="0.46"/>
+      <stop offset="50%" stop-color="#FB923C" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#431407" stop-opacity="0.48"/>
     </linearGradient>
 
-    <!-- Vibrant Git-Z path gradient -->
+    <!-- Vibrant warm Git coral -> orange -> amber-gold gradient -->
     <linearGradient id="zPathGrad" x1="260" y1="260" x2="764" y2="764" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60A5FA"/>
-      <stop offset="45%" stop-color="#22D3EE"/>
-      <stop offset="100%" stop-color="#34D399"/>
+      <stop offset="0%" stop-color="#FB7185"/>
+      <stop offset="38%" stop-color="#F97316"/>
+      <stop offset="76%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#FBBF24"/>
     </linearGradient>
 
     <!-- Soft drop shadow for the mark -->
     <filter id="markShadow" x="-15%" y="-15%" width="130%" height="130%">
-      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#020617" flood-opacity="0.58"/>
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#090504" flood-opacity="0.62"/>
     </filter>
   </defs>
 
@@ -39,8 +40,8 @@
   <rect x="64" y="64" width="896" height="896" rx="204" ry="204" fill="url(#ambientGlow)"/>
   <rect x="68" y="68" width="888" height="888" rx="200" ry="200" fill="none" stroke="url(#rimGrad)" stroke-width="6"/>
 
-  <!-- Subtle diagonal grid accent lines -->
-  <g stroke="#334155" stroke-opacity="0.22" stroke-width="2">
+  <!-- Subtle warm horizontal guide lines -->
+  <g stroke="#7C2D12" stroke-opacity="0.28" stroke-width="2">
     <line x1="220" y1="308" x2="804" y2="308"/>
     <line x1="220" y1="512" x2="804" y2="512"/>
     <line x1="220" y1="716" x2="804" y2="716"/>
@@ -49,31 +50,31 @@
   <!-- Stylized Z-shaped Git Branch & Merge Graph -->
   <g filter="url(#markShadow)">
     <!-- Secondary subtle branch rail connecting left nodes -->
-    <path d="M 304 308 L 304 512 C 304 600, 304 640, 304 716"
-          fill="none" stroke="#3B82F6" stroke-opacity="0.28" stroke-width="26" stroke-linecap="round"/>
+    <path d="M 304 308 L 304 716"
+          fill="none" stroke="#EA580C" stroke-opacity="0.34" stroke-width="26" stroke-linecap="round"/>
 
-    <!-- Main luminous Z Git path -->
+    <!-- Main luminous warm Z Git path -->
     <path d="M 304 308 L 720 308 L 304 716 L 720 716"
           fill="none" stroke="url(#zPathGrad)" stroke-width="76" stroke-linecap="round" stroke-linejoin="round"/>
 
     <!-- Commit Node 1: Top-Left (source branch) -->
-    <circle cx="304" cy="308" r="76" fill="#0F172A"/>
-    <circle cx="304" cy="308" r="64" fill="none" stroke="#60A5FA" stroke-width="20"/>
-    <circle cx="304" cy="308" r="30" fill="#F8FAFC"/>
+    <circle cx="304" cy="308" r="76" fill="#1D1310"/>
+    <circle cx="304" cy="308" r="64" fill="none" stroke="#FB7185" stroke-width="20"/>
+    <circle cx="304" cy="308" r="30" fill="#FFF7ED"/>
 
     <!-- Commit Node 2: Top-Right (fork/head) -->
-    <circle cx="720" cy="308" r="82" fill="#0F172A"/>
-    <circle cx="720" cy="308" r="68" fill="none" stroke="#38BDF8" stroke-width="22"/>
-    <circle cx="720" cy="308" r="32" fill="#E0F2FE"/>
+    <circle cx="720" cy="308" r="82" fill="#1D1310"/>
+    <circle cx="720" cy="308" r="68" fill="none" stroke="#F97316" stroke-width="22"/>
+    <circle cx="720" cy="308" r="32" fill="#FFEDD5"/>
 
     <!-- Commit Node 3: Bottom-Left (merge point) -->
-    <circle cx="304" cy="716" r="82" fill="#0F172A"/>
-    <circle cx="304" cy="716" r="68" fill="none" stroke="#22D3EE" stroke-width="22"/>
-    <circle cx="304" cy="716" r="32" fill="#ECFEFF"/>
+    <circle cx="304" cy="716" r="82" fill="#1D1310"/>
+    <circle cx="304" cy="716" r="68" fill="none" stroke="#FB923C" stroke-width="22"/>
+    <circle cx="304" cy="716" r="32" fill="#FFEDD5"/>
 
     <!-- Commit Node 4: Bottom-Right (main target) -->
-    <circle cx="720" cy="716" r="76" fill="#0F172A"/>
-    <circle cx="720" cy="716" r="64" fill="none" stroke="#34D399" stroke-width="20"/>
-    <circle cx="720" cy="716" r="30" fill="#F8FAFC"/>
+    <circle cx="720" cy="716" r="76" fill="#1D1310"/>
+    <circle cx="720" cy="716" r="64" fill="none" stroke="#FBBF24" stroke-width="20"/>
+    <circle cx="720" cy="716" r="30" fill="#FFFBEB"/>
   </g>
 </svg>
