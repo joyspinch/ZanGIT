@@ -2,16 +2,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ZANC="${ZANC:-/Users/qq/Desktop/zan-lang/build/zanc}"
-PKG_DIR="${ZAN_PKG_DIR:-/Users/qq/Desktop/zan-packages-split}"
+ZAN_LANG_DIR="${ZAN_LANG_DIR:-$ROOT/../zan-lang}"
+ZANC="${ZANC:-$ZAN_LANG_DIR/build/zanc}"
+PKG_DIR="${ZAN_PKG_DIR:-$ROOT/../zan-packages-split}"
+PIPELINE="$ZAN_LANG_DIR/scripts/zan_release_pipeline.py"
 VERSION="${VERSION:-0.1.0}"
 DIST="$ROOT/dist"
 
-# Auto-detect LLVM shared library directory on macOS if not already set
 if [[ -z "${DYLD_LIBRARY_PATH:-}" ]]; then
   for cand in \
     "${LLVM_LIB_DIR:-}" \
     "/Users/qq/.homebrew/opt/llvm/lib" \
+    "$HOME/.homebrew/opt/llvm/lib" \
     "/opt/homebrew/opt/llvm/lib" \
     "/opt/homebrew/opt/llvm@20/lib" \
     "/usr/local/opt/llvm/lib"; do
@@ -24,7 +26,6 @@ if [[ -z "${DYLD_LIBRARY_PATH:-}" ]]; then
   done
 fi
 
-# Auto-detect lld/lld-link directory on macOS for cross-linking (Windows / Linux)
 if ! command -v lld-link >/dev/null 2>&1; then
   for lld_cand in \
     "${LLD_BIN_DIR:-}" \
@@ -108,6 +109,7 @@ build_macos_arm64() {
     -o "$app_dir/Contents/MacOS/ZanGIT"
 
   cp "$ROOT/assets/zangit.icns" "$app_dir/Contents/Resources/zangit.icns"
+  printf 'APPL????' > "$app_dir/Contents/PkgInfo"
   cat > "$app_dir/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -137,68 +139,26 @@ build_macos_arm64() {
 </plist>
 EOF
 
-  (cd "$DIST" && rm -f "ZanGIT-v${VERSION}-macos-arm64.zip" && zip -qry "ZanGIT-v${VERSION}-macos-arm64.zip" "ZanGIT-macos-arm64")
+  python3 "$PIPELINE" verify-mac "$out_dir/zangit-cli" --arch macos-arm64
+  python3 "$PIPELINE" sign-mac "$out_dir/zangit-cli" --identity "${ZAN_CODESIGN_IDENTITY:--}"
+  python3 "$PIPELINE" verify-mac "$app_dir" --arch macos-arm64 --manifest-out "$out_dir/release-manifest.json"
+  local sign_args=(--identity "${ZAN_CODESIGN_IDENTITY:--}")
+  if [[ -n "${ZAN_ENTITLEMENTS:-}" ]]; then sign_args+=(--entitlements "$ZAN_ENTITLEMENTS"); fi
+  if [[ "${ZAN_NOTARIZE:-0}" == "1" ]]; then sign_args+=(--notarize); fi
+  if [[ -n "${ZAN_NOTARY_PROFILE:-}" ]]; then sign_args+=(--notary-profile "$ZAN_NOTARY_PROFILE"); fi
+  python3 "$PIPELINE" sign-mac "$app_dir" "${sign_args[@]}"
+  python3 "$PIPELINE" archive-zip "$out_dir" "$DIST/ZanGIT-v${VERSION}-macos-arm64.zip"
   echo "[publish] Ready: $DIST/ZanGIT-v${VERSION}-macos-arm64.zip"
-}
-
-ensure_win_crt_shim() {
-  local crt_shim="$ROOT/build/win_crt_shim.obj"
-  mkdir -p "$ROOT/build"
-  if [[ -f "$crt_shim" ]]; then return 0; fi
-  local cc_bin=""
-  for c_cand in \
-    "/Users/qq/.homebrew/opt/llvm/bin/clang" \
-    "/Users/qq/.homebrew/opt/llvm@23/bin/clang" \
-    "/opt/homebrew/opt/llvm/bin/clang" \
-    "$(command -v clang || true)"; do
-    if [[ -n "$c_cand" && -x "$c_cand" ]]; then cc_bin="$c_cand"; break; fi
-  done
-  if [[ -z "$cc_bin" ]]; then return 0; fi
-  local tmp_c="/tmp/zangit_win_crt_shim_$$.c"
-  cat > "$tmp_c" <<'CEOF'
-int _fltused = 0x9875;
-#if defined(_M_X64) || defined(__x86_64__)
-__asm__(
-    ".globl __chkstk\n"
-    "__chkstk:\n"
-    "  subq $16, %rsp\n"
-    "  movq %r10, (%rsp)\n"
-    "  movq %r11, 8(%rsp)\n"
-    "  leaq 24(%rsp), %r10\n"
-    "  subq %rax, %r10\n"
-    "  cmovbq %rsp, %r10\n"
-    "  andq $-4096, %r10\n"
-    "  leaq 24(%rsp), %r11\n"
-    "  andq $-4096, %r11\n"
-    "  cmpq %r10, %r11\n"
-    "  jbe .Lchkstk_done\n"
-    ".Lchkstk_loop:\n"
-    "  subq $4096, %r11\n"
-    "  testq %r11, (%r11)\n"
-    "  cmpq %r10, %r11\n"
-    "  ja .Lchkstk_loop\n"
-    ".Lchkstk_done:\n"
-    "  movq (%rsp), %r10\n"
-    "  movq 8(%rsp), %r11\n"
-    "  addq $16, %rsp\n"
-    "  ret\n"
-);
-#endif
-CEOF
-  "$cc_bin" --target=x86_64-pc-windows-msvc -O2 -fno-stack-protector -c "$tmp_c" -o "$crt_shim"
-  rm -f "$tmp_c"
 }
 
 build_win_x64() {
   local out_dir="$DIST/ZanGIT-win-x64"
   rm -rf "$out_dir"
-  mkdir -p "$out_dir"
-  ensure_win_crt_shim
+  mkdir -p "$out_dir" "$ROOT/build"
 
-  local extra_link=()
-  if [[ -f "$ROOT/build/win_crt_shim.obj" ]]; then
-    extra_link=(--link-obj "$ROOT/build/win_crt_shim.obj")
-  fi
+  local shim_obj
+  shim_obj="$(python3 "$PIPELINE" build-win-shim "$ROOT/build")"
+  local extra_link=(--link-obj "$shim_obj")
 
   echo "[publish] Windows x64 — zangit-cli.exe..."
   "$ZANC" \
@@ -230,7 +190,11 @@ build_win_x64() {
     --strip \
     -o "$out_dir/ZanGIT.exe"
 
-  (cd "$DIST" && rm -f "ZanGIT-v${VERSION}-win-x64.zip" && zip -qry "ZanGIT-v${VERSION}-win-x64.zip" "ZanGIT-win-x64")
+  python3 "$PIPELINE" verify-win "$out_dir" --arch win-x64 --allow-binary ZanGIT.exe --allow-binary zangit-cli.exe --manifest-out "$out_dir/release-manifest.json"
+  if [[ -n "${ZAN_WIN_CERT_PFX:-}" || -n "${ZAN_WIN_CERT_THUMBPRINT:-}" ]]; then
+    python3 "$PIPELINE" sign-win "$out_dir"
+  fi
+  python3 "$PIPELINE" archive-zip "$out_dir" "$DIST/ZanGIT-v${VERSION}-win-x64.zip"
   echo "[publish] Ready: $DIST/ZanGIT-v${VERSION}-win-x64.zip"
 }
 
