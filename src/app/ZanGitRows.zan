@@ -49,6 +49,7 @@ public class ZanGitStyle {
             + ".zgit-modal-grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; min-width: 0; }\n"
             + ".zgit-modal-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }\n"
             + ".zgit-modal-row { display: flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; }\n"
+            + ".zgit-error-hint { font-size: var(--font-size-tiny); color: var(--error-soft-fg); min-width: 0; }\n"
             + ".zgit-modal-list-box {\n"
             + "  background: var(--bg-secondary);\n"
             + "  border: 1px solid var(--divider);\n"

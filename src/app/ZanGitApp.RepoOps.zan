@@ -181,19 +181,61 @@ public partial class ZanGitApp : Form {
         cntLbl.Text = "主题 " + Convert.ToString(subjLen) + "/50";
     }
 
+    static void SetCommitButtonsBusy(bool isBusy, bool alsoPush) {
+        Button commitBtn = (Button)ZanGitApp.ui.Ctl("BtnCommitNow");
+        Button pushBtn = (Button)ZanGitApp.ui.Ctl("BtnCommitPush");
+        if (commitBtn != null) {
+            commitBtn.SetText(isBusy && !alsoPush ? "提交中..." : "提交");
+            commitBtn.Disabled.Set(isBusy);
+        }
+        if (pushBtn != null) {
+            pushBtn.SetText(isBusy && alsoPush ? "提交并推送中..." : "提交并推送");
+            pushBtn.Disabled.Set(isBusy);
+        }
+        if (ZanGitApp.ui != null) { ZanGitApp.ui.GetApp().RequestRedraw(); }
+    }
+
+    static void SetRemoteButtonsBusy(bool isBusy, string action) {
+        Button fetchBtn = (Button)ZanGitApp.ui.Ctl("BtnRepoFetch");
+        Button pullBtn = (Button)ZanGitApp.ui.Ctl("BtnRepoPull");
+        Button pushBtn = (Button)ZanGitApp.ui.Ctl("BtnRepoPush");
+        if (fetchBtn != null) {
+            fetchBtn.SetText(isBusy && action == "fetch" ? "抓取中..." : "抓取");
+            fetchBtn.Disabled.Set(isBusy);
+        }
+        if (pullBtn != null) {
+            pullBtn.SetText(isBusy && action == "pull" ? "拉取中..." : "拉取");
+            pullBtn.Disabled.Set(isBusy);
+        }
+        if (pushBtn != null) {
+            pushBtn.SetText(isBusy && action == "push" ? "推送中..." : "推送");
+            pushBtn.Disabled.Set(isBusy);
+        }
+        if (ZanGitApp.ui != null) { ZanGitApp.ui.GetApp().RequestRedraw(); }
+    }
+
     static void Impl_OnCommitNow() { ZanGitApp.CommitInternal(false); }
     static void Impl_OnCommitAndPush() { ZanGitApp.CommitInternal(true); }
 
     static void CommitInternal(bool alsoPush) {
         RepoTabSession sess = ZanGitApp.ActiveSession();
-        if (sess == null || ZanGitApp.busy || ZanGitApp.commitMsgArea == null) { return; }
+        if (sess == null || ZanGitApp.commitMsgArea == null) { return; }
+        App app = ZanGitApp.ui.GetApp();
+        if (ZanGitApp.busy) {
+            ZanGitApp.SetStatus("上一操作仍在进行中，请稍候...", "Busy");
+            Message.Info(app, "上一操作仍在进行中，请稍候...");
+            return;
+        }
         string msg = ZanGitApp.commitMsgArea.GetText().Trim();
         if (msg == "") {
             ZanGitApp.SetStatus("请先在右下角输入提交信息", "Commit blocked");
+            Message.Warning(app, "请先在右下角输入提交信息");
             return;
         }
         bool doAmend = ZanGitApp.amendCheckbox != null && ZanGitApp.amendCheckbox.IsChecked();
         ZanGitApp.busy = true;
+        ZanGitApp.SetCommitButtonsBusy(true, alsoPush);
+        ZanGitApp.SetStatus(alsoPush ? "正在提交并推送..." : "正在提交更改...", alsoPush ? "Commit & Push..." : "Committing...");
         string repoPath = sess.repoPath;
         ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
@@ -204,6 +246,7 @@ public partial class ZanGitApp : Form {
             return new GitOpResult(pr.ok, cr.message + " | " + pr.message, pr.output);
         }, (GitOpResult r) => {
             ZanGitApp.busy = false;
+            ZanGitApp.SetCommitButtonsBusy(false, alsoPush);
             bool commitDone = r.ok || (alsoPush && r.message.StartsWith("Committed "));
             if (commitDone) {
                 sess.draftCommitMsg = "";
@@ -224,6 +267,11 @@ public partial class ZanGitApp : Form {
                 }
             }
             ZanGitApp.RecordOpResult(alsoPush ? "commit+push" : "commit", r);
+            if (r.ok) {
+                Message.Success(app, alsoPush ? "提交并推送成功" : "提交成功");
+            } else {
+                Message.Error(app, (alsoPush ? "提交并推送失败: " : "提交失败: ") + r.message);
+            }
         });
     }
 
@@ -251,24 +299,34 @@ public partial class ZanGitApp : Form {
     }
 
     static void RunRemoteTargetForRepoAsync(string repoPath, string action, string remoteName) {
-        if (repoPath == "" || ZanGitApp.busy) { return; }
+        if (repoPath == "") { return; }
+        App app = ZanGitApp.ui.GetApp();
+        if (ZanGitApp.busy) {
+            ZanGitApp.SetStatus("上一操作仍在进行中，请稍候...", "Busy");
+            Message.Info(app, "上一操作仍在进行中，请稍候...");
+            return;
+        }
         GitRepository preCheck = GitRepository.Open(repoPath);
         if (preCheck != null && preCheck.GetRemotes().Count == 0) {
             ZanGitApp.SetStatus("当前仓库尚未配置远端地址，请在弹出的配置窗口中添加 origin", "No Remote");
+            Message.Warning(app, "当前仓库尚未配置远端地址");
             ZanGitApp.ShowRepoConfigModal(repoPath, 1);
             return;
         }
         string effRemName = preCheck != null ? preCheck.PreferredRemoteName(remoteName) : remoteName;
         string effRemUrl = preCheck != null ? preCheck.RemoteUrlForName(effRemName) : "";
+        string actionZh = action == "push" ? "推送" : (action == "pull" ? "拉取" : "抓取");
         ZanGitApp.busy = true;
+        ZanGitApp.SetRemoteButtonsBusy(true, action);
         string remSuffix = (remoteName != null && remoteName != "") ? (" (" + remoteName + ")") : "";
-        ZanGitApp.SetStatus("正在对 " + Path.GetFileName(repoPath) + " 执行 " + action + remSuffix + " ...", "Network Sync...");
+        ZanGitApp.SetStatus("正在对 " + Path.GetFileName(repoPath) + " 执行" + actionZh + remSuffix + " ...", "Network Sync...");
         ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
             return repo.RemoteSyncTarget(action, remoteName);
         }, (GitOpResult r) => {
             ZanGitApp.busy = false;
+            ZanGitApp.SetRemoteButtonsBusy(false, action);
             RepoTabSession openSess = ZanGitApp.FindOpenSession(repoPath);
             if (openSess != null) { ZanGitApp.ReloadSessionAsync(openSess); }
             else { ZanGitApp.RefreshRepoManagerListAsync(false); }
@@ -279,6 +337,11 @@ public partial class ZanGitApp : Form {
                 if (handled) { return; }
             }
             ZanGitApp.RecordOpResult("remote-" + action, r);
+            if (r.ok) {
+                Message.Success(app, Path.GetFileName(repoPath) + " " + actionZh + "成功");
+            } else {
+                Message.Error(app, Path.GetFileName(repoPath) + " " + actionZh + "失败: " + r.message);
+            }
         });
     }
 

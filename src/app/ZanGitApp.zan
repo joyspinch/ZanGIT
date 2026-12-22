@@ -282,7 +282,7 @@ public partial class ZanGitApp : Form {
         ZanGitApp.RebuildTopTabItems(startIdx);
         ZanGitApp.SwitchTopTab(startIdx);
         ZanGitApp.RefreshRepoManagerListAsync(true);
-        GitDiagnosticsService.MarkHealthy();
+        ZanGitApp.RegisterFileDropImport(app); GitDiagnosticsService.MarkHealthy();
     }
 
     public override void OnKeyDown(RoutedEventArgs e) {
@@ -791,7 +791,7 @@ public partial class ZanGitApp : Form {
         if (tabIdx == 0) {
             ZanGitApp.workspace.activeTabPath = "";
             ZanGitApp.workspace.Save();
-            ZanGitApp.SetStatus("仓库列表 DataTable — 支持表头全选、列排序、按列筛选、右键操作与双击打开独立标签页", "Multi-Repo DataGrid");
+            ZanGitApp.SetStatus("仓库列表 DataTable — 支持多选勾选、列排序、按列筛选、右键操作与双击打开独立标签页", "Multi-Repo DataGrid"); if (ZanGitApp.allRepoItems.Count > 0) { ZanGitApp.RefreshRepoManagerListAsync(true); }
         } else {
             RepoTabSession sess = ZanGitApp.openTabs[tabIdx - 1];
             ZanGitApp.workspace.activeTabPath = sess.repoPath;
@@ -1162,7 +1162,7 @@ public partial class ZanGitApp : Form {
     static void OnRepoFetch() { ZanGitApp.Impl_OnRepoFetch(); }
     static void OnRepoPull() { ZanGitApp.Impl_OnRepoPull(); }
     static void OnRepoPush() { ZanGitApp.Impl_OnRepoPush(); }
-    static void OnRepoRefresh() { ZanGitApp.Impl_OnRepoRefresh(); }
+    static void OnRepoRefresh() { ZanGitApp.Impl_OnRepoRefresh(); } static void OnRefreshRepoList() { ZanGitApp.Impl_OnRefreshRepoList(); }
     static void OnOpenFinder() { ZanGitApp.Impl_OnOpenFinder(); }
     static void OnOpenTerminal() { ZanGitApp.Impl_OnOpenTerminal(); }
     static void OnShowRepoConfig() { ZanGitApp.ShowRepoConfigModal(ZanGitApp.ActiveRepoPath(), 0); }

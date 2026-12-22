@@ -424,6 +424,18 @@ public partial class ZanGitApp : Form {
         secInp.AddClass("small");
         secInp.password = true;
         fSec.Add(secInp);
+        Label secErrLbl = new Label("");
+        secErrLbl.AddClass("zgit-error-hint");
+        secErrLbl.SetWrap(true);
+        secErrLbl.SetShown(false);
+        fSec.Add(secErrLbl);
+        secInp.Change.Add(() => {
+            if (secErrLbl.Text.Get() != "") {
+                secErrLbl.Text = "";
+                secErrLbl.SetShown(false);
+                app.RequestRedraw();
+            }
+        });
         body.Add(fSec);
 
         Label rawLbl = new Label("原始响应: " + ZanGitStyle.SanitizeLine(diag.rawDetail));
@@ -460,7 +472,8 @@ public partial class ZanGitApp : Form {
             string sec = secInp.GetText().Trim();
             string targetOrig = GitAuthManager.NormalizeOriginKey(origInp.GetText().Trim());
             if (targetOrig == "" || sec == "") {
-                secInp.errMsg = "请输入有效的访问令牌或密码";
+                secErrLbl.Text = "请输入有效的访问令牌或密码";
+                secErrLbl.SetShown(true);
                 app.RequestRedraw();
                 return;
             }

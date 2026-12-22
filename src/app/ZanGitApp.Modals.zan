@@ -37,6 +37,22 @@ public partial class ZanGitApp : Form {
         dirInp.Clearable = true;
         dirRow.Add(dirInp);
 
+        Label dirErrLbl = new Label("");
+        dirErrLbl.AddClass("zgit-error-hint");
+        dirErrLbl.SetWrap(true);
+        dirErrLbl.SetShown(false);
+
+        Button scanSubBtn = new Button("扫描此目录下所有 Git 仓库");
+        scanSubBtn.AddClass("small ghost shrink-0");
+        scanSubBtn.SetShown(false);
+        string scanCandidate = "";
+
+        Action clearDirErr = () => {
+            dirErrLbl.Text = "";
+            dirErrLbl.SetShown(false);
+            scanSubBtn.SetShown(false);
+        };
+
         Button pickBtn = new Button("浏览...");
         pickBtn.AddClass("small shrink-0");
         pickBtn.Click.Add(() => {
@@ -44,14 +60,35 @@ public partial class ZanGitApp : Form {
             opts.Title = "选择文件夹";
             FileDialog.PickFolder(opts, (FileDialogResult res) => {
                 if (res != null && res.Ok && res.Path != null && res.Path != "") {
-                    dirInp.errMsg = "";
+                    clearDirErr();
                     dirInp.SetText(res.Path);
+                    app.RequestRedraw();
                 }
             });
         });
         dirRow.Add(pickBtn);
         dirField.Add(dirRow);
+        dirField.Add(dirErrLbl);
+        Flex scanHintRow = Flex.Row();
+        scanHintRow.AddClass("zgit-modal-row");
+        scanHintRow.Add(scanSubBtn);
+        dirField.Add(scanHintRow);
         body.Add(dirField);
+
+        dirInp.Change.Add(() => {
+            if (dirErrLbl.Text.Get() != "") {
+                clearDirErr();
+                app.RequestRedraw();
+            }
+        });
+
+        scanSubBtn.Click.Add(() => {
+            string target = scanCandidate != "" ? scanCandidate : GitRepository.NormalizeUserPath(dirInp.GetText().Trim());
+            dlg.Hide();
+            if (target != "") {
+                ZanGitApp.ShowScanDirectoryModal(target);
+            }
+        });
 
         Flex urlField = Flex.Column();
         urlField.AddClass("zgit-modal-field");
@@ -73,7 +110,9 @@ public partial class ZanGitApp : Form {
             string url = urlInp.GetText().Trim();
             string normDir = GitRepository.NormalizeUserPath(rawDir);
             if (normDir == "") {
-                dirInp.errMsg = "请输入或选择本地目录路径";
+                dirErrLbl.Text = "请输入或选择本地目录路径";
+                dirErrLbl.SetShown(true);
+                scanSubBtn.SetShown(false);
                 app.RequestRedraw();
                 return;
             }
@@ -94,9 +133,14 @@ public partial class ZanGitApp : Form {
                 return;
             }
             if (!Directory.Exists(normDir)) {
-                dirInp.errMsg = "目录不存在: " + normDir + "（如需新建请勾选下方自动初始化）";
+                dirErrLbl.Text = "目录不存在: " + normDir + "（如需新建请勾选下方自动初始化）";
+                dirErrLbl.SetShown(true);
+                scanSubBtn.SetShown(false);
             } else {
-                dirInp.errMsg = "该目录不是 Git 仓库（如需初始化请勾选下方自动初始化）";
+                scanCandidate = normDir;
+                dirErrLbl.Text = "该目录不是 Git 仓库（如需初始化请勾选下方自动初始化，或点击下方按钮扫描子仓库）";
+                dirErrLbl.SetShown(true);
+                scanSubBtn.SetShown(true);
             }
             app.RequestRedraw();
         };
@@ -173,6 +217,19 @@ public partial class ZanGitApp : Form {
         nameInp.Clearable = true;
         body.Add(nameInp);
 
+        Label nameErrLbl = new Label("");
+        nameErrLbl.AddClass("zgit-error-hint");
+        nameErrLbl.SetWrap(true);
+        nameErrLbl.SetShown(false);
+        body.Add(nameErrLbl);
+        nameInp.Change.Add(() => {
+            if (nameErrLbl.Text.Get() != "") {
+                nameErrLbl.Text = "";
+                nameErrLbl.SetShown(false);
+                app.RequestRedraw();
+            }
+        });
+
         Checkbox checkoutChk = new Checkbox("创建后立即切换到新分支", true);
         checkoutChk.AddClass("small");
         body.Add(checkoutChk);
@@ -180,7 +237,8 @@ public partial class ZanGitApp : Form {
         Action submit = () => {
             string val = nameInp.GetText().Trim();
             if (val == "") {
-                nameInp.errMsg = "分支名称不能为空";
+                nameErrLbl.Text = "分支名称不能为空";
+                nameErrLbl.SetShown(true);
                 app.RequestRedraw();
                 return;
             }
@@ -417,10 +475,24 @@ public partial class ZanGitApp : Form {
         if (initialValue != "") { inp.SetText(initialValue); }
         body.Add(inp);
 
+        Label inpErrLbl = new Label("");
+        inpErrLbl.AddClass("zgit-error-hint");
+        inpErrLbl.SetWrap(true);
+        inpErrLbl.SetShown(false);
+        body.Add(inpErrLbl);
+        inp.Change.Add(() => {
+            if (inpErrLbl.Text.Get() != "") {
+                inpErrLbl.Text = "";
+                inpErrLbl.SetShown(false);
+                app.RequestRedraw();
+            }
+        });
+
         Action submit = () => {
             string val = inp.GetText().Trim();
             if (val == "") {
-                inp.errMsg = "内容不能为空";
+                inpErrLbl.Text = "内容不能为空";
+                inpErrLbl.SetShown(true);
                 app.RequestRedraw();
                 return;
             }

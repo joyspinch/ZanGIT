@@ -84,10 +84,13 @@ public partial class ZanGitApp : Form {
 
         grid.Bind(ZanGitApp.filteredRepoItems);
 
-        // Suppress spreadsheet cell-range box & drag-fill handle on read-only repo rows
-        // while preserving checked rows and keeping row double-click responsive.
+        // Clear spreadsheet drag-fill handles on click without overriding DataTable's native multi-select.
         grid.CellClick.Add(() => {
-            ZanGitApp.ClearRepoGridCellBox(grid);
+            if (grid.st != null) {
+                grid.st.fillDrag = false;
+                grid.st.fillHX = -1;
+                grid.st.fillHY = -1;
+            }
         });
 
         grid.RowDoubleClick.Add(() => {
@@ -161,7 +164,6 @@ public partial class ZanGitApp : Form {
         grid.st.fillHX = -1;
         grid.st.fillHY = -1;
         grid.st.hitCol = -1;
-        ZanGitApp.SyncModelSelectionToGrid();
     }
 
     static string FormatRepoSyncBadge(RepoSummary r) {
@@ -203,13 +205,6 @@ public partial class ZanGitApp : Form {
         if (ZanGitApp.suppressGridSelectionSync) { return; }
         DataGrid<RepoSummary> grid = ZanGitApp.repoManagerGrid;
         if (grid == null) { return; }
-        // Ignore transient range-selection clears raised when clicking data cells outside the checkbox gutter.
-        if (ZanGitApp.ui != null) {
-            App app = ZanGitApp.ui.GetApp();
-            if (app != null && grid.bw > 0 && app.mouseX >= grid.bx + app.Scale(36)) {
-                return;
-            }
-        }
         int i = 0;
         while (i < ZanGitApp.filteredRepoItems.Count) {
             ZanGitApp.filteredRepoItems[i].selected = DataTable.IsSelected(grid.st, grid.source, i);
@@ -528,27 +523,252 @@ public partial class ZanGitApp : Form {
         });
     }
 
+    static void Impl_OnRefreshRepoList() {
+        ZanGitApp.SetStatus("正在刷新仓库列表状态...", "Refreshing...");
+        ZanGitApp.RefreshRepoManagerListAsync(true);
+        if (ZanGitApp.ui != null) {
+            Message.Info(ZanGitApp.ui.GetApp(), "正在重新扫描所有仓库状态...");
+        }
+    }
+
     static void Impl_OnScanWorkspaceFolder() {
-        FileDialogOptions opts = new FileDialogOptions();
-        opts.Title = "选择包含多个 Git 仓库的父目录（自动递归发现）";
-        FileDialog.PickFolder(opts, (FileDialogResult res) => {
-            if (res == null || !res.Ok || res.Path == null || res.Path == "") { return; }
-            string root = GitRepository.NormalizeUserPath(res.Path);
-            ZanGitApp.SetStatus("正在批量扫描目录: " + root + " ...", "Multi-Repo Discovery...");
-            ZanGitApp.ui.RunBackground<List<string>>((CancellationToken ct) => {
-                return GitResourceGuard.DiscoverRepositories(root, 3);
-            }, (List<string> found) => {
-                int added = 0;
-                int i = 0;
-                while (i < found.Count) {
-                    if (ZanGitApp.workspace.AddRepoPath(found[i])) { added = added + 1; }
-                    i = i + 1;
+        ZanGitApp.ShowScanDirectoryModal("");
+    }
+
+    static void ShowScanDirectoryModal(string initialDir) {
+        App app = ZanGitApp.ui.GetApp();
+        Modal dlg = new Modal("扫描目录批量导入 Git 仓库");
+        dlg.Width(520);
+        dlg.OkText("开始扫描");
+        dlg.CancelText("取消");
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col");
+
+        Flex dirField = Flex.Column();
+        dirField.AddClass("zgit-modal-field");
+        Label dirLbl = new Label("指定扫描根目录（自动递归发现其下包含 .git 的所有仓库）");
+        dirLbl.AddClass("zgit-sub");
+        dirField.Add(dirLbl);
+
+        Flex dirRow = Flex.Row();
+        dirRow.AddClass("zgit-modal-row");
+        Input dirInp = new Input("输入或浏览包含多个 Git 仓库的父目录路径");
+        dirInp.name = "InpScanRootDir";
+        dirInp.AddClass("small flex-1");
+        dirInp.Grow();
+        dirInp.Clearable = true;
+
+        string defaultDir = initialDir != null ? initialDir.Trim() : "";
+        if (defaultDir == "" && ZanGitApp.allRepoItems.Count > 0) {
+            string p0 = ZanGitApp.allRepoItems[0].path;
+            string parent = Path.GetDirectoryName(p0);
+            if (parent != null && parent != "" && Directory.Exists(parent)) {
+                defaultDir = parent;
+            }
+        }
+        if (defaultDir == "") { defaultDir = Directory.GetCurrentDirectory(); }
+        if (defaultDir != "") { dirInp.SetText(defaultDir); }
+        dirRow.Add(dirInp);
+
+        Label dirErrLbl = new Label("");
+        dirErrLbl.AddClass("zgit-error-hint");
+        dirErrLbl.SetWrap(true);
+        dirErrLbl.SetShown(false);
+
+        Button pickBtn = new Button("浏览...");
+        pickBtn.AddClass("small shrink-0");
+        pickBtn.Click.Add(() => {
+            FileDialogOptions opts = new FileDialogOptions();
+            opts.Title = "选择要扫描的父目录";
+            string cur = GitRepository.NormalizeUserPath(dirInp.GetText().Trim());
+            if (cur != "" && Directory.Exists(cur)) { opts.InitialDirectory = cur; }
+            FileDialog.PickFolder(opts, (FileDialogResult res) => {
+                if (res != null && res.Ok && res.Path != null && res.Path != "") {
+                    dirErrLbl.Text = "";
+                    dirErrLbl.SetShown(false);
+                    dirInp.SetText(res.Path);
+                    app.RequestRedraw();
                 }
-                ZanGitApp.workspace.Save();
-                ZanGitApp.SetStatus("扫描完成: 发现 " + Convert.ToString(found.Count) + " 个仓库，新增 " + Convert.ToString(added) + " 个", "Discovery Done");
-                ZanGitApp.SwitchTopTab(0);
-                ZanGitApp.RefreshRepoManagerListAsync(true);
             });
+        });
+        dirRow.Add(pickBtn);
+        dirField.Add(dirRow);
+        dirField.Add(dirErrLbl);
+        body.Add(dirField);
+
+        dirInp.Change.Add(() => {
+            if (dirErrLbl.Text.Get() != "") {
+                dirErrLbl.Text = "";
+                dirErrLbl.SetShown(false);
+                app.RequestRedraw();
+            }
+        });
+
+        Flex depthRow = Flex.Row();
+        depthRow.AddClass("zgit-modal-row");
+        Label depthLbl = new Label("扫描层级深度:");
+        depthLbl.AddClass("zgit-sub shrink-0");
+        depthRow.Add(depthLbl);
+
+        int selectedDepth = 3;
+        List<Button> depthBtns = new List<Button>();
+        int d = 1;
+        while (d <= 4) {
+            int capD = d;
+            Button db = new Button(Convert.ToString(d) + " 层");
+            db.AddClass(d == 3 ? "tiny primary shrink-0" : "tiny ghost shrink-0");
+            db.Click.Add(() => {
+                selectedDepth = capD;
+                int bi = 0;
+                while (bi < depthBtns.Count) {
+                    bool isSel = (bi + 1 == selectedDepth);
+                    depthBtns[bi].SwitchClass("ghost", !isSel);
+                    depthBtns[bi].SetType(isSel ? "primary" : "");
+                    bi = bi + 1;
+                }
+                app.RequestRedraw();
+            });
+            depthBtns.Add(db);
+            depthRow.Add(db);
+            d = d + 1;
+        }
+        body.Add(depthRow);
+
+        Label tipLbl = new Label("提示: 也可以直接从访达 / 资源管理器把一个或多个文件夹拖入主窗口批量导入。");
+        tipLbl.AddClass("zgit-sub");
+        tipLbl.SetWrap(true);
+        body.Add(tipLbl);
+
+        Action submit = () => {
+            string normRoot = GitRepository.NormalizeUserPath(dirInp.GetText().Trim());
+            if (normRoot == "") {
+                dirErrLbl.Text = "请输入或选择要扫描的目录路径";
+                dirErrLbl.SetShown(true);
+                app.RequestRedraw();
+                return;
+            }
+            if (!Directory.Exists(normRoot)) {
+                dirErrLbl.Text = "目录不存在: " + normRoot;
+                dirErrLbl.SetShown(true);
+                app.RequestRedraw();
+                return;
+            }
+            dlg.Hide();
+            ZanGitApp.ScanDirectoryAndImportAsync(normRoot, selectedDepth);
+        };
+
+        dirInp.Submit.Add(submit);
+        dlg.Content(body);
+        dlg.OnOk(submit);
+        dlg.Show(app);
+    }
+
+    static void ScanDirectoryAndImportAsync(string root, int maxDepth) {
+        if (root == "") { return; }
+        App app = ZanGitApp.ui.GetApp();
+        int effDepth = maxDepth >= 1 ? maxDepth : 3;
+        ZanGitApp.SetStatus("正在扫描目录 (" + Convert.ToString(effDepth) + " 层): " + root + " ...", "Multi-Repo Discovery...");
+        ZanGitApp.ui.RunBackground<List<string>>((CancellationToken ct) => {
+            return GitResourceGuard.DiscoverRepositories(root, effDepth);
+        }, (List<string> found) => {
+            int added = 0;
+            int i = 0;
+            while (i < found.Count) {
+                if (ZanGitApp.workspace.AddRepoPath(found[i])) { added = added + 1; }
+                i = i + 1;
+            }
+            ZanGitApp.workspace.Save();
+            string msg = "扫描完成: 发现 " + Convert.ToString(found.Count) + " 个仓库，新增 " + Convert.ToString(added) + " 个";
+            ZanGitApp.SetStatus(msg, "Discovery Done");
+            if (found.Count > 0) {
+                Message.Success(app, msg);
+            } else {
+                Message.Warning(app, "未在该目录下发现 Git 仓库（可尝试调大扫描层级深度）");
+            }
+            ZanGitApp.SwitchTopTab(0);
+            ZanGitApp.RefreshRepoManagerListAsync(true);
+        });
+    }
+
+    static void RegisterFileDropImport(App app) {
+        if (app == null) { return; }
+        app.OnFileDrop((List<string> files) => {
+            ZanGitApp.ImportDroppedPathsAsync(files);
+        });
+    }
+
+    static void ImportDroppedPathsAsync(List<string> droppedPaths) {
+        if (droppedPaths == null || droppedPaths.Count == 0) { return; }
+        App app = ZanGitApp.ui.GetApp();
+        List<string> snapshot = new List<string>();
+        int si = 0;
+        while (si < droppedPaths.Count) {
+            if (droppedPaths[si] != null && droppedPaths[si].Trim() != "") {
+                snapshot.Add(droppedPaths[si].Trim());
+            }
+            si = si + 1;
+        }
+        if (snapshot.Count == 0) { return; }
+
+        ZanGitApp.SetStatus("正在识别并导入拖入的 " + Convert.ToString(snapshot.Count) + " 个路径...", "Importing Drop...");
+        ZanGitApp.ui.RunBackground<List<string>>((CancellationToken ct) => {
+            List<string> discovered = new List<string>();
+            Dictionary<string, bool> seen = new Dictionary<string, bool>();
+            int pi = 0;
+            while (pi < snapshot.Count) {
+                string norm = GitRepository.NormalizeUserPath(snapshot[pi]);
+                if (norm != "" && !Directory.Exists(norm) && File.Exists(norm)) {
+                    string parent = Path.GetDirectoryName(norm);
+                    if (parent != null && parent != "") { norm = parent; }
+                }
+                if (norm != "" && Directory.Exists(norm)) {
+                    GitRepository direct = GitRepository.Open(norm);
+                    if (direct != null) {
+                        bool dup = false;
+                        if (!seen.TryGetValue(direct.workDir, out dup)) {
+                            seen[direct.workDir] = true;
+                            discovered.Add(direct.workDir);
+                        }
+                    } else {
+                        List<string> sub = GitResourceGuard.DiscoverRepositories(norm, 3);
+                        int k = 0;
+                        while (k < sub.Count) {
+                            bool dup2 = false;
+                            if (!seen.TryGetValue(sub[k], out dup2)) {
+                                seen[sub[k]] = true;
+                                discovered.Add(sub[k]);
+                            }
+                            k = k + 1;
+                        }
+                    }
+                }
+                pi = pi + 1;
+            }
+            return discovered;
+        }, (List<string> found) => {
+            if (found.Count == 0) {
+                string emptyMsg = "拖入的路径中未发现 Git 仓库";
+                ZanGitApp.SetStatus(emptyMsg, "Drop Empty");
+                Message.Warning(app, emptyMsg);
+                return;
+            }
+            int added = 0;
+            int i = 0;
+            while (i < found.Count) {
+                if (ZanGitApp.workspace.AddRepoPath(found[i])) { added = added + 1; }
+                i = i + 1;
+            }
+            ZanGitApp.workspace.Save();
+            string msg = "拖入导入完成: 识别 " + Convert.ToString(found.Count) + " 个仓库，新增 " + Convert.ToString(added) + " 个";
+            ZanGitApp.SetStatus(msg, "Drop Imported");
+            Message.Success(app, msg);
+            if (found.Count == 1) {
+                ZanGitApp.OpenOrActivateRepoTab(found[0]);
+            } else {
+                ZanGitApp.SwitchTopTab(0);
+            }
+            ZanGitApp.RefreshRepoManagerListAsync(true);
         });
     }
 
