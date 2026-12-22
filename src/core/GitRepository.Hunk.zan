@@ -1,0 +1,339 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+
+namespace ZanGit.Core {
+    // Pure-Zan hunk-level staging/unstaging/discarding, one-click conflict resolution (--ours / --theirs / mark),
+    // detached-HEAD commit checkout, and local timezone formatting.
+    public partial class GitRepository {
+        public static string FormatGitTimezone(long unixSec) {
+            int offMin = DateTime.LocalOffsetMinutesAt(unixSec);
+            string sign = offMin >= 0 ? "+" : "-";
+            int absMin = offMin >= 0 ? offMin : (0 - offMin);
+            return sign + DateTime.Pad2((long)(absMin / 60)) + DateTime.Pad2((long)(absMin % 60));
+        }
+
+        public string ReadPendingMergeMessage() {
+            string msgPath = Path.Combine(this.gitDir, "MERGE_MSG");
+            if (!File.Exists(msgPath)) { return ""; }
+            List<string> lines = GitDiffEngine.SplitLines(File.ReadAllText(msgPath));
+            StringBuilder sb = new StringBuilder();
+            int i = 0;
+            while (i < lines.Count) {
+                string ln = lines[i];
+                if (!ln.StartsWith("#")) {
+                    sb.Append(ln);
+                    sb.Append("\n");
+                }
+                i = i + 1;
+            }
+            return sb.ToString().Trim();
+        }
+
+        internal void CleanPendingStateFiles() {
+            string[] names = new string[5];
+            names[0] = "MERGE_HEAD";
+            names[1] = "MERGE_MSG";
+            names[2] = "MERGE_MODE";
+            names[3] = "CHERRY_PICK_HEAD";
+            names[4] = "REVERT_HEAD";
+            int i = 0;
+            while (i < 5) {
+                string p = Path.Combine(this.gitDir, names[i]);
+                if (File.Exists(p)) { File.Delete(p); }
+                i = i + 1;
+            }
+        }
+
+        // Stages a single diff hunk (#hunkOrdinal, 0-based) from Worktree into .git/index without spawning git.
+        public GitOpResult StageHunk(string relPath, int hunkOrdinal) {
+            string clean = GitRepository.NormalizeRelPath(relPath != null ? relPath : "");
+            if (clean == "") { return new GitOpResult(false, "文件路径为空", ""); }
+            this.index.Load();
+            if (this.index.conflictedPaths.Contains(clean)) {
+                return new GitOpResult(false, "冲突文件请先解决冲突或选择「采用当前/传入分支版本」", "");
+            }
+
+            GitIndexEntry ie = null;
+            bool inIndex = this.index.byPath.TryGetValue(clean, out ie) && ie != null;
+            byte[] idxBytes = inIndex ? this.store.ReadBlobBytes(ie.oid) : new byte[0];
+
+            string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
+            bool onDisk = File.Exists(fullPath);
+            if (!onDisk) {
+                return this.StageFile(clean);
+            }
+            byte[] wtBytes = File.ReadAllBytes(fullPath);
+
+            byte[] patched = null;
+            string err = "";
+            if (!GitHunkPatcher.ApplyHunkBytes(idxBytes, wtBytes, hunkOrdinal, false, out patched, out err)) {
+                return new GitOpResult(false, err, "");
+            }
+
+            string blobOid = this.store.WriteObject("blob", patched);
+            GitIndexEntry next = new GitIndexEntry();
+            long mtime = FileInfo.GetLastWriteTime(fullPath);
+            long ctime = FileInfo.GetCreationTime(fullPath);
+            next.ctimeSec = ctime > 0L ? ctime : mtime;
+            // Only mark mtime matching disk if patched content equals full worktree file; otherwise force stat miss!
+            bool fullMatch = (patched.Length == wtBytes.Length) && (blobOid == this.store.ComputeOid("blob", wtBytes));
+            next.mtimeSec = fullMatch ? mtime : 0L;
+            next.mode = inIndex ? ie.mode : (File.IsExecutable(fullPath) ? 33261 : 33188);
+            next.fileSize = patched.Length;
+            next.oid = blobOid;
+            next.path = clean;
+            this.index.SetEntry(next);
+            this.index.Save();
+            return new GitOpResult(true, "已暂存代码块 #" + Convert.ToString(hunkOrdinal + 1) + ": " + clean, blobOid);
+        }
+
+        // Unstages a single diff hunk (#hunkOrdinal, 0-based) from .git/index back toward HEAD without touching Worktree.
+        public GitOpResult UnstageHunk(string relPath, int hunkOrdinal) {
+            string clean = GitRepository.NormalizeRelPath(relPath != null ? relPath : "");
+            if (clean == "") { return new GitOpResult(false, "文件路径为空", ""); }
+            this.index.Load();
+
+            GitIndexEntry ie = null;
+            bool inIndex = this.index.byPath.TryGetValue(clean, out ie) && ie != null;
+            Dictionary<string, GitTreeEntry> hmap = this.GetHeadTreeMap();
+            GitTreeEntry he = null;
+            bool inHead = hmap.TryGetValue(clean, out he) && he != null;
+
+            // Check if clean is a staged rename from an origPath in HEAD
+            string origPath = this.FindStagedRenameSource(clean, ie, hmap);
+            if (!inHead && origPath != "") {
+                hmap.TryGetValue(origPath, out he);
+                inHead = he != null;
+            }
+
+            if (!inIndex && inHead) {
+                return this.UnstageFile(clean);
+            }
+            byte[] headBytes = inHead ? this.store.ReadBlobBytes(he.oid) : new byte[0];
+            byte[] idxBytes = inIndex ? this.store.ReadBlobBytes(ie.oid) : new byte[0];
+
+            if (!inHead && GitHunkPatcher.CountHunks(GitDiffEngine.DiffBytes(clean, "A", headBytes, idxBytes).lines) <= 1) {
+                this.index.RemovePath(clean);
+                this.index.Save();
+                return new GitOpResult(true, "已取消暂存新文件: " + clean, "");
+            }
+
+            byte[] reverted = null;
+            string err = "";
+            if (!GitHunkPatcher.ApplyHunkBytes(headBytes, idxBytes, hunkOrdinal, true, out reverted, out err)) {
+                return new GitOpResult(false, err, "");
+            }
+
+            if (!inHead && reverted.Length == 0) {
+                this.index.RemovePath(clean);
+                this.index.Save();
+                return new GitOpResult(true, "已取消暂存代码块 #" + Convert.ToString(hunkOrdinal + 1) + ": " + clean, "");
+            }
+
+            string blobOid = this.store.WriteObject("blob", reverted);
+            GitIndexEntry next = new GitIndexEntry();
+            next.path = clean;
+            next.oid = blobOid;
+            next.mode = inIndex ? ie.mode : (he != null && he.mode == "100755" ? 33261 : 33188);
+            next.fileSize = reverted.Length;
+            next.mtimeSec = 0L;
+            this.index.SetEntry(next);
+            this.index.Save();
+            return new GitOpResult(true, "已取消暂存代码块 #" + Convert.ToString(hunkOrdinal + 1) + ": " + clean, blobOid);
+        }
+
+        // Discards a single unstaged diff hunk (#hunkOrdinal, 0-based) from Worktree back to .git/index.
+        public GitOpResult DiscardHunk(string relPath, int hunkOrdinal) {
+            string clean = GitRepository.NormalizeRelPath(relPath != null ? relPath : "");
+            if (clean == "") { return new GitOpResult(false, "文件路径为空", ""); }
+            this.index.Load();
+
+            GitIndexEntry ie = null;
+            bool inIndex = this.index.byPath.TryGetValue(clean, out ie) && ie != null;
+            string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
+            if (!inIndex || !File.Exists(fullPath)) {
+                return this.DiscardWorktreeFile(clean);
+            }
+
+            byte[] idxBytes = this.store.ReadBlobBytes(ie.oid);
+            byte[] wtBytes = File.ReadAllBytes(fullPath);
+
+            byte[] reverted = null;
+            string err = "";
+            if (!GitHunkPatcher.ApplyHunkBytes(idxBytes, wtBytes, hunkOrdinal, true, out reverted, out err)) {
+                return new GitOpResult(false, err, "");
+            }
+
+            File.WriteAllBytes(fullPath, reverted);
+            return new GitOpResult(true, "已丢弃代码块 #" + Convert.ToString(hunkOrdinal + 1) + ": " + clean, "");
+        }
+
+        // Pure-Zan one-click conflict resolution: "ours" (stage 2), "theirs" (stage 3), or "mark" (current worktree).
+        public GitOpResult ResolveConflictSide(string relPath, string side) {
+            string clean = GitRepository.NormalizeRelPath(relPath != null ? relPath : "");
+            if (clean == "") { return new GitOpResult(false, "文件路径为空", ""); }
+            this.index.Load();
+
+            string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
+            if (side == "ours" || side == "theirs") {
+                GitIndexEntry stageEntry = null;
+                bool hasSide = (side == "ours")
+                    ? this.index.stage2ByPath.TryGetValue(clean, out stageEntry)
+                    : this.index.stage3ByPath.TryGetValue(clean, out stageEntry);
+                if (!hasSide || stageEntry == null) {
+                    // Deleted on chosen side -> remove file & remove from index
+                    if (File.Exists(fullPath)) { File.Delete(fullPath); }
+                    this.index.RemovePath(clean);
+                    this.index.Save();
+                    return new GitOpResult(true, "已按" + (side == "ours" ? "当前分支 (删除)" : "传入分支 (删除)") + "解决冲突: " + clean, "");
+                }
+                byte[] blob = this.store.ReadBlobBytes(stageEntry.oid);
+                string parentDir = Path.GetDirectoryName(fullPath);
+                if (parentDir != null && parentDir != "") {
+                    Directory.CreateDirectoryRecursive(parentDir);
+                }
+                File.WriteAllBytes(fullPath, blob);
+                if (stageEntry.mode == 33261) { File.SetExecutable(fullPath, true); }
+
+                GitIndexEntry resolved = new GitIndexEntry();
+                resolved.path = clean;
+                resolved.oid = stageEntry.oid;
+                resolved.mode = stageEntry.mode;
+                resolved.fileSize = blob.Length;
+                resolved.mtimeSec = FileInfo.GetLastWriteTime(fullPath);
+                resolved.ctimeSec = FileInfo.GetCreationTime(fullPath);
+                this.index.SetEntry(resolved);
+                this.index.Save();
+                return new GitOpResult(true, "已采用" + (side == "ours" ? "当前分支 (--ours)" : "传入分支 (--theirs)") + "解决冲突并暂存: " + clean, stageEntry.oid);
+            }
+
+            return this.StageFile(clean);
+        }
+
+        // Pure-Zan safe detached-HEAD checkout of any historical commit OID or tag.
+        public GitOpResult CheckoutCommitDetached(string commitOrRef) {
+            string targetOid = this.ResolveRef(commitOrRef);
+            if (targetOid == "") {
+                return new GitOpResult(false, "未找到目标提交: " + commitOrRef, "");
+            }
+            GitCommit targetCommit = this.store.ParseCommit(targetOid);
+            if (targetCommit == null) {
+                return new GitOpResult(false, "无法解析目标提交: " + targetOid, "");
+            }
+
+            Dictionary<string, GitTreeEntry> oldMap = this.GetHeadTreeMap();
+            Dictionary<string, GitTreeEntry> newMap = new Dictionary<string, GitTreeEntry>();
+            this.store.FlattenTree(targetCommit.treeOid, "", newMap);
+
+            List<GitStatusItem> dirtyItems = this.GetStatus();
+            Dictionary<string, GitStatusItem> dirtyByPath = new Dictionary<string, GitStatusItem>();
+            Dictionary<string, GitIndexEntry> prevIndexByPath = new Dictionary<string, GitIndexEntry>();
+            int di = 0;
+            while (di < dirtyItems.Count) {
+                GitStatusItem st = dirtyItems[di];
+                if (st.IsConflicted()) {
+                    return new GitOpResult(false, "存在未解决冲突文件 (" + st.path + ")，无法检出历史提交", st.path);
+                }
+                dirtyByPath[st.path] = st;
+                GitTreeEntry oeChk = null;
+                GitTreeEntry neChk = null;
+                oldMap.TryGetValue(st.path, out oeChk);
+                newMap.TryGetValue(st.path, out neChk);
+                string oSha = oeChk != null ? oeChk.oid : "";
+                string nSha = neChk != null ? neChk.oid : "";
+                if (oSha != nSha) {
+                    return new GitOpResult(false, "检出被阻止：本地未提交修改将被覆盖 (" + st.path + ")，请先提交或贮藏", st.path);
+                }
+                GitIndexEntry prevIe = null;
+                if (this.index.byPath.TryGetValue(st.path, out prevIe) && prevIe != null) {
+                    prevIndexByPath[st.path] = prevIe;
+                }
+                di = di + 1;
+            }
+
+            foreach (string oldPath in oldMap.Keys) {
+                if (!newMap.ContainsKey(oldPath) && !dirtyByPath.ContainsKey(oldPath)) {
+                    string full = GitPlatform.ToNativePath(this.workDir, oldPath);
+                    if (File.Exists(full)) { File.Delete(full); }
+                }
+            }
+
+            this.index.entries.Clear();
+            this.index.byPath.Clear();
+            this.index.conflictedPaths.Clear();
+            foreach (GitTreeEntry ne in newMap.Values) {
+                if (dirtyByPath.ContainsKey(ne.name)) {
+                    GitIndexEntry carried = null;
+                    if (prevIndexByPath.TryGetValue(ne.name, out carried) && carried != null) {
+                        this.index.SetEntry(carried);
+                    }
+                } else {
+                    GitTreeEntry oe = null;
+                    bool same = oldMap.TryGetValue(ne.name, out oe) && oe != null && oe.oid == ne.oid;
+                    string full = GitPlatform.ToNativePath(this.workDir, ne.name);
+                    byte[] blob = this.store.ReadBlobBytes(ne.oid);
+                    if (!same || !File.Exists(full)) {
+                        string dir = Path.GetDirectoryName(full);
+                        if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
+                        File.WriteAllBytes(full, blob);
+                        if (ne.mode == "100755") { File.SetExecutable(full, true); }
+                    }
+                    GitIndexEntry ie = new GitIndexEntry();
+                    ie.path = ne.name;
+                    ie.oid = ne.oid;
+                    ie.mode = ne.mode == "100755" ? 33261 : 33188;
+                    ie.fileSize = blob.Length;
+                    ie.mtimeSec = FileInfo.GetLastWriteTime(full);
+                    ie.ctimeSec = FileInfo.GetCreationTime(full);
+                    this.index.SetEntry(ie);
+                }
+            }
+            this.index.Save();
+
+            File.WriteAllText(Path.Combine(this.gitDir, "HEAD"), targetOid + "\n");
+            this.RefreshMetadata();
+            return new GitOpResult(true, "已检出游离提交 HEAD @ " + GitOid.Short(targetOid), targetOid);
+        }
+
+        internal string FindStagedRenameSource(string newRelPath, GitIndexEntry newIe, Dictionary<string, GitTreeEntry> hmap) {
+            if (newIe == null || hmap == null || hmap.ContainsKey(newRelPath)) { return ""; }
+            // Exact OID match against paths in HEAD that are absent from index
+            foreach (string hp in hmap.Keys) {
+                if (!this.index.byPath.ContainsKey(hp)) {
+                    GitTreeEntry he = null;
+                    if (hmap.TryGetValue(hp, out he) && he != null && he.oid == newIe.oid) {
+                        return hp;
+                    }
+                }
+            }
+            // Content similarity >= 50% match when <= 64 deleted HEAD files
+            List<GitTreeEntry> missingHead = new List<GitTreeEntry>();
+            foreach (string hp in hmap.Keys) {
+                if (!this.index.byPath.ContainsKey(hp)) {
+                    GitTreeEntry he = null;
+                    if (hmap.TryGetValue(hp, out he) && he != null) {
+                        missingHead.Add(new GitTreeEntry(he.mode, hp, he.oid));
+                        if (missingHead.Count > 64) { return ""; }
+                    }
+                }
+            }
+            if (missingHead.Count == 0) { return ""; }
+            byte[] nb = this.store.ReadBlobBytes(newIe.oid);
+            int bestScore = 49;
+            string bestOrig = "";
+            int i = 0;
+            while (i < missingHead.Count) {
+                byte[] ob = this.store.ReadBlobBytes(missingHead[i].oid);
+                int score = GitHunkPatcher.ComputeSimilarityScore(ob, nb);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestOrig = missingHead[i].name;
+                }
+                i = i + 1;
+            }
+            return bestOrig;
+        }
+    }
+}

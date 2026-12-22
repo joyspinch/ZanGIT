@@ -447,6 +447,8 @@
               <panel id="ChangesDiffCard" class="flex-1" data-label="差异对比卡片">
                 <panel class="section-bar" data-label="差异标题栏">
                   <label id="ChangesDiffTitle" class="pane-caption strong flex-1" data-label="选择左侧文件查看差异"></label>
+                  <button id="BtnStageHunk" class="tiny ghost shrink-0" tip="暂存或退回当前选中的代码块 (也可在下方 Diff 行上直接右键)" data-label="暂存块" @click="OnStageHunkClick"></button>
+                  <button id="BtnDiscardHunk" class="tiny ghost shrink-0" tip="丢弃当前选中代码块的未暂存修改" data-label="丢弃块" @click="OnDiscardHunkClick"></button>
                   <button id="BtnChangesTrace" class="tiny ghost shrink-0" data-label="历史 / Blame ▾" @click="OnShowFileTraceMenu"></button>
                 </panel>
                 <panel id="ChangesDiffHost" class="tree-host" data-label="差异内容"></panel>
@@ -468,7 +470,9 @@
 
           <panel id="StageHistory" data-label="历史记录舞台">
             <panel id="HistoryTopBar" data-label="历史搜索栏">
+              <button id="BtnHistoryScope" class="small ghost shrink-0" tip="切换显示全部引用图谱 (All Refs) 或仅当前分支历史 (HEAD)" data-label="全部引用" @click="OnToggleHistoryScope"></button>
               <input id="HistorySearchInput" class="small flex-1" placeholder="按提交说明 / 作者 / SHA 实时过滤（按回车深度检索仓库历史）..."></input>
+              <button id="BtnHistoryMore" class="small ghost shrink-0" tip="额外加载 300 条更早的历史提交" data-label="更多 (200)" @click="OnLoadMoreHistory"></button>
             </panel>
             <panel id="HistoryCommitsHost" class="flex-1" data-label="提交图谱列表"></panel>
             <panel id="HistoryBottomSplit" class="flex-1" data-label="提交文件与差异">

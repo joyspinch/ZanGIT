@@ -10,6 +10,9 @@ namespace ZanGit.Core {
         public string indexPath;
         public List<GitIndexEntry> entries;
         public Dictionary<string, GitIndexEntry> byPath;
+        public HashSet<string> conflictedPaths;
+        public Dictionary<string, GitIndexEntry> stage2ByPath;
+        public Dictionary<string, GitIndexEntry> stage3ByPath;
         private long cachedMtime;
         private long cachedSize;
 
@@ -17,6 +20,9 @@ namespace ZanGit.Core {
             this.indexPath = Path.Combine(gitDir, "index");
             this.entries = new List<GitIndexEntry>();
             this.byPath = new Dictionary<string, GitIndexEntry>();
+            this.conflictedPaths = new HashSet<string>();
+            this.stage2ByPath = new Dictionary<string, GitIndexEntry>();
+            this.stage3ByPath = new Dictionary<string, GitIndexEntry>();
             this.cachedMtime = -1L;
             this.cachedSize = -1L;
         }
@@ -25,6 +31,9 @@ namespace ZanGit.Core {
             if (!File.Exists(this.indexPath)) {
                 this.entries.Clear();
                 this.byPath.Clear();
+                this.conflictedPaths.Clear();
+                this.stage2ByPath.Clear();
+                this.stage3ByPath.Clear();
                 this.cachedMtime = -1L;
                 this.cachedSize = -1L;
                 return;
@@ -38,6 +47,9 @@ namespace ZanGit.Core {
             this.cachedSize = sz;
             this.entries.Clear();
             this.byPath.Clear();
+            this.conflictedPaths.Clear();
+            this.stage2ByPath.Clear();
+            this.stage3ByPath.Clear();
             byte[] data = File.ReadAllBytes(this.indexPath);
             if (data == null || data.Length < 12) { return; }
             // Magic "DIRC"
@@ -99,8 +111,13 @@ namespace ZanGit.Core {
                     pos = entryStart + paddedLen;
                 }
 
-                // Keep stage 0 entries in primary map (or first seen)
+                // Track merge conflict stages (1=base, 2=ours, 3=theirs) and primary stage 0 entries
                 int stage = (flags >> 12) & 3;
+                if (stage > 0) {
+                    this.conflictedPaths.Add(e.path);
+                    if (stage == 2) { this.stage2ByPath[e.path] = e; }
+                    else if (stage == 3) { this.stage3ByPath[e.path] = e; }
+                }
                 if (stage == 0 || !this.byPath.ContainsKey(e.path)) {
                     this.byPath[e.path] = e;
                 }
@@ -124,28 +141,42 @@ namespace ZanGit.Core {
 
         public void SetEntry(GitIndexEntry entry) {
             if (entry == null || entry.path == "") { return; }
+            entry.flags = entry.flags & (~0x3000);
+            this.conflictedPaths.Remove(entry.path);
+            this.stage2ByPath.Remove(entry.path);
+            this.stage3ByPath.Remove(entry.path);
             this.byPath[entry.path] = entry;
-            int i = 0;
-            while (i < this.entries.Count) {
+            bool replaced = false;
+            int i = this.entries.Count - 1;
+            while (i >= 0) {
                 if (this.entries[i].path == entry.path) {
-                    this.entries[i] = entry;
-                    return;
+                    if (!replaced) {
+                        this.entries[i] = entry;
+                        replaced = true;
+                    } else {
+                        this.entries.RemoveAt(i);
+                    }
                 }
-                i = i + 1;
+                i = i - 1;
             }
-            this.entries.Add(entry);
+            if (!replaced) {
+                this.entries.Add(entry);
+            }
         }
 
         public bool RemovePath(string relPath) {
-            if (!this.byPath.ContainsKey(relPath)) { return false; }
+            bool had = this.byPath.ContainsKey(relPath) || this.conflictedPaths.Contains(relPath);
+            if (!had) { return false; }
             this.byPath.Remove(relPath);
-            int i = 0;
-            while (i < this.entries.Count) {
+            this.conflictedPaths.Remove(relPath);
+            this.stage2ByPath.Remove(relPath);
+            this.stage3ByPath.Remove(relPath);
+            int i = this.entries.Count - 1;
+            while (i >= 0) {
                 if (this.entries[i].path == relPath) {
                     this.entries.RemoveAt(i);
-                    return true;
                 }
-                i = i + 1;
+                i = i - 1;
             }
             return true;
         }

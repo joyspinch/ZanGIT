@@ -112,14 +112,16 @@ namespace ZanGit.Core {
 
     public class GitStatusItem {
         public string path;
-        public string indexStatus;    // " ", "A", "M", "D"
-        public string worktreeStatus; // " ", "M", "D", "?"
+        public string origPath;
+        public string indexStatus;    // " ", "A", "M", "D", "R", "U"
+        public string worktreeStatus; // " ", "M", "D", "?", "U"
         public string oid;
         public string oldOid;
         public long fileSize;
 
         public GitStatusItem(string p, string idxSt, string wtSt) {
             this.path = p;
+            this.origPath = "";
             this.indexStatus = idxSt;
             this.worktreeStatus = wtSt;
             this.oid = "";
@@ -128,11 +130,15 @@ namespace ZanGit.Core {
         }
 
         public bool IsStaged() {
-            return this.indexStatus != " " && this.indexStatus != "" && this.indexStatus != "?";
+            return this.indexStatus != " " && this.indexStatus != "" && this.indexStatus != "?" && this.indexStatus != "U";
         }
 
         public bool IsUnstaged() {
             return this.worktreeStatus != " " && this.worktreeStatus != "";
+        }
+
+        public bool IsConflicted() {
+            return this.indexStatus == "U" || this.worktreeStatus == "U";
         }
 
         public string Code() {

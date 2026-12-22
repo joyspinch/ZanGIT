@@ -102,10 +102,18 @@ namespace ZanGit.Cli {
             }
             if (cmd == "checkout") {
                 if (args.Length <= argStart) {
-                    Console.WriteLine("usage: zangit checkout <branch>");
+                    Console.WriteLine("usage: zangit checkout [--detach] <branch|commit>");
                     return 1;
                 }
+                if (args[argStart] == "--detach" && args.Length > argStart + 1) {
+                    GitOpResult dr = repo.CheckoutCommitDetached(args[argStart + 1]);
+                    Console.WriteLine(dr.message);
+                    return dr.ok ? 0 : 1;
+                }
                 GitOpResult r = repo.CheckoutBranch(args[argStart]);
+                if (!r.ok && repo.ResolveRef(args[argStart]) != "") {
+                    r = repo.CheckoutCommitDetached(args[argStart]);
+                }
                 Console.WriteLine(r.message);
                 return r.ok ? 0 : 1;
             }
@@ -276,6 +284,30 @@ namespace ZanGit.Cli {
                 Console.WriteLine(pr.message);
                 return pr.ok ? 0 : 1;
             }
+            if (cmd == "stage-hunk" || cmd == "unstage-hunk" || cmd == "discard-hunk") {
+                if (args.Length <= argStart) {
+                    Console.WriteLine("usage: zangit " + cmd + " <path> [hunk-1-based]");
+                    return 1;
+                }
+                string p = args[argStart];
+                int hIdx = args.Length > argStart + 1 ? ZanGitCli.ParseIntSafe(args[argStart + 1], 1) : 1;
+                GitOpResult hr = (cmd == "stage-hunk")
+                    ? repo.StageHunk(p, hIdx - 1)
+                    : ((cmd == "unstage-hunk") ? repo.UnstageHunk(p, hIdx - 1) : repo.DiscardHunk(p, hIdx - 1));
+                Console.WriteLine(hr.message);
+                return hr.ok ? 0 : 1;
+            }
+            if (cmd == "resolve") {
+                if (args.Length <= argStart + 1) {
+                    Console.WriteLine("usage: zangit resolve <--ours|--theirs|--mark> <path>");
+                    return 1;
+                }
+                string flag = args[argStart];
+                string side = flag == "--ours" ? "ours" : (flag == "--theirs" ? "theirs" : "mark");
+                GitOpResult rr = repo.ResolveConflictSide(args[argStart + 1], side);
+                Console.WriteLine(rr.message);
+                return rr.ok ? 0 : 1;
+            }
             if (cmd == "bench") {
                 return ZanGitCli.CmdBench(repo);
             }
@@ -292,7 +324,11 @@ namespace ZanGit.Cli {
             int i = 0;
             while (i < items.Count) {
                 GitStatusItem st = items[i];
-                Console.WriteLine(st.Code() + " " + st.path);
+                if (st.origPath != null && st.origPath != "") {
+                    Console.WriteLine(st.Code() + " " + st.origPath + " -> " + st.path);
+                } else {
+                    Console.WriteLine(st.Code() + " " + st.path);
+                }
                 i = i + 1;
             }
             return 0;

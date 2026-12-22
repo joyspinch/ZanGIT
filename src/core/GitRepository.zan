@@ -325,6 +325,17 @@ namespace ZanGit.Core {
             while (i < this.index.entries.Count) {
                 GitIndexEntry ie = this.index.entries[i];
                 string p = ie.path;
+                if (this.index.conflictedPaths.Contains(p)) {
+                    if (!statusMap.ContainsKey(p)) {
+                        GitStatusItem cItem = new GitStatusItem(p, "U", "U");
+                        cItem.oid = ie.oid;
+                        cItem.fileSize = (long)ie.fileSize;
+                        statusMap[p] = cItem;
+                    }
+                    i = i + 1;
+                    continue;
+                }
+
                 string idxSt = " ";
                 string wtSt = " ";
 
@@ -364,7 +375,7 @@ namespace ZanGit.Core {
 
             // 5. Files in HEAD but deleted from Index (staged deletions)
             foreach (string hp in headMap.Keys) {
-                if (!this.index.byPath.ContainsKey(hp)) {
+                if (!this.index.byPath.ContainsKey(hp) && !this.index.conflictedPaths.Contains(hp)) {
                     GitTreeEntry he = null;
                     headMap.TryGetValue(hp, out he);
                     GitStatusItem item = new GitStatusItem(hp, "D", " ");
@@ -373,12 +384,20 @@ namespace ZanGit.Core {
                 }
             }
 
+            // 5b. Pair staged deletions [D] + staged additions [A] into Pure-Zan staged renames [R]
+            this.PairStagedRenames(statusMap);
+
             // 6. Untracked files (in worktree, not in index)
             foreach (string wp in workFiles.Keys) {
-                if (!this.index.byPath.ContainsKey(wp)) {
-                    GitStatusItem item = new GitStatusItem(wp, "?", "?");
-                    item.fileSize = FileInfo.GetLength(GitPlatform.ToNativePath(this.workDir, wp));
-                    statusMap[wp] = item;
+                if (!this.index.byPath.ContainsKey(wp) && !this.index.conflictedPaths.Contains(wp)) {
+                    GitStatusItem existing = null;
+                    if (statusMap.TryGetValue(wp, out existing) && existing != null && existing.indexStatus == "D") {
+                        existing.worktreeStatus = "?";
+                    } else if (existing == null) {
+                        GitStatusItem item = new GitStatusItem(wp, "?", "?");
+                        item.fileSize = FileInfo.GetLength(GitPlatform.ToNativePath(this.workDir, wp));
+                        statusMap[wp] = item;
+                    }
                 }
             }
 
@@ -389,6 +408,83 @@ namespace ZanGit.Core {
             GitRepository.SortStatusItems(result);
             this.lastStats.statusMs = Stopwatch.GetMilliseconds() - t0;
             return result;
+        }
+
+        private void PairStagedRenames(Dictionary<string, GitStatusItem> statusMap) {
+            List<GitStatusItem> dels = new List<GitStatusItem>();
+            List<GitStatusItem> adds = new List<GitStatusItem>();
+            foreach (GitStatusItem st in statusMap.Values) {
+                if (st.indexStatus == "D" && st.oldOid != "") {
+                    dels.Add(st);
+                } else if (st.indexStatus == "A" && st.oid != "") {
+                    adds.Add(st);
+                }
+            }
+            if (dels.Count == 0 || adds.Count == 0) { return; }
+
+            bool[] delUsed = new bool[dels.Count];
+            bool[] addUsed = new bool[adds.Count];
+            int remDels = dels.Count;
+            int remAdds = adds.Count;
+
+            // Pass 1: O(1) exact blob OID match
+            int ai = 0;
+            while (ai < adds.Count) {
+                GitStatusItem addIt = adds[ai];
+                int di = 0;
+                while (di < dels.Count) {
+                    if (!delUsed[di] && dels[di].oldOid == addIt.oid) {
+                        delUsed[di] = true;
+                        addUsed[ai] = true;
+                        remDels = remDels - 1;
+                        remAdds = remAdds - 1;
+                        addIt.indexStatus = "R";
+                        addIt.origPath = dels[di].path;
+                        addIt.oldOid = dels[di].oldOid;
+                        statusMap.Remove(dels[di].path);
+                        break;
+                    }
+                    di = di + 1;
+                }
+                ai = ai + 1;
+            }
+
+            // Pass 2: >= 50% line similarity match (bounded to <= 64 unmatched candidates)
+            if (remDels > 0 && remAdds > 0 && remDels <= 64 && remAdds <= 64) {
+                ai = 0;
+                while (ai < adds.Count) {
+                    if (!addUsed[ai]) {
+                        byte[] nb = this.store.ReadBlobBytes(adds[ai].oid);
+                        if (nb.Length > 0 && nb.Length <= 262144) {
+                            int bestScore = 49;
+                            int bestDi = -1;
+                            int di = 0;
+                            while (di < dels.Count) {
+                                if (!delUsed[di]) {
+                                    byte[] ob = this.store.ReadBlobBytes(dels[di].oldOid);
+                                    if (ob.Length > 0 && ob.Length <= 262144) {
+                                        int sc = GitHunkPatcher.ComputeSimilarityScore(ob, nb);
+                                        if (sc > bestScore) {
+                                            bestScore = sc;
+                                            bestDi = di;
+                                        }
+                                    }
+                                }
+                                di = di + 1;
+                            }
+                            if (bestDi >= 0) {
+                                delUsed[bestDi] = true;
+                                addUsed[ai] = true;
+                                adds[ai].indexStatus = "R";
+                                adds[ai].origPath = dels[bestDi].path;
+                                adds[ai].oldOid = dels[bestDi].oldOid;
+                                statusMap.Remove(dels[bestDi].path);
+                            }
+                        }
+                    }
+                    ai = ai + 1;
+                }
+            }
         }
 
         private bool IsWorktreeFileModified(string fullPath, GitIndexEntry ie) {
@@ -494,34 +590,102 @@ namespace ZanGit.Core {
         }
 
         public GitDiffFile GetWorktreeDiff(string relPath, bool staged) {
+            string clean = (relPath != null) ? relPath.Trim() : "";
             this.index.Load();
             GitIndexEntry ie = null;
-            bool inIndex = this.index.byPath.TryGetValue(relPath, out ie);
+            bool inIndex = this.index.byPath.TryGetValue(clean, out ie);
+
+            if (!staged && this.index.conflictedPaths.Contains(clean)) {
+                return this.BuildConflictWorktreeDiff(clean);
+            }
 
             if (staged) {
                 // HEAD vs Index
                 byte[] headBytes = new byte[0];
                 bool inHead = false;
+                Dictionary<string, GitTreeEntry> hmap = this.headOid != "" ? this.GetHeadTreeMap() : new Dictionary<string, GitTreeEntry>();
                 if (this.headOid != "") {
-                    Dictionary<string, GitTreeEntry> hmap = this.GetHeadTreeMap();
                     GitTreeEntry he = null;
-                    if (hmap.TryGetValue(relPath, out he) && he != null) {
+                    if (hmap.TryGetValue(clean, out he) && he != null) {
                         headBytes = this.store.ReadBlobBytes(he.oid);
                         inHead = true;
                     }
                 }
                 byte[] idxBytes = (inIndex && ie != null) ? this.store.ReadBlobBytes(ie.oid) : new byte[0];
+                if (!inHead && inIndex && ie != null) {
+                    string orig = this.FindStagedRenameSource(clean, ie, hmap);
+                    if (orig != "") {
+                        GitTreeEntry origHe = null;
+                        if (hmap.TryGetValue(orig, out origHe) && origHe != null) {
+                            headBytes = this.store.ReadBlobBytes(origHe.oid);
+                        }
+                        GitDiffFile rf = GitDiffEngine.DiffBytes(clean, "R", headBytes, idxBytes);
+                        rf.oldPath = orig;
+                        if (rf.lines.Count == 0) {
+                            rf.lines.Add(new GitDiffLine("@", 0, 0, "@@ 纯重命名 (100% 相同，无内容变更): " + orig + " -> " + clean + " @@"));
+                        }
+                        return rf;
+                    }
+                }
                 string st = inHead && inIndex ? "M" : (inIndex ? "A" : "D");
-                return GitDiffEngine.DiffBytes(relPath, st, headBytes, idxBytes);
+                return GitDiffEngine.DiffBytes(clean, st, headBytes, idxBytes);
             } else {
                 // Index vs Worktree
                 byte[] idxBytes = (inIndex && ie != null) ? this.store.ReadBlobBytes(ie.oid) : new byte[0];
-                string fullPath = GitPlatform.ToNativePath(this.workDir, relPath);
+                string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
                 bool onDisk = File.Exists(fullPath);
                 byte[] wtBytes = onDisk ? File.ReadAllBytes(fullPath) : new byte[0];
                 string st = inIndex && onDisk ? "M" : (onDisk ? "A" : "D");
-                return GitDiffEngine.DiffBytes(relPath, st, idxBytes, wtBytes);
+                return GitDiffEngine.DiffBytes(clean, st, idxBytes, wtBytes);
             }
+        }
+
+        private GitDiffFile BuildConflictWorktreeDiff(string clean) {
+            GitDiffFile df = new GitDiffFile(clean, "U");
+            string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
+            if (!File.Exists(fullPath)) {
+                df.lines.Add(new GitDiffLine("@", 0, 0, "@@ 合并冲突 (文件在工作区已删除) — 右键可选择采用当前分支或传入分支版本 @@"));
+                return df;
+            }
+            byte[] wtBytes = File.ReadAllBytes(fullPath);
+            int checkLen = wtBytes.Length < 4000 ? wtBytes.Length : 4000;
+            int bi = 0;
+            while (bi < checkLen) {
+                if ((wtBytes[bi] & 255) == 0) {
+                    df.isBinary = true;
+                    df.lines.Add(new GitDiffLine("@", 0, 0, "@@ 二进制文件合并冲突 — 右键可选择采用当前分支 (--ours) 或传入分支 (--theirs) @@"));
+                    return df;
+                }
+                bi = bi + 1;
+            }
+            df.lines.Add(new GitDiffLine("@", 0, 0, "@@ 合并冲突文件 — 右键文件可一键选择「采用当前分支 (--ours)」或「采用传入分支 (--theirs)」 @@"));
+            List<string> lines = GitDiffEngine.SplitLines(Encoding.UTF8.GetString(wtBytes));
+            int region = 0;
+            int i = 0;
+            while (i < lines.Count) {
+                string ln = lines[i];
+                int lnNo = i + 1;
+                if (ln.StartsWith("<<<<<<<")) {
+                    region = 1;
+                    df.lines.Add(new GitDiffLine("@", lnNo, lnNo, ln));
+                } else if (ln.StartsWith("=======") && region == 1) {
+                    region = 2;
+                    df.lines.Add(new GitDiffLine("@", lnNo, lnNo, ln));
+                } else if (ln.StartsWith(">>>>>>>") && region != 0) {
+                    region = 0;
+                    df.lines.Add(new GitDiffLine("@", lnNo, lnNo, ln));
+                } else if (region == 1) {
+                    df.lines.Add(new GitDiffLine("-", lnNo, 0, ln));
+                    df.deleted = df.deleted + 1;
+                } else if (region == 2) {
+                    df.lines.Add(new GitDiffLine("+", 0, lnNo, ln));
+                    df.added = df.added + 1;
+                } else {
+                    df.lines.Add(new GitDiffLine(" ", lnNo, lnNo, ln));
+                }
+                i = i + 1;
+            }
+            return df;
         }
 
         public GitRepoStats CollectStats() {

@@ -81,9 +81,9 @@ namespace ZanGit.Core {
             string clean = GitRepository.NormalizeRelPath(relPath);
             this.index.Load();
 
+            Dictionary<string, GitTreeEntry> hmap = this.headOid != "" ? this.GetHeadTreeMap() : new Dictionary<string, GitTreeEntry>();
             GitTreeEntry headEntry = null;
             if (this.headOid != "") {
-                Dictionary<string, GitTreeEntry> hmap = this.GetHeadTreeMap();
                 hmap.TryGetValue(clean, out headEntry);
             }
 
@@ -96,10 +96,24 @@ namespace ZanGit.Core {
                 e.fileSize = blob.Length;
                 this.index.SetEntry(e);
             } else {
+                GitIndexEntry curIe = null;
+                this.index.byPath.TryGetValue(clean, out curIe);
+                string orig = this.FindStagedRenameSource(clean, curIe, hmap);
                 this.index.RemovePath(clean);
+                if (orig != "") {
+                    GitTreeEntry origHe = null;
+                    if (hmap.TryGetValue(orig, out origHe) && origHe != null) {
+                        GitIndexEntry oe = new GitIndexEntry();
+                        oe.path = orig;
+                        oe.oid = origHe.oid;
+                        oe.mode = origHe.mode == "100755" ? 33261 : 33188;
+                        oe.fileSize = this.store.ReadBlobBytes(origHe.oid).Length;
+                        this.index.SetEntry(oe);
+                    }
+                }
             }
             this.index.Save();
-            return new GitOpResult(true, "Unstaged: " + clean, "");
+            return new GitOpResult(true, "已取消暂存: " + clean, "");
         }
 
         public GitOpResult UnstageAll() {
@@ -164,41 +178,69 @@ namespace ZanGit.Core {
         // Pure-Zan native commit: builds Git tree objects, writes commit object, updates ref + reflog.
         public GitOpResult Commit(string message, bool amend) {
             if (message == null || message.Trim().Length == 0) {
-                return new GitOpResult(false, "Commit message cannot be empty", "");
+                return new GitOpResult(false, "提交说明不能为空", "");
             }
             this.index.Load();
-            if (this.index.entries.Count == 0) {
-                return new GitOpResult(false, "Nothing staged to commit", "");
+            if (this.index.conflictedPaths.Count() > 0) {
+                return new GitOpResult(false, "存在未解决的合并冲突文件，请先解决冲突并暂存后再提交", "");
+            }
+            GitCommit oldHead = (this.headOid != "") ? this.store.ParseCommit(this.headOid) : null;
+            if (this.index.entries.Count == 0 && oldHead == null) {
+                return new GitOpResult(false, "暂存区没有可提交的文件", "");
+            }
+
+            string mergeHeadFile = Path.Combine(this.gitDir, "MERGE_HEAD");
+            List<string> mergeParents = new List<string>();
+            if (!amend && File.Exists(mergeHeadFile)) {
+                List<string> mhLines = GitDiffEngine.SplitLines(File.ReadAllText(mergeHeadFile));
+                int mi = 0;
+                while (mi < mhLines.Count) {
+                    string mh = mhLines[mi].Trim();
+                    if (GitOid.IsValidHex(mh)) {
+                        mergeParents.Add(GitOid.ToLowerHex(mh));
+                    }
+                    mi = mi + 1;
+                }
             }
 
             string treeOid = this.index.WriteTree(this.store);
+            if (!amend && mergeParents.Count == 0 && oldHead != null && oldHead.treeOid == treeOid) {
+                return new GitOpResult(false, "暂存区没有新的变更可提交（如需修改上次提交说明请勾选「修补」）", "");
+            }
+
             string authorName = this.GetConfigValue("user", "name");
             if (authorName == "") { authorName = "ZanGIT User"; }
             string authorEmail = this.GetConfigValue("user", "email");
             if (authorEmail == "") { authorEmail = "user@zangit.local"; }
             long nowSec = DateTime.GetCurrentUnixMilliseconds() / 1000L;
-            string tz = "+0000";
+            string tz = GitRepository.FormatGitTimezone(nowSec);
 
             StringBuilder body = new StringBuilder();
             body.Append("tree ");
             body.Append(treeOid);
             body.Append("\n");
 
-            if (amend && this.headOid != "") {
-                GitCommit oldHead = this.store.ParseCommit(this.headOid);
-                if (oldHead != null) {
-                    int pi = 0;
-                    while (pi < oldHead.parents.Count) {
-                        body.Append("parent ");
-                        body.Append(oldHead.parents[pi]);
-                        body.Append("\n");
-                        pi = pi + 1;
-                    }
+            if (amend && oldHead != null) {
+                int pi = 0;
+                while (pi < oldHead.parents.Count) {
+                    body.Append("parent ");
+                    body.Append(oldHead.parents[pi]);
+                    body.Append("\n");
+                    pi = pi + 1;
                 }
             } else if (this.headOid != "") {
                 body.Append("parent ");
                 body.Append(this.headOid);
                 body.Append("\n");
+                int mpi = 0;
+                while (mpi < mergeParents.Count) {
+                    if (mergeParents[mpi] != this.headOid) {
+                        body.Append("parent ");
+                        body.Append(mergeParents[mpi]);
+                        body.Append("\n");
+                    }
+                    mpi = mpi + 1;
+                }
             }
 
             string sigLine = authorName + " <" + authorEmail + "> " + Convert.ToString(nowSec) + " " + tz;
@@ -213,6 +255,7 @@ namespace ZanGit.Core {
             byte[] commitBytes = Encoding.UTF8.GetBytes(body.ToString());
             string newOid = this.store.WriteObject("commit", commitBytes);
             string oldOid = this.headOid != "" ? this.headOid : GitOid.ZeroHex;
+            string refReason = (mergeParents.Count > 0 ? "commit (merge): " : (amend ? "commit (amend): " : "commit: ")) + GitRepository.FirstLine(message);
 
             if (this.headRefName != "") {
                 string refPath = Path.Combine(this.gitDir, this.headRefName);
@@ -221,12 +264,13 @@ namespace ZanGit.Core {
                     Directory.CreateDirectoryRecursive(refDir);
                 }
                 File.WriteAllText(refPath, newOid + "\n");
-                this.AppendReflog(this.headRefName, oldOid, newOid, sigLine, "commit: " + GitRepository.FirstLine(message));
+                this.AppendReflog(this.headRefName, oldOid, newOid, sigLine, refReason);
             } else {
                 File.WriteAllText(Path.Combine(this.gitDir, "HEAD"), newOid + "\n");
             }
-            this.AppendReflog("HEAD", oldOid, newOid, sigLine, "commit: " + GitRepository.FirstLine(message));
+            this.AppendReflog("HEAD", oldOid, newOid, sigLine, refReason);
 
+            this.CleanPendingStateFiles();
             this.RefreshMetadata();
             return new GitOpResult(true, "Committed " + GitOid.Short(newOid) + ": " + GitRepository.FirstLine(message), newOid);
         }
@@ -287,7 +331,7 @@ namespace ZanGit.Core {
             string authorEmail = this.GetConfigValue("user", "email");
             if (authorEmail == "") { authorEmail = "user@zangit.local"; }
             long nowSec = DateTime.GetCurrentUnixMilliseconds() / 1000L;
-            string sigLine = authorName + " <" + authorEmail + "> " + Convert.ToString(nowSec) + " +0000";
+            string sigLine = authorName + " <" + authorEmail + "> " + Convert.ToString(nowSec) + " " + GitRepository.FormatGitTimezone(nowSec);
 
             if (this.headRefName != "") {
                 string refPath = Path.Combine(this.gitDir, this.headRefName);
@@ -821,14 +865,23 @@ namespace ZanGit.Core {
                         e.mode = headEntry.mode == "100755" ? 33261 : 33188;
                         byte[] blob = this.store.ReadBlobBytes(headEntry.oid);
                         e.fileSize = blob.Length;
-                        string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
-                        if (File.Exists(fullPath)) {
-                            e.mtimeSec = FileInfo.GetLastWriteTime(fullPath);
-                            e.ctimeSec = FileInfo.GetCreationTime(fullPath);
-                        }
                         this.index.SetEntry(e);
                     } else {
+                        GitIndexEntry curIe = null;
+                        this.index.byPath.TryGetValue(clean, out curIe);
+                        string orig = this.FindStagedRenameSource(clean, curIe, hmap);
                         this.index.RemovePath(clean);
+                        if (orig != "") {
+                            GitTreeEntry origHe = null;
+                            if (hmap.TryGetValue(orig, out origHe) && origHe != null) {
+                                GitIndexEntry oe = new GitIndexEntry();
+                                oe.path = orig;
+                                oe.oid = origHe.oid;
+                                oe.mode = origHe.mode == "100755" ? 33261 : 33188;
+                                oe.fileSize = this.store.ReadBlobBytes(origHe.oid).Length;
+                                this.index.SetEntry(oe);
+                            }
+                        }
                     }
                     count = count + 1;
                 }

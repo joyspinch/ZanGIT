@@ -1,0 +1,319 @@
+using System;
+using System.Text;
+using System.Collections.Generic;
+
+namespace ZanGit.Core {
+    // Pure-Zan hunk-level patcher (Stage Hunk / Unstage Hunk / Discard Hunk) and fast line-similarity scorer.
+    // Operates strictly in memory without spawning external git apply subprocesses, preserving CRLF/LF and trailing newline.
+    public class GitHunkPatcher {
+        public static int CountHunks(List<GitDiffLine> lines) {
+            if (lines == null) { return 0; }
+            int cnt = 0;
+            int i = 0;
+            while (i < lines.Count) {
+                if (lines[i] != null && lines[i].kind == "@") { cnt = cnt + 1; }
+                i = i + 1;
+            }
+            return cnt;
+        }
+
+        public static bool FindHunkAtLine(
+            List<GitDiffLine> lines,
+            int clickedIdx,
+            out int hunkOrdinal,
+            out int hdrIdx,
+            out int endIdx
+        ) {
+            hunkOrdinal = -1;
+            hdrIdx = -1;
+            endIdx = -1;
+            if (lines == null || lines.Count == 0) { return false; }
+
+            List<int> hdrs = new List<int>();
+            int i = 0;
+            while (i < lines.Count) {
+                if (lines[i] != null && lines[i].kind == "@") {
+                    hdrs.Add(i);
+                }
+                i = i + 1;
+            }
+            if (hdrs.Count == 0) { return false; }
+
+            int chosen = 0;
+            if (clickedIdx >= 0) {
+                int h = 0;
+                while (h < hdrs.Count) {
+                    int start = hdrs[h];
+                    int next = (h + 1 < hdrs.Count) ? hdrs[h + 1] : lines.Count;
+                    if (clickedIdx >= start && clickedIdx < next) {
+                        chosen = h;
+                        break;
+                    }
+                    h = h + 1;
+                }
+            }
+            hunkOrdinal = chosen;
+            hdrIdx = hdrs[chosen];
+            endIdx = (chosen + 1 < hdrs.Count) ? (hdrs[chosen + 1] - 1) : (lines.Count - 1);
+            return true;
+        }
+
+        public static int FindHunkOrdinal(List<GitDiffLine> lines, int clickedIdx) {
+            int ord = -1;
+            int hIdx = -1;
+            int eIdx = -1;
+            if (!GitHunkPatcher.FindHunkAtLine(lines, clickedIdx, out ord, out hIdx, out eIdx)) {
+                return -1;
+            }
+            return ord;
+        }
+
+        public static string ExtractHunkPatchText(List<GitDiffLine> lines, int targetOrdinal, string relPath) {
+            if (lines == null || targetOrdinal < 0) { return ""; }
+            List<int> hdrs = new List<int>();
+            int i = 0;
+            while (i < lines.Count) {
+                if (lines[i] != null && lines[i].kind == "@") { hdrs.Add(i); }
+                i = i + 1;
+            }
+            if (targetOrdinal >= hdrs.Count) { return ""; }
+            int hIdx = hdrs[targetOrdinal];
+            int eIdx = (targetOrdinal + 1 < hdrs.Count) ? (hdrs[targetOrdinal + 1] - 1) : (lines.Count - 1);
+            StringBuilder sb = new StringBuilder();
+            if (relPath != null && relPath != "") {
+                sb.Append("--- a/");
+                sb.Append(relPath);
+                sb.Append("\n+++ b/");
+                sb.Append(relPath);
+                sb.Append("\n");
+            }
+            sb.Append(GitHunkPatcher.ExtractHunkText(lines, hIdx, eIdx));
+            return sb.ToString();
+        }
+
+        public static string ExtractHunkText(List<GitDiffLine> lines, int hdrIdx, int endIdx) {
+            if (lines == null || hdrIdx < 0 || endIdx < hdrIdx || endIdx >= lines.Count) {
+                return "";
+            }
+            StringBuilder sb = new StringBuilder();
+            int i = hdrIdx;
+            while (i <= endIdx) {
+                GitDiffLine dl = lines[i];
+                if (dl != null) {
+                    if (dl.kind == "@" || dl.kind == "M") {
+                        sb.Append(dl.text);
+                    } else {
+                        sb.Append(dl.kind);
+                        sb.Append(dl.text);
+                    }
+                    sb.Append("\n");
+                }
+                i = i + 1;
+            }
+            return sb.ToString();
+        }
+
+        // Parses "@@ -oldStart,oldCount +newStart,newCount @@"
+        public static bool ParseHunkHeader(string hdr, out int oldStart, out int oldCount, out int newStart, out int newCount) {
+            oldStart = 0;
+            oldCount = 0;
+            newStart = 0;
+            newCount = 0;
+            if (hdr == null || !hdr.StartsWith("@@")) { return false; }
+            int minus = hdr.IndexOf("-");
+            int plus = hdr.IndexOf("+");
+            int close = hdr.IndexOf("@@", 2);
+            if (minus < 0 || plus <= minus || close <= plus) { return false; }
+
+            string oldSpec = hdr.Substring(minus + 1, plus - minus - 1).Trim();
+            string newSpec = hdr.Substring(plus + 1, close - plus - 1).Trim();
+            GitHunkPatcher.ParseSpanSpec(oldSpec, out oldStart, out oldCount);
+            GitHunkPatcher.ParseSpanSpec(newSpec, out newStart, out newCount);
+            return true;
+        }
+
+        private static void ParseSpanSpec(string spec, out int start, out int count) {
+            int comma = spec.IndexOf(",");
+            if (comma < 0) {
+                start = GitHunkPatcher.ParseNonNegInt(spec);
+                count = 1;
+            } else {
+                start = GitHunkPatcher.ParseNonNegInt(spec.Substring(0, comma));
+                count = GitHunkPatcher.ParseNonNegInt(spec.Substring(comma + 1));
+            }
+        }
+
+        private static int ParseNonNegInt(string s) {
+            if (s == null || s.Length == 0) { return 0; }
+            int v = 0;
+            int i = 0;
+            while (i < s.Length) {
+                int c = s[i] & 255;
+                if (c < 48 || c > 57) { break; }
+                v = v * 10 + (c - 48);
+                i = i + 1;
+            }
+            return v;
+        }
+
+        private static bool DetectCrlf(byte[] data) {
+            if (data == null || data.Length < 2) { return false; }
+            int limit = data.Length < 4096 ? data.Length : 4096;
+            int i = 1;
+            while (i < limit) {
+                if (data[i] == 10) { return data[i - 1] == 13; }
+                i = i + 1;
+            }
+            return false;
+        }
+
+        private static bool HasTrailingNewline(byte[] data) {
+            if (data == null || data.Length == 0) { return false; }
+            return data[data.Length - 1] == 10;
+        }
+
+        // Applies hunk #hunkOrdinal forward onto baseBytes (reverse=false), or reverts hunk #hunkOrdinal from targetBytes (reverse=true).
+        public static bool ApplyHunkBytes(
+            byte[] baseBytes,
+            byte[] targetBytes,
+            int hunkOrdinal,
+            bool reverse,
+            out byte[] outBytes,
+            out string errMsg
+        ) {
+            outBytes = new byte[0];
+            errMsg = "";
+            byte[] b0 = baseBytes != null ? baseBytes : new byte[0];
+            byte[] b1 = targetBytes != null ? targetBytes : new byte[0];
+            if (GitDiffEngine.IsBinary(b0) || GitDiffEngine.IsBinary(b1)) {
+                errMsg = "二进制文件不支持按代码块操作，请直接整文件暂存或退回";
+                return false;
+            }
+
+            GitDiffFile df = GitDiffEngine.DiffBytes("", "M", b0, b1);
+            List<int> hdrs = new List<int>();
+            int i = 0;
+            while (i < df.lines.Count) {
+                if (df.lines[i].kind == "@") { hdrs.Add(i); }
+                i = i + 1;
+            }
+            if (hdrs.Count == 0) {
+                errMsg = "当前文件没有可操作的差异代码块";
+                return false;
+            }
+            if (hunkOrdinal < 0 || hunkOrdinal >= hdrs.Count) {
+                errMsg = "代码块序号超出范围";
+                return false;
+            }
+
+            int hdrIdx = hdrs[hunkOrdinal];
+            int endIdx = (hunkOrdinal + 1 < hdrs.Count) ? (hdrs[hunkOrdinal + 1] - 1) : (df.lines.Count - 1);
+            int oldStart = 0;
+            int oldCount = 0;
+            int newStart = 0;
+            int newCount = 0;
+            if (!GitHunkPatcher.ParseHunkHeader(df.lines[hdrIdx].text, out oldStart, out oldCount, out newStart, out newCount)) {
+                errMsg = "无法解析代码块头部范围";
+                return false;
+            }
+
+            byte[] refBytes = reverse ? b1 : b0;
+            byte[] altBytes = reverse ? b0 : b1;
+            bool useCrlf = refBytes.Length > 0 ? GitHunkPatcher.DetectCrlf(refBytes) : GitHunkPatcher.DetectCrlf(altBytes);
+            bool trailingNl = refBytes.Length > 0 ? GitHunkPatcher.HasTrailingNewline(refBytes) : GitHunkPatcher.HasTrailingNewline(altBytes);
+            if (refBytes.Length == 0 && altBytes.Length == 0) { trailingNl = true; }
+
+            string srcText = refBytes.Length > 0 ? Encoding.UTF8.GetString(refBytes) : "";
+            List<string> srcLines = GitDiffEngine.SplitLines(srcText);
+
+            int spanStart = reverse ? newStart : oldStart;
+            int spanCount = reverse ? newCount : oldCount;
+            int prefixEnd = spanStart > 0 ? (spanStart - 1) : 0;
+            if (prefixEnd > srcLines.Count) { prefixEnd = srcLines.Count; }
+            int suffixStart = prefixEnd + spanCount;
+            if (suffixStart > srcLines.Count) { suffixStart = srcLines.Count; }
+
+            List<string> outLines = new List<string>();
+            int k = 0;
+            while (k < prefixEnd) {
+                outLines.Add(srcLines[k]);
+                k = k + 1;
+            }
+
+            int hi = hdrIdx + 1;
+            while (hi <= endIdx) {
+                GitDiffLine dl = df.lines[hi];
+                if (dl.kind == " ") {
+                    outLines.Add(dl.text);
+                } else if (!reverse && dl.kind == "+") {
+                    outLines.Add(dl.text);
+                } else if (reverse && dl.kind == "-") {
+                    outLines.Add(dl.text);
+                }
+                hi = hi + 1;
+            }
+
+            k = suffixStart;
+            while (k < srcLines.Count) {
+                outLines.Add(srcLines[k]);
+                k = k + 1;
+            }
+
+            if (outLines.Count == 0) {
+                outBytes = new byte[0];
+                return true;
+            }
+
+            string eol = useCrlf ? "\r\n" : "\n";
+            StringBuilder sb = new StringBuilder();
+            int li = 0;
+            while (li < outLines.Count) {
+                sb.Append(outLines[li]);
+                if (li + 1 < outLines.Count || trailingNl) {
+                    sb.Append(eol);
+                }
+                li = li + 1;
+            }
+            outBytes = Encoding.UTF8.GetBytes(sb.ToString());
+            return true;
+        }
+
+        // Fast 0..100 line-overlap similarity score for rename detection (skips binary & >256KB blobs).
+        public static int ComputeSimilarityScore(byte[] oldBytes, byte[] newBytes) {
+            if (oldBytes == null || newBytes == null) { return 0; }
+            if (oldBytes.Length == 0 && newBytes.Length == 0) { return 100; }
+            if (oldBytes.Length == 0 || newBytes.Length == 0) { return 0; }
+            if (oldBytes.Length > 262144 || newBytes.Length > 262144) { return 0; }
+            int minLen = oldBytes.Length < newBytes.Length ? oldBytes.Length : newBytes.Length;
+            int maxLen = oldBytes.Length > newBytes.Length ? oldBytes.Length : newBytes.Length;
+            if (minLen * 3 < maxLen) { return 0; }
+            if (GitDiffEngine.IsBinary(oldBytes) || GitDiffEngine.IsBinary(newBytes)) { return 0; }
+
+            List<string> a = GitDiffEngine.SplitLines(Encoding.UTF8.GetString(oldBytes));
+            List<string> b = GitDiffEngine.SplitLines(Encoding.UTF8.GetString(newBytes));
+            if (a.Count == 0 || b.Count == 0) { return 0; }
+
+            Dictionary<string, int> freq = new Dictionary<string, int>();
+            int i = 0;
+            while (i < a.Count) {
+                string ln = a[i];
+                int cur = 0;
+                freq.TryGetValue(ln, out cur);
+                freq[ln] = cur + 1;
+                i = i + 1;
+            }
+            int common = 0;
+            i = 0;
+            while (i < b.Count) {
+                string ln = b[i];
+                int cur = 0;
+                if (freq.TryGetValue(ln, out cur) && cur > 0) {
+                    common = common + 1;
+                    freq[ln] = cur - 1;
+                }
+                i = i + 1;
+            }
+            return (common * 200) / (a.Count + b.Count);
+        }
+    }
+}

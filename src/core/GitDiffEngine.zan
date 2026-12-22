@@ -284,6 +284,9 @@ namespace ZanGit.Core {
             GitDiffEngine.SortStrings(allPaths);
 
             List<GitDiffFile> result = new List<GitDiffFile>();
+            List<GitTreeEntry> deletedOnly = new List<GitTreeEntry>();
+            List<GitTreeEntry> addedOnly = new List<GitTreeEntry>();
+
             int i = 0;
             while (i < allPaths.Count) {
                 string p = allPaths[i];
@@ -297,16 +300,105 @@ namespace ZanGit.Core {
                         byte[] nb = store.ReadBlobBytes(ne.oid);
                         result.Add(GitDiffEngine.DiffBytes(p, "M", ob, nb));
                     }
-                } else if (hasNew) {
-                    byte[] nb = store.ReadBlobBytes(ne.oid);
-                    result.Add(GitDiffEngine.DiffBytes(p, "A", new byte[0], nb));
-                } else if (hasOld) {
-                    byte[] ob = store.ReadBlobBytes(oe.oid);
-                    result.Add(GitDiffEngine.DiffBytes(p, "D", ob, new byte[0]));
+                } else if (hasNew && ne != null) {
+                    addedOnly.Add(new GitTreeEntry(ne.mode, p, ne.oid));
+                } else if (hasOld && oe != null) {
+                    deletedOnly.Add(new GitTreeEntry(oe.mode, p, oe.oid));
                 }
                 i = i + 1;
             }
+
+            // Pass 1: O(1) exact-OID rename pairing
+            bool[] delMatched = new bool[deletedOnly.Count];
+            bool[] addMatched = new bool[addedOnly.Count];
+            int ai = 0;
+            while (ai < addedOnly.Count) {
+                GitTreeEntry ae = addedOnly[ai];
+                int di = 0;
+                while (di < deletedOnly.Count) {
+                    if (!delMatched[di] && deletedOnly[di].oid == ae.oid) {
+                        delMatched[di] = true;
+                        addMatched[ai] = true;
+                        GitDiffFile rf = new GitDiffFile(ae.name, "R");
+                        rf.oldPath = deletedOnly[di].name;
+                        rf.lines.Add(new GitDiffLine("M", 0, 0, "重命名文件 (内容 100% 相同): " + rf.oldPath + " -> " + rf.path));
+                        result.Add(rf);
+                        break;
+                    }
+                    di = di + 1;
+                }
+                ai = ai + 1;
+            }
+
+            // Pass 2: Content similarity >= 50% rename pairing (bounded to <= 64 candidates)
+            if (deletedOnly.Count <= 64 && addedOnly.Count <= 64) {
+                ai = 0;
+                while (ai < addedOnly.Count) {
+                    if (!addMatched[ai]) {
+                        byte[] nb = store.ReadBlobBytes(addedOnly[ai].oid);
+                        int bestDi = -1;
+                        int bestScore = 49;
+                        byte[] bestOb = null;
+                        int di = 0;
+                        while (di < deletedOnly.Count) {
+                            if (!delMatched[di]) {
+                                byte[] ob = store.ReadBlobBytes(deletedOnly[di].oid);
+                                int score = GitHunkPatcher.ComputeSimilarityScore(ob, nb);
+                                if (score > bestScore) {
+                                    bestScore = score;
+                                    bestDi = di;
+                                    bestOb = ob;
+                                }
+                            }
+                            di = di + 1;
+                        }
+                        if (bestDi >= 0 && bestOb != null) {
+                            delMatched[bestDi] = true;
+                            addMatched[ai] = true;
+                            GitDiffFile rf = GitDiffEngine.DiffBytes(addedOnly[ai].name, "R", bestOb, nb);
+                            rf.oldPath = deletedOnly[bestDi].name;
+                            rf.lines.Insert(0, new GitDiffLine("M", 0, 0, "重命名并修改 (相似度 " + Convert.ToString(bestScore) + "%): " + rf.oldPath + " -> " + rf.path));
+                            result.Add(rf);
+                        }
+                    }
+                    ai = ai + 1;
+                }
+            }
+
+            int udi = 0;
+            while (udi < deletedOnly.Count) {
+                if (!delMatched[udi]) {
+                    byte[] ob = store.ReadBlobBytes(deletedOnly[udi].oid);
+                    result.Add(GitDiffEngine.DiffBytes(deletedOnly[udi].name, "D", ob, new byte[0]));
+                }
+                udi = udi + 1;
+            }
+            int uai = 0;
+            while (uai < addedOnly.Count) {
+                if (!addMatched[uai]) {
+                    byte[] nb = store.ReadBlobBytes(addedOnly[uai].oid);
+                    result.Add(GitDiffEngine.DiffBytes(addedOnly[uai].name, "A", new byte[0], nb));
+                }
+                uai = uai + 1;
+            }
+
+            GitDiffEngine.SortDiffFiles(result);
             return result;
+        }
+
+        private static void SortDiffFiles(List<GitDiffFile> list) {
+            int n = list.Count;
+            int i = 1;
+            while (i < n) {
+                GitDiffFile cur = list[i];
+                int j = i - 1;
+                while (j >= 0 && GitIndex.CompareUtf8(list[j].path, cur.path) > 0) {
+                    list[j + 1] = list[j];
+                    j = j - 1;
+                }
+                list[j + 1] = cur;
+                i = i + 1;
+            }
         }
 
         public static string FormatDiffText(List<GitDiffFile> files, int maxLines) {
@@ -315,8 +407,9 @@ namespace ZanGit.Core {
             int fi = 0;
             while (fi < files.Count) {
                 GitDiffFile f = files[fi];
+                string aPath = (f.oldPath != null && f.oldPath != "") ? f.oldPath : f.path;
                 sb.Append("diff --git a/");
-                sb.Append(f.path);
+                sb.Append(aPath);
                 sb.Append(" b/");
                 sb.Append(f.path);
                 sb.Append("  [");

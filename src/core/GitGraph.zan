@@ -156,13 +156,13 @@ namespace ZanGit.Core {
             long nowSec = DateTime.GetCurrentUnixMilliseconds() / 1000L;
             long diff = nowSec - unixSec;
             if (diff < 0L) { diff = 0L; }
-            if (diff < 60L) { return Convert.ToString(diff) + "s ago"; }
-            if (diff < 3600L) { return Convert.ToString(diff / 60L) + "m ago"; }
-            if (diff < 86400L) { return Convert.ToString(diff / 3600L) + "h ago"; }
+            if (diff < 60L) { return "刚刚"; }
+            if (diff < 3600L) { return Convert.ToString(diff / 60L) + " 分钟前"; }
+            if (diff < 86400L) { return Convert.ToString(diff / 3600L) + " 小时前"; }
             long days = diff / 86400L;
-            if (days < 30L) { return Convert.ToString(days) + "d ago"; }
-            if (days < 365L) { return Convert.ToString(days / 30L) + "mo ago"; }
-            return Convert.ToString(days / 365L) + "y ago";
+            if (days < 30L) { return Convert.ToString(days) + " 天前"; }
+            if (days < 365L) { return Convert.ToString(days / 30L) + " 个月前"; }
+            return Convert.ToString(days / 365L) + " 年前";
         }
     }
 }

@@ -193,5 +193,108 @@ grep -q "UNCOMMITTED USER WORK" "$TMP_REPO/README.md"
 printf "// non-conflicting dirty edit\n" >> "$TMP_REPO/src/main.zan"
 "$ZANGIT" -C "$TMP_REPO" checkout main
 grep -q "non-conflicting dirty edit" "$TMP_REPO/src/main.zan"
+"$ZANGIT" -C "$TMP_REPO" reset --hard HEAD
+
+echo "=== [7] Pure-Zan Hunk Stage/Unstage/Discard, Rename [R], Conflict [U] Resolve & Multi-Parent Merge Commit ==="
+# 7a. Multi-hunk file: stage hunk #1, unstage hunk #1, discard hunk #1 while preserving hunk #2
+python3 - "$TMP_REPO/multi.txt" <<'PY'
+import sys
+lines = [f"line {i}\n" for i in range(1, 21)]
+open(sys.argv[1], "w").writelines(lines)
+PY
+"$ZANGIT" -C "$TMP_REPO" add multi.txt
+"$ZANGIT" -C "$TMP_REPO" commit -m "feat: add 20-line multi.txt"
+
+python3 - "$TMP_REPO/multi.txt" <<'PY'
+import sys
+lines = [f"line {i}\n" for i in range(1, 21)]
+lines[1] = "line 2 HUNK_ONE_EDIT\n"
+lines[18] = "line 19 HUNK_TWO_EDIT\n"
+open(sys.argv[1], "w").writelines(lines)
+PY
+
+"$ZANGIT" -C "$TMP_REPO" stage-hunk multi.txt 1
+git -C "$TMP_REPO" diff --cached multi.txt | grep -q "+line 2 HUNK_ONE_EDIT"
+if git -C "$TMP_REPO" diff --cached multi.txt | grep -q "HUNK_TWO_EDIT"; then
+  echo "FAIL: hunk 2 should remain unstaged" >&2
+  exit 1
+fi
+git -C "$TMP_REPO" diff multi.txt | grep -q "+line 19 HUNK_TWO_EDIT"
+
+"$ZANGIT" -C "$TMP_REPO" unstage-hunk multi.txt 1
+[[ -z "$(git -C "$TMP_REPO" diff --cached multi.txt)" ]]
+
+"$ZANGIT" -C "$TMP_REPO" discard-hunk multi.txt 1
+if grep -q "HUNK_ONE_EDIT" "$TMP_REPO/multi.txt"; then
+  echo "FAIL: discard-hunk 1 did not revert hunk 1" >&2
+  exit 1
+fi
+grep -q "HUNK_TWO_EDIT" "$TMP_REPO/multi.txt"
+"$ZANGIT" -C "$TMP_REPO" reset --hard HEAD
+
+# 7b. Pure-Zan Rename [R] detection & atomic unstage restoration
+git -C "$TMP_REPO" mv src/main.zan src/entry.zan
+REN_ST=$("$ZANGIT" -C "$TMP_REPO" status)
+echo "$REN_ST"
+echo "$REN_ST" | grep -q "R  src/main.zan -> src/entry.zan"
+
+"$ZANGIT" -C "$TMP_REPO" unstage src/entry.zan
+UNREN_ST=$(git -C "$TMP_REPO" status --porcelain)
+echo "$UNREN_ST"
+echo "$UNREN_ST" | grep -q "^ D src/main.zan"
+echo "$UNREN_ST" | grep -q "^?? src/entry.zan"
+
+"$ZANGIT" -C "$TMP_REPO" add .
+"$ZANGIT" -C "$TMP_REPO" status | grep -q "R  src/main.zan -> src/entry.zan"
+"$ZANGIT" -C "$TMP_REPO" commit -m "refactor: move main to entry"
+git -C "$TMP_REPO" show --name-status --oneline HEAD | grep -q "^R100"
+
+# 7c. Empty-commit guard, Amend commit message update & local timezone offset check
+if "$ZANGIT" -C "$TMP_REPO" commit -m "should fail empty commit" >/dev/null 2>&1; then
+  echo "FAIL: empty commit without staged changes should be rejected" >&2
+  exit 1
+fi
+"$ZANGIT" -C "$TMP_REPO" commit --amend -m "refactor: rename main.zan to entry.zan (amended)"
+[[ "$(git -C "$TMP_REPO" log -1 --format=%s)" == "refactor: rename main.zan to entry.zan (amended)" ]]
+COMMIT_TZ=$(git -C "$TMP_REPO" log -1 --format=%ai | awk '{print $3}')
+EXPECTED_TZ=$(date +%z)
+echo "Commit timezone: $COMMIT_TZ (system: $EXPECTED_TZ)"
+[[ "$COMMIT_TZ" == "$EXPECTED_TZ" ]]
+git -C "$TMP_REPO" fsck --full --strict
+
+# 7d. Real merge conflict [U] detection, Pure-Zan --theirs resolution, 2-parent merge commit & detached checkout
+"$ZANGIT" -C "$TMP_REPO" branch conflict-side
+printf "ours line on main\n" > "$TMP_REPO/conflict.txt"
+"$ZANGIT" -C "$TMP_REPO" add conflict.txt
+"$ZANGIT" -C "$TMP_REPO" commit -m "feat: ours conflict.txt"
+
+"$ZANGIT" -C "$TMP_REPO" checkout conflict-side
+printf "theirs line on branch\n" > "$TMP_REPO/conflict.txt"
+"$ZANGIT" -C "$TMP_REPO" add conflict.txt
+"$ZANGIT" -C "$TMP_REPO" commit -m "feat: theirs conflict.txt"
+
+"$ZANGIT" -C "$TMP_REPO" checkout main
+git -C "$TMP_REPO" merge conflict-side >/dev/null 2>&1 || true
+CONF_ST=$("$ZANGIT" -C "$TMP_REPO" status)
+echo "$CONF_ST"
+echo "$CONF_ST" | grep -q "UU conflict.txt"
+
+if "$ZANGIT" -C "$TMP_REPO" commit -m "blocked by conflict" >/dev/null 2>&1; then
+  echo "FAIL: commit must be blocked while index has unmerged conflicts" >&2
+  exit 1
+fi
+
+"$ZANGIT" -C "$TMP_REPO" resolve --theirs conflict.txt
+[[ "$(cat "$TMP_REPO/conflict.txt")" == "theirs line on branch" ]]
+"$ZANGIT" -C "$TMP_REPO" commit -m "Merge branch 'conflict-side' via Pure-Zan"
+PARENT_CNT=$(git -C "$TMP_REPO" log -1 --format=%P | wc -w | tr -d ' ')
+echo "Merge commit parent count: $PARENT_CNT"
+[[ "$PARENT_CNT" == "2" ]]
+[[ ! -e "$TMP_REPO/.git/MERGE_HEAD" ]]
+
+# Detached commit/tag checkout
+"$ZANGIT" -C "$TMP_REPO" checkout --detach v0.1.0
+"$ZANGIT" -C "$TMP_REPO" status | grep -q "(detached"
+git -C "$TMP_REPO" fsck --full --strict
 
 echo "ALL PARITY CHECKS PASSED!"

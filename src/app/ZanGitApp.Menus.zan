@@ -128,6 +128,7 @@ public partial class ZanGitApp : Form {
         menu.AddItem("仓库与远端配置 (.git/config)...", () => { ZanGitApp.ShowRepoConfigModal(path, 0); });
         menu.AddItem(GitPlatform.RevealActionLabel(), () => { ZanGitApp.RevealRepoInFinder(path); });
         menu.AddItem("在系统终端打开", () => { ZanGitApp.OpenRepoInTerminal(path); });
+        menu.AddItem("复制仓库本地路径", () => { ZanGitApp.CopyTextToClipboard(path, "仓库路径: " + path); });
         if (rs.hasLockFile) {
             menu.AddItem("清理残留锁文件 (.lock)", () => { ZanGitApp.CleanLocksForRepo(path); });
         }
@@ -333,6 +334,20 @@ public partial class ZanGitApp : Form {
 
         ContextMenu menu = new ContextMenu();
         if (paths.Count > 0) {
+            bool singleConflicted = (hit != null && !hit.isDir && ZanGitApp.IsPathConflicted(sess, hit.path));
+            if (singleConflicted) {
+                string cPath = hit.path;
+                menu.AddItem("采用当前分支版本 (--ours) 并标记解决", () => {
+                    ZanGitApp.RunResolveConflictAsync(sess, cPath, "ours");
+                });
+                menu.AddItem("采用传入分支版本 (--theirs) 并标记解决", () => {
+                    ZanGitApp.RunResolveConflictAsync(sess, cPath, "theirs");
+                });
+                menu.AddItem("保留工作区当前内容并标记已解决", () => {
+                    ZanGitApp.RunResolveConflictAsync(sess, cPath, "mark");
+                });
+                menu.AddSeparator();
+            }
             if (!fromStaged) {
                 string stageLabel = (hit != null && hit.isDir)
                     ? ("暂存此目录 (" + Convert.ToString(paths.Count) + " 个文件)")
@@ -352,10 +367,12 @@ public partial class ZanGitApp : Form {
 
             if (hit != null && hit.path != "") {
                 string rel = hit.path;
+                string absPath = GitPlatform.ToNativePath(sess.repoPath, rel);
                 menu.AddSeparator();
+                menu.AddItem("复制相对路径", () => { ZanGitApp.CopyTextToClipboard(rel, "相对路径: " + rel); });
+                menu.AddItem("复制完整路径", () => { ZanGitApp.CopyTextToClipboard(absPath, "完整路径: " + absPath); });
                 menu.AddItem(GitPlatform.RevealActionLabel(), () => {
-                    string abs = GitPlatform.ToNativePath(sess.repoPath, rel);
-                    ZanGitApp.RevealRepoInFinder(File.Exists(abs) || Directory.Exists(abs) ? abs : sess.repoPath);
+                    ZanGitApp.RevealRepoInFinder(File.Exists(absPath) || Directory.Exists(absPath) ? absPath : sess.repoPath);
                 });
                 if (!hit.isDir) {
                     menu.AddItem("查看文件提交历史", () => { ZanGitApp.InspectFileHistory(rel); });
@@ -520,7 +537,9 @@ public partial class ZanGitApp : Form {
                 menu.AddItem("配置当前分支上游跟踪...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 0); });
                 menu.AddSeparator();
             }
+            menu.AddItem("在历史图谱中定位「" + br + "」", () => { ZanGitApp.LocateRefInHistory(sess, "refs/heads/" + br); });
             menu.AddItem("基于「" + br + "」新建分支...", () => { ZanGitApp.PromptNewBranchAt(br, br); });
+            menu.AddItem("复制分支名称", () => { ZanGitApp.CopyTextToClipboard(br, "分支名: " + br); });
             if (br != sess.snap.branch) {
                 menu.AddSeparator();
                 menu.AddItem("删除本地分支「" + br + "」...", () => {
@@ -534,9 +553,19 @@ public partial class ZanGitApp : Form {
             menu.AddItem("检出并跟踪远端分支「" + rbr + "」", () => { ZanGitApp.DoCheckoutBranchName(sess, rbr, true); });
             menu.AddItem("合并「" + rbr + "」到当前分支 (Merge)", () => { ZanGitApp.DoMergeOrRebaseName(sess, rbr, "merge"); });
             menu.AddItem("将当前分支变基到「" + rbr + "」 (Rebase)", () => { ZanGitApp.DoMergeOrRebaseName(sess, rbr, "rebase"); });
+            menu.AddSeparator();
+            menu.AddItem("在历史图谱中定位「" + rbr + "」", () => { ZanGitApp.LocateRefInHistory(sess, "refs/remotes/" + rbr); });
+            menu.AddItem("复制远端分支名", () => { ZanGitApp.CopyTextToClipboard(rbr, "远端分支: " + rbr); });
         } else if (n.payload == "ref:tag") {
             string tg = n.path;
+            menu.AddItem("在历史图谱中定位标签「" + tg + "」", () => { ZanGitApp.LocateRefInHistory(sess, "refs/tags/" + tg); });
+            menu.AddItem("检出此标签提交 (游离 HEAD)...", () => {
+                ZanGitApp.ShowConfirmModal("游离检出标签", "确定以游离 HEAD 模式检出标签「" + tg + "」吗？", "检出标签", false, () => {
+                    ZanGitApp.RunCheckoutCommitDetachedAsync(sess, "refs/tags/" + tg, tg);
+                });
+            });
             menu.AddItem("基于标签「" + tg + "」新建分支...", () => { ZanGitApp.PromptNewBranchAt(tg, "tag: " + tg); });
+            menu.AddItem("复制标签名称", () => { ZanGitApp.CopyTextToClipboard(tg, "标签名: " + tg); });
             menu.AddSeparator();
             menu.AddItem("删除标签「" + tg + "」...", () => {
                 ZanGitApp.ShowConfirmModal("删除标签", "确定删除标签「" + tg + "」吗？", "删除标签", true, () => {
@@ -581,11 +610,18 @@ public partial class ZanGitApp : Form {
         if (idx < 0 || idx >= ZanGitApp.visibleCommits.Count) { return; }
         GitCommit c = ZanGitApp.visibleCommits[idx];
         string oid = c.oid;
+        string shortSha = c.shortOid;
+        string fullMsg = (c.fullMessage != null && c.fullMessage != "") ? c.fullMessage : c.summary;
         string label = c.shortOid + " (" + c.summary + ")";
 
         ContextMenu menu = new ContextMenu();
         menu.AddItem("在此提交新建分支...", () => { ZanGitApp.PromptNewBranchAt(oid, label); });
         menu.AddItem("在此提交新建标签...", () => { ZanGitApp.PromptNewTagAt(oid, label); });
+        menu.AddItem("检出此提交 (游离 HEAD)...", () => {
+            ZanGitApp.ShowConfirmModal("游离检出历史提交", "确定以游离 HEAD 模式检出提交 " + shortSha + " 吗？（未提交冲突变更将受安全保护拦截）", "检出提交", false, () => {
+                ZanGitApp.RunCheckoutCommitDetachedAsync(sess, oid, shortSha);
+            });
+        });
         menu.AddSeparator();
         menu.AddItem("拣选此提交 (Cherry-Pick)", () => { ZanGitApp.DoCommitPickOrRevert(sess, oid, "cherry-pick"); });
         menu.AddItem("撤销此提交 (Revert)", () => { ZanGitApp.DoCommitPickOrRevert(sess, oid, "revert"); });
@@ -593,11 +629,13 @@ public partial class ZanGitApp : Form {
         menu.AddItem("重置当前分支到此 — Soft (保留暂存)", () => { ZanGitApp.DoResetToCommit(sess, oid, "soft"); });
         menu.AddItem("重置当前分支到此 — Mixed (保留修改)", () => { ZanGitApp.DoResetToCommit(sess, oid, "mixed"); });
         menu.AddItem("重置当前分支到此 — Hard (彻底丢弃修改)...", () => {
-            ZanGitApp.ShowConfirmModal("Hard 强制重置确认", "确定将分支「" + sess.snap.branch + "」强制重置到 " + c.shortOid + " 并丢弃所有未提交修改吗？", "强制重置", true, () => {
+            ZanGitApp.ShowConfirmModal("Hard 强制重置确认", "确定将分支「" + sess.snap.branch + "」强制重置到 " + shortSha + " 并丢弃所有未提交修改吗？", "强制重置", true, () => {
                 ZanGitApp.DoResetToCommit(sess, oid, "hard");
             });
         });
         menu.AddSeparator();
+        menu.AddItem("复制提交哈希 (" + shortSha + ")", () => { ZanGitApp.CopyTextToClipboard(oid, "提交 SHA: " + shortSha); });
+        menu.AddItem("复制提交说明", () => { ZanGitApp.CopyTextToClipboard(fullMsg, "提交说明"); });
         menu.AddItem("导出此提交补丁 (.patch)", () => { ZanGitApp.ExportCommitPatchByOid(oid); });
         ZanGitApp.ShowMenuAtPointer(menu);
     }
@@ -614,6 +652,7 @@ public partial class ZanGitApp : Form {
         ContextMenu menu = new ContextMenu();
         menu.AddItem("查看文件提交历史", () => { ZanGitApp.InspectFileHistory(fp); });
         menu.AddItem("查看逐行追溯 (Blame)", () => { ZanGitApp.InspectFileBlame(fp); });
+        menu.AddItem("复制相对路径", () => { ZanGitApp.CopyTextToClipboard(fp, "相对路径: " + fp); });
         RepoTabSession sess = ZanGitApp.ActiveSession();
         if (sess != null) {
             menu.AddSeparator();
@@ -622,6 +661,83 @@ public partial class ZanGitApp : Form {
                 ZanGitApp.RevealRepoInFinder(File.Exists(abs) || Directory.Exists(abs) ? abs : sess.repoPath);
             });
         }
+        ZanGitApp.ShowMenuAtPointer(menu);
+    }
+
+    static void OnChangesDiffContextMenu() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null || ZanGitApp.changesDiffListView == null) { return; }
+        int selIdx = ZanGitApp.changesDiffListView.SelectedIndex();
+        string activePath = sess.activeFilePath;
+        bool isStaged = sess.activeFileStaged;
+        int totalHunks = GitHunkPatcher.CountHunks(ZanGitApp.currentChangesDiffLines);
+        int hunkOrd = GitHunkPatcher.FindHunkOrdinal(ZanGitApp.currentChangesDiffLines, selIdx >= 0 ? selIdx : 0);
+
+        ContextMenu menu = new ContextMenu();
+        if (activePath != "" && ZanGitApp.IsPathConflicted(sess, activePath)) {
+            menu.AddItem("采用当前分支版本 (--ours) 并标记解决", () => {
+                ZanGitApp.RunResolveConflictAsync(sess, activePath, "ours");
+            });
+            menu.AddItem("采用传入分支版本 (--theirs) 并标记解决", () => {
+                ZanGitApp.RunResolveConflictAsync(sess, activePath, "theirs");
+            });
+            menu.AddItem("保留工作区当前内容并标记已解决", () => {
+                ZanGitApp.RunResolveConflictAsync(sess, activePath, "mark");
+            });
+            menu.AddSeparator();
+        } else if (activePath != "" && hunkOrd >= 0 && totalHunks > 0) {
+            string hTag = " (#" + Convert.ToString(hunkOrd + 1) + "/" + Convert.ToString(totalHunks) + ")";
+            if (!isStaged) {
+                menu.AddItem("暂存此代码块" + hTag, () => {
+                    ZanGitApp.RunHunkOpAsync(sess, activePath, hunkOrd, "stage");
+                });
+                menu.AddItem("丢弃此代码块修改" + hTag + "...", () => {
+                    ZanGitApp.ShowConfirmModal("丢弃代码块修改", "确定丢弃文件「" + activePath + "」的代码块 #" + Convert.ToString(hunkOrd + 1) + " 吗？此操作不可恢复。", "丢弃此块", true, () => {
+                        ZanGitApp.RunHunkOpAsync(sess, activePath, hunkOrd, "discard");
+                    });
+                });
+            } else {
+                menu.AddItem("取消暂存此代码块" + hTag, () => {
+                    ZanGitApp.RunHunkOpAsync(sess, activePath, hunkOrd, "unstage");
+                });
+            }
+            menu.AddItem("复制此代码块补丁 (Hunk Patch)", () => {
+                string hTxt = GitHunkPatcher.ExtractHunkPatchText(ZanGitApp.currentChangesDiffLines, hunkOrd, activePath);
+                ZanGitApp.CopyTextToClipboard(hTxt, "代码块 #" + Convert.ToString(hunkOrd + 1));
+            });
+            menu.AddSeparator();
+        }
+        if (selIdx >= 0 && selIdx < ZanGitApp.currentChangesDiffLines.Count) {
+            string lineTxt = ZanGitApp.currentChangesDiffLines[selIdx].text;
+            menu.AddItem("复制当前选中行", () => { ZanGitApp.CopyTextToClipboard(lineTxt, "选中行"); });
+        }
+        if (ZanGitApp.currentChangesDiffLines.Count > 0) {
+            menu.AddItem("复制整份文件 Diff", () => {
+                ZanGitApp.CopyTextToClipboard(ZanGitApp.FormatDiffLinesAsText(ZanGitApp.currentChangesDiffLines), "整份文件 Diff");
+            });
+        }
+        ZanGitApp.ShowMenuAtPointer(menu);
+    }
+
+    static void OnHistoryDiffContextMenu() {
+        if (ZanGitApp.diffListView == null || ZanGitApp.currentHistoryDiffLines.Count == 0) { return; }
+        int selIdx = ZanGitApp.diffListView.SelectedIndex();
+        int hunkOrd = GitHunkPatcher.FindHunkOrdinal(ZanGitApp.currentHistoryDiffLines, selIdx >= 0 ? selIdx : 0);
+
+        ContextMenu menu = new ContextMenu();
+        if (selIdx >= 0 && selIdx < ZanGitApp.currentHistoryDiffLines.Count) {
+            string lineTxt = ZanGitApp.currentHistoryDiffLines[selIdx].text;
+            menu.AddItem("复制当前选中行", () => { ZanGitApp.CopyTextToClipboard(lineTxt, "选中行"); });
+        }
+        if (hunkOrd >= 0) {
+            menu.AddItem("复制此代码块补丁 (Hunk Patch)", () => {
+                string hTxt = GitHunkPatcher.ExtractHunkPatchText(ZanGitApp.currentHistoryDiffLines, hunkOrd, ZanGitApp.currentHistoryFilePath);
+                ZanGitApp.CopyTextToClipboard(hTxt, "代码块 #" + Convert.ToString(hunkOrd + 1));
+            });
+        }
+        menu.AddItem("复制当前视图全部 Diff", () => {
+            ZanGitApp.CopyTextToClipboard(ZanGitApp.FormatDiffLinesAsText(ZanGitApp.currentHistoryDiffLines), "全部 Diff");
+        });
         ZanGitApp.ShowMenuAtPointer(menu);
     }
 

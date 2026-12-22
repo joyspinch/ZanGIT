@@ -616,7 +616,10 @@ public partial class ZanGitApp : Form {
         int fi = 0;
         while (fi < files.Count && outLines.Count < 1500) {
             GitDiffFile f = files[fi];
-            outLines.Add(new GitDiffLine("M", 0, 0, "--- " + f.path + " [" + f.status + " +" +
+            string pathDisp = (f.status == "R" && f.oldPath != null && f.oldPath != "" && f.oldPath != f.path)
+                ? (f.oldPath + " -> " + f.path)
+                : f.path;
+            outLines.Add(new GitDiffLine("M", 0, 0, "--- " + pathDisp + " [" + f.status + " +" +
                          Convert.ToString(f.added) + " -" + Convert.ToString(f.deleted) + "] ---"));
             int li = 0;
             while (li < f.lines.Count && outLines.Count < 1500) {

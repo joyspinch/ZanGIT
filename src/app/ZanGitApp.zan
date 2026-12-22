@@ -38,6 +38,7 @@ public class RepoSnapshot {
     public string firstWorktreePath;
     public bool firstWorktreeStaged;
     public List<GitDiffLine> firstStashDiffLines;
+    public string pendingMergeMsg;
     public string error;
 
     public RepoSnapshot() {
@@ -63,6 +64,7 @@ public class RepoSnapshot {
         this.firstWorktreePath = "";
         this.firstWorktreeStaged = false;
         this.firstStashDiffLines = new List<GitDiffLine>();
+        this.pendingMergeMsg = "";
         this.error = "";
     }
 }
@@ -77,6 +79,8 @@ public class RepoTabSession {
     public string refFilter;
     public string changesFilter;
     public string historyFilter;
+    public bool historyHeadOnly;
+    public int historyLimit;
     public string draftCommitMsg;
     public bool amendChecked;
     public string activeFilePath;
@@ -97,6 +101,8 @@ public class RepoTabSession {
         this.refFilter = "";
         this.changesFilter = "";
         this.historyFilter = "";
+        this.historyHeadOnly = false;
+        this.historyLimit = 200;
         this.draftCommitMsg = "";
         this.amendChecked = false;
         this.activeFilePath = "";
@@ -296,6 +302,15 @@ public partial class ZanGitApp : Form {
                 e.Handle();
                 return;
             }
+            if (cmdOrCtrl && (kc == 13 || kc == 10)) {
+                // Cmd/Ctrl+Enter: quick commit in Changes view
+                RepoTabSession kSess = ZanGitApp.ActiveSession();
+                if (kSess != null && kSess.stageMode == "changes") {
+                    ZanGitApp.Impl_OnCommitNow();
+                    e.Handle();
+                    return;
+                }
+            }
         }
         base.OnKeyDown(e);
     }
@@ -448,12 +463,9 @@ public partial class ZanGitApp : Form {
         if (amendHost != null) {
             ZanGitApp.amendCheckbox = new Checkbox("修补");
             ZanGitApp.amendCheckbox.AddClass("small shrink-0");
-            ZanGitApp.amendCheckbox.Tip = "修补上一次提交 (git commit --amend)";
+            ZanGitApp.amendCheckbox.Tip = "修补上一次提交 (git commit --amend，自动带入上次提交信息)";
             ZanGitApp.amendCheckbox.Change.Add(() => {
-                RepoTabSession sess = ZanGitApp.ActiveSession();
-                if (sess != null && !ZanGitApp.suppressTabEvents) {
-                    sess.amendChecked = ZanGitApp.amendCheckbox.IsChecked();
-                }
+                ZanGitApp.OnAmendCheckboxChanged();
             });
             amendHost.Add(ZanGitApp.amendCheckbox);
         }
@@ -531,8 +543,10 @@ public partial class ZanGitApp : Form {
             ZanGitApp.changesDiffListView.Class = "zgit-list flex-1 flat";
             ZanGitApp.changesDiffListView.Grow();
             ZanGitApp.changesDiffListView.WithFixedRowHeight(22);
-            ZanGitApp.changesDiffListView.EmptyText("选择未暂存或已暂存文件预览 Myers Diff");
+            ZanGitApp.changesDiffListView.EmptyText("选择未暂存或已暂存文件预览 Myers Diff（右键任意行可按块暂存/退回/丢弃）");
             ZanGitApp.changesDiffListView.Bind(ZanGitApp.currentChangesDiffLines);
+            ZanGitApp.changesDiffListView.OnSelect(() => { ZanGitApp.SyncHunkToolbarButtons(ZanGitApp.ActiveSession()); });
+            ZanGitApp.changesDiffListView.OnContext(() => { ZanGitApp.OnChangesDiffContextMenu(); });
             changesDiffHost.Add(ZanGitApp.changesDiffListView);
         }
 
@@ -570,6 +584,7 @@ public partial class ZanGitApp : Form {
             ZanGitApp.diffListView.WithFixedRowHeight(22);
             ZanGitApp.diffListView.EmptyText("点选提交或变更文件查看 Diff");
             ZanGitApp.diffListView.Bind(ZanGitApp.currentHistoryDiffLines);
+            ZanGitApp.diffListView.OnContext(() => { ZanGitApp.OnHistoryDiffContextMenu(); });
             diffHost.Add(ZanGitApp.diffListView);
         }
 
@@ -782,6 +797,8 @@ public partial class ZanGitApp : Form {
         sess.loading = true;
         string targetPath = sess.repoPath;
         string histQuery = sess.historyFilter;
+        string histScope = sess.historyHeadOnly ? "HEAD" : "ALL";
+        int histMax = sess.historyLimit > 0 ? sess.historyLimit : 200;
         string prevActivePath = sess.activeFilePath;
         bool prevActiveStaged = sess.activeFileStaged;
         if (sess == ZanGitApp.ActiveSession()) {
@@ -802,12 +819,13 @@ public partial class ZanGitApp : Form {
             snap.headOid = repo.headOid;
             snap.refs = repo.refs;
             snap.statusItems = repo.GetStatus();
-            snap.commits = repo.GetLog(200, "ALL", histQuery);
+            snap.commits = repo.GetLog(histMax, histScope, histQuery);
             snap.stashes = repo.ListStashes();
             snap.remotes = repo.GetRemotes();
             snap.submodules = repo.GetSubmodules();
             snap.worktrees = repo.GetWorktrees();
             snap.stats = repo.CollectStats();
+            snap.pendingMergeMsg = repo.ReadPendingMergeMessage();
             int ah = 0;
             int bh = 0;
             repo.ComputeAheadBehind(out ah, out bh);
@@ -822,6 +840,14 @@ public partial class ZanGitApp : Form {
             }
             if (snap.statusItems.Count > 0) {
                 GitStatusItem chosen = snap.statusItems[0];
+                int ci = 0;
+                while (ci < snap.statusItems.Count) {
+                    if (snap.statusItems[ci].IsConflicted()) {
+                        chosen = snap.statusItems[ci];
+                        break;
+                    }
+                    ci = ci + 1;
+                }
                 bool showStaged = chosen.IsStaged() && !chosen.IsUnstaged();
                 if (prevActivePath != "") {
                     int si = 0;
@@ -840,7 +866,10 @@ public partial class ZanGitApp : Form {
                 GitDiffFile df = repo.GetWorktreeDiff(chosen.path, showStaged);
                 snap.firstWorktreeDiffLines = ZanGitApp.FlattenSingleDiff(df);
                 string scopeTag = showStaged ? "[已暂存] " : "[未暂存] ";
-                snap.firstWorktreeHeader = scopeTag + "+" + Convert.ToString(df.added) + " -" + Convert.ToString(df.deleted) + "  " + chosen.path;
+                string dispPath = (df.oldPath != null && df.oldPath != "" && df.oldPath != df.path)
+                    ? (df.oldPath + " -> " + df.path)
+                    : chosen.path;
+                snap.firstWorktreeHeader = scopeTag + "+" + Convert.ToString(df.added) + " -" + Convert.ToString(df.deleted) + "  " + dispPath;
                 snap.firstWorktreePath = chosen.path;
                 snap.firstWorktreeStaged = showStaged;
             }
@@ -865,6 +894,9 @@ public partial class ZanGitApp : Form {
             }
             sess.activeFilePath = snap.firstWorktreePath;
             sess.activeFileStaged = snap.firstWorktreeStaged;
+            if (snap.pendingMergeMsg != "" && sess.draftCommitMsg.Trim() == "") {
+                sess.draftCommitMsg = snap.pendingMergeMsg;
+            }
 
             // Sync summary row in Repo Manager DataGrid
             ZanGitApp.UpdateRepoSummaryFromSnapshot(snap);
@@ -954,6 +986,8 @@ public partial class ZanGitApp : Form {
 
         ZanGitApp.SetChangesDiffHeader(snap.firstWorktreeHeader);
         ZanGitApp.ShowChangesDiffLines(snap.firstWorktreeDiffLines);
+        ZanGitApp.SyncHunkToolbarButtons(sess);
+        ZanGitApp.SyncHistoryToolbarButtons(sess);
 
         ZanGitApp.UpdateHistoryDetailFiles(sess, snap.headCommitFiles, snap.headCommitHeader);
         ZanGitApp.ShowHistoryDiffLines(snap.headCommitDiffLines);
@@ -1142,4 +1176,8 @@ public partial class ZanGitApp : Form {
     static void OnPromptNewBranch() { ZanGitApp.PromptNewBranch(); }
     static void OnPromptNewStash() { ZanGitApp.PromptNewStash(); }
     static void OnPromptClearStashes() { ZanGitApp.PromptClearStashes(); }
+    static void OnStageHunkClick() { ZanGitApp.Impl_OnStageOrUnstageCurrentHunk(); }
+    static void OnDiscardHunkClick() { ZanGitApp.Impl_OnDiscardCurrentHunk(); }
+    static void OnToggleHistoryScope() { ZanGitApp.Impl_OnToggleHistoryScope(); }
+    static void OnLoadMoreHistory() { ZanGitApp.Impl_OnLoadMoreHistory(); }
 }

@@ -32,27 +32,33 @@ public class GitFileTreeBuilder {
             GitStatusItem it = allItems[i];
             bool matchStage = wantStaged ? it.IsStaged() : it.IsUnstaged();
             if (matchStage) {
-                bool matchFilter = (q == "") || (it.path.ToLower().IndexOf(q) >= 0);
+                bool hasOrig = (it.origPath != null && it.origPath != "" && it.origPath != it.path);
+                bool matchFilter = (q == "") || (it.path.ToLower().IndexOf(q) >= 0) || (hasOrig && it.origPath.ToLower().IndexOf(q) >= 0);
                 if (matchFilter) {
                     totalMatched = totalMatched + 1;
                     string badge = wantStaged ? it.indexStatus : it.worktreeStatus;
                     if (badge == " " || badge == "") { badge = "M"; }
                     int fg = ws != null ? ws.StatusArgb(badge) : 0;
                     string icon = GitWorkspaceStore.StatusIcon(badge);
+                    bool showRename = (badge == "R" && hasOrig);
 
                     if (!treeMode) {
-                        TreeNode flatNode = TreeNode.FileIcon("[" + badge + "]  " + it.path, 0, icon);
+                        string flatLabel = showRename
+                            ? ("[R]  " + it.origPath + " -> " + it.path)
+                            : ("[" + badge + "]  " + it.path);
+                        TreeNode flatNode = TreeNode.FileIcon(flatLabel, 0, icon);
                         flatNode.path = it.path;
                         flatNode.payload = wantStaged ? "file:staged" : "file:unstaged";
                         flatNode.WithColor(fg, fg);
                         nodes.Add(flatNode);
                     } else {
+                        string treeSuffix = showRename ? ("   <- " + it.origPath) : "";
                         GitFileTreeBuilder.AppendPathIntoTree(
                             nodes,
                             openDirs,
                             it.path,
                             "[" + badge + "]  ",
-                            "",
+                            treeSuffix,
                             icon,
                             fg,
                             wantStaged ? "file:staged" : "file:unstaged",
@@ -82,25 +88,31 @@ public class GitFileTreeBuilder {
         int i = 0;
         while (i < files.Count) {
             GitDiffFile f = files[i];
-            if (q == "" || f.path.ToLower().IndexOf(q) >= 0) {
+            bool hasOld = (f.oldPath != null && f.oldPath != "" && f.oldPath != f.path);
+            if (q == "" || f.path.ToLower().IndexOf(q) >= 0 || (hasOld && f.oldPath.ToLower().IndexOf(q) >= 0)) {
                 string badge = (f.status != null && f.status != "") ? f.status : "M";
                 int fg = ws != null ? ws.StatusArgb(badge) : 0;
                 string icon = GitWorkspaceStore.StatusIcon(badge);
                 string prefix = "[" + badge + "]  ";
-                string suffix = "   +" + Convert.ToString(f.added) + " -" + Convert.ToString(f.deleted);
+                string statSuffix = "   +" + Convert.ToString(f.added) + " -" + Convert.ToString(f.deleted);
+                bool showRename = (badge == "R" && hasOld);
                 if (!treeMode) {
-                    TreeNode flatNode = TreeNode.FileIcon(prefix + f.path + suffix, 0, icon);
+                    string flatLabel = showRename
+                        ? (prefix + f.oldPath + " -> " + f.path + statSuffix)
+                        : (prefix + f.path + statSuffix);
+                    TreeNode flatNode = TreeNode.FileIcon(flatLabel, 0, icon);
                     flatNode.path = f.path;
                     flatNode.payload = "commit-file";
                     flatNode.WithColor(fg, fg);
                     nodes.Add(flatNode);
                 } else {
+                    string treeSuffix = showRename ? ("   <- " + f.oldPath + statSuffix) : statSuffix;
                     GitFileTreeBuilder.AppendPathIntoTree(
                         nodes,
                         openDirs,
                         f.path,
                         prefix,
-                        suffix,
+                        treeSuffix,
                         icon,
                         fg,
                         "commit-file",
