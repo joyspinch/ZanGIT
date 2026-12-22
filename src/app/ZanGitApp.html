@@ -13,7 +13,7 @@
 #TopTabHost {
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--divider);
-  padding: 2px 6px 0 6px;
+  padding: 4px 6px 0 6px;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -370,12 +370,9 @@
       <panel id="RepoManagerCard" class="flex-1" data-label="仓库总表卡片">
         <panel class="section-bar" data-label="仓库筛选与勾选栏">
           <label id="RepoSelectionInfo" class="pane-caption strong flex-1" data-label="仓库总表"></label>
-          <button id="BtnToggleFilterRow" class="tiny ghost shrink-0" tip="开启/关闭 DataTable 按列筛选行" data-label="列筛选" @click="OnToggleGridFilterRow"></button>
-          <button id="BtnAutoFitCols" class="tiny ghost shrink-0" tip="按内容自动适配列宽" data-label="适配列宽" @click="OnAutoFitRepoGrid"></button>
-          <button id="BtnToggleDirtyOnly" class="tiny ghost shrink-0" data-label="仅脏库" @click="OnToggleDirtyOnly"></button>
-          <button id="BtnBatchAll" class="tiny ghost shrink-0" data-label="全选" @click="OnBatchSelectAll"></button>
-          <button id="BtnBatchDirty" class="tiny ghost shrink-0" data-label="选脏库" @click="OnBatchSelectDirty"></button>
-          <button id="BtnBatchNone" class="tiny ghost shrink-0" data-label="清空勾选" @click="OnBatchSelectNone"></button>
+          <button id="BtnToggleDirtyOnly" class="tiny ghost shrink-0" tip="仅显示有本地修改或待同步的仓库" data-label="仅脏库" @click="OnToggleDirtyOnly"></button>
+          <button id="BtnBatchDirty" class="tiny ghost shrink-0" tip="一键勾选所有有变更的仓库" data-label="选脏库" @click="OnBatchSelectDirty"></button>
+          <button id="BtnToggleFilterRow" class="tiny ghost shrink-0" tip="开启/关闭表格按列筛选行" data-label="列筛选" @click="OnToggleGridFilterRow"></button>
         </panel>
         <panel id="RepoManagerListHost" class="flex-1" data-label="仓库数据表格"></panel>
       </panel>

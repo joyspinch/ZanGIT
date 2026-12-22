@@ -7,7 +7,8 @@ using ZanGit.Core;
 // Zero-Control-allocation O(N) TreeNode builders for native Zan.Gui TreeView.
 // - Input lists are already sorted lexicographically by path, so building directory trees
 //   uses a single linear prefix-comparison pass (zero recursion, zero per-folder hashmaps).
-// - Handles 10,000+ modified files in ~1ms while TreeView renders only visible viewport rows on Canvas.
+// - Handles 10,000+ modified files in ~1ms while TreeView renders only visible viewport rows on Canvas,
+//   applying user-customizable semantic status colors (M/A/D/?/R/U) directly on TreeNode.color & iconColor.
 public class GitFileTreeBuilder {
 
     public static List<TreeNode> BuildStatusTree(
@@ -16,6 +17,7 @@ public class GitFileTreeBuilder {
         bool treeMode,
         string filterQuery,
         Dictionary<string, bool> collapsedDirs,
+        GitWorkspaceStore ws,
         out int totalMatched
     ) {
         List<TreeNode> nodes = new List<TreeNode>();
@@ -35,11 +37,14 @@ public class GitFileTreeBuilder {
                     totalMatched = totalMatched + 1;
                     string badge = wantStaged ? it.indexStatus : it.worktreeStatus;
                     if (badge == " " || badge == "") { badge = "M"; }
+                    int fg = ws != null ? ws.StatusArgb(badge) : 0;
+                    string icon = GitWorkspaceStore.StatusIcon(badge);
 
                     if (!treeMode) {
-                        TreeNode flatNode = TreeNode.File("[" + badge + "]  " + it.path, 0);
+                        TreeNode flatNode = TreeNode.FileIcon("[" + badge + "]  " + it.path, 0, icon);
                         flatNode.path = it.path;
                         flatNode.payload = wantStaged ? "file:staged" : "file:unstaged";
+                        flatNode.WithColor(fg, fg);
                         nodes.Add(flatNode);
                     } else {
                         GitFileTreeBuilder.AppendPathIntoTree(
@@ -48,6 +53,8 @@ public class GitFileTreeBuilder {
                             it.path,
                             "[" + badge + "]  ",
                             "",
+                            icon,
+                            fg,
                             wantStaged ? "file:staged" : "file:unstaged",
                             q != "",
                             collapsedDirs
@@ -64,7 +71,8 @@ public class GitFileTreeBuilder {
         List<GitDiffFile> files,
         bool treeMode,
         string filterQuery,
-        Dictionary<string, bool> collapsedDirs
+        Dictionary<string, bool> collapsedDirs,
+        GitWorkspaceStore ws
     ) {
         List<TreeNode> nodes = new List<TreeNode>();
         if (files == null || files.Count == 0) { return nodes; }
@@ -75,12 +83,16 @@ public class GitFileTreeBuilder {
         while (i < files.Count) {
             GitDiffFile f = files[i];
             if (q == "" || f.path.ToLower().IndexOf(q) >= 0) {
-                string prefix = "[" + f.status + "]  ";
+                string badge = (f.status != null && f.status != "") ? f.status : "M";
+                int fg = ws != null ? ws.StatusArgb(badge) : 0;
+                string icon = GitWorkspaceStore.StatusIcon(badge);
+                string prefix = "[" + badge + "]  ";
                 string suffix = "   +" + Convert.ToString(f.added) + " -" + Convert.ToString(f.deleted);
                 if (!treeMode) {
-                    TreeNode flatNode = TreeNode.File(prefix + f.path + suffix, 0);
+                    TreeNode flatNode = TreeNode.FileIcon(prefix + f.path + suffix, 0, icon);
                     flatNode.path = f.path;
                     flatNode.payload = "commit-file";
+                    flatNode.WithColor(fg, fg);
                     nodes.Add(flatNode);
                 } else {
                     GitFileTreeBuilder.AppendPathIntoTree(
@@ -89,6 +101,8 @@ public class GitFileTreeBuilder {
                         f.path,
                         prefix,
                         suffix,
+                        icon,
+                        fg,
                         "commit-file",
                         q != "",
                         collapsedDirs
@@ -106,6 +120,8 @@ public class GitFileTreeBuilder {
         string relPath,
         string filePrefix,
         string fileSuffix,
+        string fileIcon,
+        int fileColor,
         string filePayload,
         bool forceExpand,
         Dictionary<string, bool> collapsedDirs
@@ -138,9 +154,10 @@ public class GitFileTreeBuilder {
             d = d + 1;
         }
 
-        TreeNode fileNode = TreeNode.File(filePrefix + baseName + fileSuffix, dirCount);
+        TreeNode fileNode = TreeNode.FileIcon(filePrefix + baseName + fileSuffix, dirCount, fileIcon);
         fileNode.path = relPath;
         fileNode.payload = filePayload;
+        fileNode.WithColor(fileColor, fileColor);
         nodes.Add(fileNode);
     }
 
@@ -255,7 +272,7 @@ public class GitFileTreeBuilder {
                     GitRef rr = remoteRefs[rri];
                     if (rr.shortName.StartsWith(prefix)) {
                         string subName = rr.shortName.Substring(prefix.Length);
-                        TreeNode rbn = TreeNode.FileIcon(subName, 2, "world");
+                        TreeNode rbn = TreeNode.FileIcon(subName, 2, "globe");
                         rbn.path = rr.shortName;
                         rbn.payload = "ref:remote";
                         nodes.Add(rbn);
@@ -268,7 +285,7 @@ public class GitFileTreeBuilder {
             int rri = 0;
             while (rri < remoteRefs.Count) {
                 GitRef rr = remoteRefs[rri];
-                TreeNode rbn = TreeNode.FileIcon(rr.shortName, 1, "world");
+                TreeNode rbn = TreeNode.FileIcon(rr.shortName, 1, "globe");
                 rbn.path = rr.shortName;
                 rbn.payload = "ref:remote";
                 nodes.Add(rbn);

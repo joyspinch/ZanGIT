@@ -291,7 +291,8 @@ public partial class ZanGitApp : Form {
             ZanGitApp.currentDetailFiles,
             ZanGitApp.fileTreeMode,
             "",
-            sess != null ? sess.collapsedCommitDirs : null
+            sess != null ? sess.collapsedCommitDirs : null,
+            ZanGitApp.workspace
         );
         if (ZanGitApp.commitFilesTreeView != null) {
             ZanGitApp.commitFilesTreeView.Bind(ZanGitApp.currentCommitFileNodes);

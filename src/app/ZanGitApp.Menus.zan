@@ -8,6 +8,7 @@ using Zan.Gui;
 using Zan.Gui.Widget;
 using Zan.Gui.Widgets;
 using Zan.Gui.Dialogs;
+using Zan.Gui.DataTable;
 using ZanGit.Core;
 
 public delegate void TextModalConfirmFn(string value);
@@ -25,6 +26,120 @@ public partial class ZanGitApp : Form {
     static void ShowMenuAtPointer(ContextMenu menu) {
         App app = ZanGitApp.ui.GetApp();
         menu.ShowAt(app, app.mouseX, app.mouseY);
+    }
+
+    // ---- Repo Manager DataGrid Converged Right-Click Context Menu (Single vs. Batch) ----
+
+    static void OnRepoGridContextMenu() {
+        DataGrid<RepoSummary> grid = ZanGitApp.repoManagerGrid;
+        if (grid == null || grid.st == null) { return; }
+        int row = grid.st.ctxRow;
+        int ctxX = grid.st.ctxX;
+        int ctxY = grid.st.ctxY;
+        ZanGitApp.ClearRepoGridCellBox(grid);
+
+        List<string> checkedPaths = ZanGitApp.CollectCheckedRepoPaths();
+        ContextMenu menu = new ContextMenu();
+
+        if (checkedPaths.Count >= 2) {
+            string cntTag = " (" + Convert.ToString(checkedPaths.Count) + " 个仓库)";
+            menu.AddItem("批量拉取更新 Pull" + cntTag, () => {
+                ZanGitApp.StartStreamingBatchOnTargets(checkedPaths, "pull", "");
+            });
+            menu.AddItem("批量推送提交 Push" + cntTag, () => {
+                ZanGitApp.StartStreamingBatchOnTargets(checkedPaths, "push", "");
+            });
+            menu.AddItem("批量抓取远端 Fetch" + cntTag, () => {
+                ZanGitApp.StartStreamingBatchOnTargets(checkedPaths, "fetch", "");
+            });
+            menu.AddSeparator();
+            menu.AddItem("批量暂存并提交" + cntTag + "...", () => {
+                ZanGitApp.PromptSingleTextModal(
+                    "多仓库批量暂存并提交" + cntTag,
+                    "自动跳过干净仓库与锁文件阻塞仓库，仅对有修改的仓库统一提交：",
+                    "输入统一提交说明，例如 chore: sync workspace...",
+                    "",
+                    "批量提交",
+                    (string msg) => { ZanGitApp.StartStreamingBatchOnTargets(checkedPaths, "commit", msg); }
+                );
+            });
+            menu.AddItem("批量切换分支" + cntTag + "...", () => {
+                ZanGitApp.PromptSingleTextModal(
+                    "多仓库批量切换分支" + cntTag,
+                    "将所选仓库统一切换到目标本地分支：",
+                    "输入分支名，例如 main 或 develop...",
+                    "main",
+                    "批量切换",
+                    (string br) => { ZanGitApp.StartStreamingBatchOnTargets(checkedPaths, "checkout", br); }
+                );
+            });
+            menu.AddItem("批量贮藏更改" + cntTag + "...", () => {
+                ZanGitApp.PromptSingleTextModal(
+                    "多仓库批量贮藏" + cntTag,
+                    "自动跳过干净仓库，将所选脏仓库的修改收入各自贮藏栈：",
+                    "输入贮藏备注，例如 WIP: batch sync...",
+                    "WIP: batch stash",
+                    "批量贮藏",
+                    (string note) => { ZanGitApp.StartStreamingBatchOnTargets(checkedPaths, "stash-push", note); }
+                );
+            });
+            menu.AddSeparator();
+            menu.AddItem("批量清理残留锁 .lock" + cntTag, () => {
+                ZanGitApp.StartStreamingBatchOnTargets(checkedPaths, "clean-locks", "");
+            });
+            menu.AddItem("取消全部勾选", () => {
+                ZanGitApp.Impl_OnBatchSelectNone();
+            });
+            menu.AddSeparator();
+            menu.AddItem("从列表移除已勾选的 " + Convert.ToString(checkedPaths.Count) + " 个仓库...", () => {
+                ZanGitApp.ShowConfirmModal(
+                    "移除已勾选仓库",
+                    "确定从仓库列表中移除选中的 " + Convert.ToString(checkedPaths.Count) + " 个仓库吗？（本地磁盘文件不会被删除）",
+                    "从列表移除",
+                    true,
+                    () => {
+                        int k = 0;
+                        while (k < checkedPaths.Count) {
+                            ZanGitApp.RemoveRepoCompletelyFromWorkspace(checkedPaths[k]);
+                            k = k + 1;
+                        }
+                        ZanGitApp.workspace.Save();
+                        ZanGitApp.RefreshRepoManagerListAsync(false);
+                    }
+                );
+            });
+            App appBatch = ZanGitApp.ui.GetApp();
+            menu.ShowAt(appBatch, ctxX > 0 ? ctxX : appBatch.mouseX, ctxY > 0 ? ctxY : appBatch.mouseY);
+            return;
+        }
+
+        if (row < 0 || row >= ZanGitApp.filteredRepoItems.Count) { return; }
+        RepoSummary rs = ZanGitApp.filteredRepoItems[row];
+        string path = rs.path;
+        string name = rs.name;
+
+        string openLabel = rs.isOpenTab ? ("切换到「" + name + "」标签页") : ("在新标签页打开「" + name + "」");
+        menu.AddItem(openLabel, () => { ZanGitApp.OpenOrActivateRepoTab(path); });
+        menu.AddSeparator();
+        menu.AddItem("拉取更新 (Pull)", () => { ZanGitApp.RunRemoteForRepoAsync(path, "pull"); });
+        menu.AddItem("推送本地提交 (Push)", () => { ZanGitApp.RunRemoteForRepoAsync(path, "push"); });
+        menu.AddItem("抓取远端引用 (Fetch)", () => { ZanGitApp.RunRemoteForRepoAsync(path, "fetch"); });
+        menu.AddSeparator();
+        menu.AddItem("仓库与远端配置 (.git/config)...", () => { ZanGitApp.ShowRepoConfigModal(path, 0); });
+        menu.AddItem(GitPlatform.RevealActionLabel(), () => { ZanGitApp.RevealRepoInFinder(path); });
+        menu.AddItem("在系统终端打开", () => { ZanGitApp.OpenRepoInTerminal(path); });
+        if (rs.hasLockFile) {
+            menu.AddItem("清理残留锁文件 (.lock)", () => { ZanGitApp.CleanLocksForRepo(path); });
+        }
+        menu.AddSeparator();
+        menu.AddItem("从仓库列表移除（不删本地文件）", () => {
+            ZanGitApp.RemoveRepoCompletelyFromWorkspace(path);
+            ZanGitApp.workspace.Save();
+            ZanGitApp.RefreshRepoManagerListAsync(false);
+            ZanGitApp.SetStatus("已从列表移除: " + name, "Removed");
+        });
+        App appSingle = ZanGitApp.ui.GetApp();
+        menu.ShowAt(appSingle, ctxX > 0 ? ctxX : appSingle.mouseX, ctxY > 0 ? ctxY : appSingle.mouseY);
     }
 
     // ---- Top Tab & Dropdown Menus ----
@@ -87,6 +202,7 @@ public partial class ZanGitApp : Form {
         menu.AddItem("批量清理残留锁文件 (.lock)", () => { ZanGitApp.StartStreamingBatch("clean-locks", ""); });
         menu.AddItem("全量刷新所有仓库状态", () => { ZanGitApp.RefreshRepoManagerListAsync(true); });
         menu.AddItem("全局 Git 配置 (~/.gitconfig)...", () => { ZanGitApp.ShowRepoConfigModal("", 0); });
+        menu.AddItem("文件状态颜色配置...", () => { ZanGitApp.ShowRepoConfigModal("", 4); });
         menu.AddSeparator();
         menu.AddItem("关闭全部已打开的仓库标签页", () => { ZanGitApp.CloseAllRepoTabs(); });
         menu.AddItem("从列表移除已勾选仓库（不删本地文件）...", () => {
@@ -142,6 +258,7 @@ public partial class ZanGitApp : Form {
         menu.AddItem("仓库与全局 Git 配置 (.git/config)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 0); });
         menu.AddItem("管理远端仓库 (Remotes)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 1); });
         menu.AddItem("编辑忽略规则 (.gitignore)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 2); });
+        menu.AddItem("文件状态颜色配置...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 4); });
         menu.AddSeparator();
         menu.AddItem("Worktree 与子模块检视", () => { ZanGitApp.OnShowWorktrees(); });
         menu.AddItem("贡献者提交统计", () => { ZanGitApp.OnShowAuthorStats(); });

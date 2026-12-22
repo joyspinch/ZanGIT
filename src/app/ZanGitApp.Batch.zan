@@ -12,7 +12,7 @@ using Zan.Gui.DataTable;
 using ZanGit.Core;
 
 public partial class ZanGitApp : Form {
-    // ---- Enterprise DataGrid<RepoSummary> Repo Manager Tab & Streaming Multi-Repo Batch Engine ----
+    // ---- Clean Multi-Repository DataGrid<RepoSummary> & Streaming Batch Engine ----
 
     static DataGrid<RepoSummary> BuildRepoManagerDataGrid() {
         DataGrid<RepoSummary> grid = new DataGrid<RepoSummary>();
@@ -20,92 +20,79 @@ public partial class ZanGitApp : Form {
         grid.Class = "zgit-datatable flex-1";
         grid.Grow();
         grid.ShowSelection = true;
-        grid.ShowRowNumbers = true;
+        grid.ShowRowNumbers = false;
         grid.ShowStripes = true;
-        grid.ShowStatusBar = true;
-        grid.ShowSummary = true;
+        grid.ShowStatusBar = false;
+        grid.ShowSummary = false;
+        grid.UseExternalRowMenu = true;
         grid.RowHeightPx = 34;
         grid.KeySelector = (RepoSummary r) => RowKey.Of(r.path);
 
-        // Col 0: Quick Open / Switch Tab action button (left-frozen)
-        GridColumn<RepoSummary> openCol = new GridColumn<RepoSummary>(DataColumn.ButtonCol("工作台", 60, "folder", "tiny ghost"));
-        openCol.FieldName = "openAction";
-        openCol.Freeze = 1;
-        openCol.Text = (RepoSummary r) => r.isOpenTab ? "切换" : "打开";
-        grid.gcols.Add(openCol);
-
-        // Col 1: Repository Name (left-frozen + row count summary)
-        GridColumn<RepoSummary> nameCol = new GridColumn<RepoSummary>("仓库名称", 154);
+        // Col 0: Repository Name (left-frozen; ● marks currently opened repo tabs)
+        GridColumn<RepoSummary> nameCol = new GridColumn<RepoSummary>("仓库名称", 180);
         nameCol.FieldName = "name";
         nameCol.Freeze = 1;
-        nameCol.SummaryKind = 5;
         nameCol.Text = (RepoSummary r) => (r.isOpenTab ? "● " : "") + r.name;
         grid.gcols.Add(nameCol);
 
-        // Col 2: Current Branch & short HEAD
-        GridColumn<RepoSummary> brCol = new GridColumn<RepoSummary>("当前分支", 136);
+        // Col 1: Current Branch & short HEAD
+        GridColumn<RepoSummary> brCol = new GridColumn<RepoSummary>("当前分支", 148);
         brCol.FieldName = "branch";
         brCol.Text = (RepoSummary r) => r.branch + (r.headShort != "" ? (" @ " + r.headShort) : "");
         grid.gcols.Add(brCol);
 
-        // Col 3: Working Tree Status Tag
-        GridColumn<RepoSummary> stCol = new GridColumn<RepoSummary>(DataColumn.TagCol("状态", 128, 1));
+        // Col 2: Pure Working Tree State Tag (zero duplicate numbers; colored from workspace status palette)
+        DataColumn stDesc = DataColumn.TagCol("状态", 88, 1);
+        ZanGitApp.ApplyStatusChoiceColorsToColumn(stDesc);
+        GridColumn<RepoSummary> stCol = new GridColumn<RepoSummary>(stDesc);
         stCol.FieldName = "statusTag";
-        stCol.Text = (RepoSummary r) => {
-            if (r.hasLockFile) { return "锁阻塞 .lock"; }
-            if (r.changeCount > 0) {
-                return "已改 " + Convert.ToString(r.changeCount) + " (" + Convert.ToString(r.stagedCount) + "/" + Convert.ToString(r.unstagedCount) + ")";
-            }
-            return "干净";
-        };
+        stCol.Text = (RepoSummary r) => ZanGitApp.FormatRepoStateLabel(r);
         grid.gcols.Add(stCol);
 
-        // Col 4: Change Count (numeric, highlighted when > 0, sum summary)
-        DataColumn chgDesc = DataColumn.HighlightGreater(DataColumn.Numeric("变更数", 74), 0, 0);
+        // Col 3: Change Count (numeric sort & clean integer display)
+        DataColumn chgDesc = DataColumn.HighlightGreater(DataColumn.Numeric("变更数", 78), 0, 0);
         DataColumn.CfStyle(chgDesc, 2);
         GridColumn<RepoSummary> chgCol = new GridColumn<RepoSummary>(chgDesc);
         chgCol.FieldName = "changeCount";
-        chgCol.SummaryKind = 1;
         chgCol.Num = (RepoSummary r) => r.changeCount;
         grid.gcols.Add(chgCol);
 
-        // Col 5: Ahead / Behind remote tracking badge
-        GridColumn<RepoSummary> syncCol = new GridColumn<RepoSummary>("远端同步", 86);
+        // Col 4: Ahead / Behind remote tracking badge
+        GridColumn<RepoSummary> syncCol = new GridColumn<RepoSummary>("远端同步", 92);
         syncCol.FieldName = "sync";
         syncCol.Alignment = 1;
         syncCol.Text = (RepoSummary r) => ZanGitApp.FormatRepoSyncBadge(r);
         grid.gcols.Add(syncCol);
 
-        // Col 6: Last Batch Result
-        GridColumn<RepoSummary> batchCol = new GridColumn<RepoSummary>("最近批量结果", 172);
+        // Col 5: Last Batch Result
+        GridColumn<RepoSummary> batchCol = new GridColumn<RepoSummary>("最近批量结果", 184);
         batchCol.FieldName = "lastBatchStatus";
         batchCol.Text = (RepoSummary r) => r.lastBatchStatus != "" ? r.lastBatchStatus : "-";
         grid.gcols.Add(batchCol);
 
-        // Col 7: Local Path
-        GridColumn<RepoSummary> pathCol = new GridColumn<RepoSummary>("本地路径", 256);
+        // Col 6: Local Path
+        GridColumn<RepoSummary> pathCol = new GridColumn<RepoSummary>("本地路径", 280);
         pathCol.FieldName = "path";
         pathCol.Text = (RepoSummary r) => r.path;
         grid.gcols.Add(pathCol);
 
-        // Col 8: Primary Remote URL
-        GridColumn<RepoSummary> remCol = new GridColumn<RepoSummary>("远端地址", 232);
+        // Col 7: Primary Remote URL
+        GridColumn<RepoSummary> remCol = new GridColumn<RepoSummary>("远端地址", 248);
         remCol.FieldName = "remoteUrl";
         remCol.Text = (RepoSummary r) => r.remoteUrl != "" ? r.remoteUrl : "(未配置远端)";
         grid.gcols.Add(remCol);
 
         grid.Bind(ZanGitApp.filteredRepoItems);
 
+        // Suppress spreadsheet cell-range box & drag-fill handle on read-only repo rows
+        // while preserving checked rows and keeping row double-click responsive.
         grid.CellClick.Add(() => {
-            int rIdx = grid.st.HitRow();
-            int cIdx = grid.st.HitCol();
-            if (cIdx == 0 && rIdx >= 0 && rIdx < ZanGitApp.filteredRepoItems.Count) {
-                ZanGitApp.OpenOrActivateRepoTab(ZanGitApp.filteredRepoItems[rIdx].path);
-            }
+            ZanGitApp.ClearRepoGridCellBox(grid);
         });
 
         grid.RowDoubleClick.Add(() => {
             int rIdx = grid.st.HitRow();
+            ZanGitApp.ClearRepoGridCellBox(grid);
             if (rIdx >= 0 && rIdx < ZanGitApp.filteredRepoItems.Count) {
                 ZanGitApp.OpenOrActivateRepoTab(ZanGitApp.filteredRepoItems[rIdx].path);
             }
@@ -115,8 +102,66 @@ public partial class ZanGitApp : Form {
             ZanGitApp.SyncGridSelectionToModel();
         });
 
-        grid.ContextMenuProvider = ZanGitApp.BuildRepoGridContextMenu;
+        grid.RowContext.Add(() => {
+            ZanGitApp.OnRepoGridContextMenu();
+        });
+
         return grid;
+    }
+
+    static string FormatRepoStateLabel(RepoSummary r) {
+        if (r == null) { return "干净"; }
+        if (r.hasLockFile) { return "锁阻塞"; }
+        if (r.changeCount > 0) {
+            if (r.unstagedCount == 0 && r.stagedCount > 0) { return "已暂存"; }
+            return "有修改";
+        }
+        return "干净";
+    }
+
+    static void ApplyStatusChoiceColorsToColumn(DataColumn col) {
+        if (col == null) { return; }
+        List<string> choices = new List<string>();
+        choices.Add("干净");
+        choices.Add("有修改");
+        choices.Add("已暂存");
+        choices.Add("锁阻塞");
+        col.choices = choices;
+
+        List<int> colors = new List<int>();
+        colors.Add(ZanGitApp.workspace.StatusArgb("A"));
+        colors.Add(ZanGitApp.workspace.StatusArgb("M"));
+        colors.Add(ZanGitApp.workspace.StatusArgb("?"));
+        colors.Add(ZanGitApp.workspace.StatusArgb("U"));
+        DataColumn.ChoiceColors(col, colors);
+    }
+
+    static void SyncRepoGridStatusColors() {
+        DataGrid<RepoSummary> grid = ZanGitApp.repoManagerGrid;
+        if (grid == null) { return; }
+        int i = 0;
+        while (i < grid.gcols.Count) {
+            if (grid.gcols[i].FieldName == "statusTag") {
+                ZanGitApp.ApplyStatusChoiceColorsToColumn(grid.gcols[i].desc);
+            }
+            i = i + 1;
+        }
+        grid.SyncDescs();
+        grid.Refresh();
+        if (ZanGitApp.ui != null) {
+            ZanGitApp.ui.GetApp().RequestRedraw();
+        }
+    }
+
+    static void ClearRepoGridCellBox(DataGrid<RepoSummary> grid) {
+        if (grid == null || grid.st == null) { return; }
+        DataTable.ClearRange(grid.st);
+        grid.st.rangeDrag = false;
+        grid.st.fillDrag = false;
+        grid.st.fillHX = -1;
+        grid.st.fillHY = -1;
+        grid.st.hitCol = -1;
+        ZanGitApp.SyncModelSelectionToGrid();
     }
 
     static string FormatRepoSyncBadge(RepoSummary r) {
@@ -131,69 +176,16 @@ public partial class ZanGitApp : Form {
         return s;
     }
 
-    static List<TableContextMenuItem> BuildRepoGridContextMenu(DataTableState st, List<DataColumn> cols, DataSource src, int row, int col) {
-        List<TableContextMenuItem> items = new List<TableContextMenuItem>();
-        if (row < 0 || row >= ZanGitApp.filteredRepoItems.Count) { return items; }
-        RepoSummary rs = ZanGitApp.filteredRepoItems[row];
-        string path = rs.path;
-        string name = rs.name;
-
-        string openLabel = rs.isOpenTab ? ("切换到「" + name + "」标签页") : ("在新标签页打开「" + name + "」");
-        items.Add(TableContextMenuItem.Item(openLabel, "folder", (DataTableState s0, DataSource d0, int r0, int c0) => {
-            ZanGitApp.OpenOrActivateRepoTab(path);
-        }));
-
-        string chkLabel = rs.selected ? "取消勾选此仓库" : "勾选此仓库用于批量操作";
-        items.Add(TableContextMenuItem.Item(chkLabel, "check", (DataTableState s0, DataSource d0, int r0, int c0) => {
-            rs.selected = !rs.selected;
-            ZanGitApp.SyncModelSelectionToGrid();
-            ZanGitApp.UpdateWorkspaceCounters();
-        }));
-
-        items.Add(TableContextMenuItem.Item("仓库与远端配置 (.git/config)...", "settings", (DataTableState s0, DataSource d0, int r0, int c0) => {
-            ZanGitApp.ShowRepoConfigModal(path, 0);
-        }));
-
-        items.Add(TableContextMenuItem.Item("拉取更新 (Pull)", "arrow-down", (DataTableState s0, DataSource d0, int r0, int c0) => {
-            ZanGitApp.RunRemoteForRepoAsync(path, "pull");
-        }));
-
-        items.Add(TableContextMenuItem.Item("推送本地提交 (Push)", "arrow-up", (DataTableState s0, DataSource d0, int r0, int c0) => {
-            ZanGitApp.RunRemoteForRepoAsync(path, "push");
-        }));
-
-        items.Add(TableContextMenuItem.Item("抓取远端引用 (Fetch)", "world", (DataTableState s0, DataSource d0, int r0, int c0) => {
-            ZanGitApp.RunRemoteForRepoAsync(path, "fetch");
-        }));
-
-        items.Add(TableContextMenuItem.Item(GitPlatform.RevealActionLabel(), "folder", (DataTableState s0, DataSource d0, int r0, int c0) => {
-            ZanGitApp.RevealRepoInFinder(path);
-        }));
-
-        items.Add(TableContextMenuItem.Item("在系统终端打开", "list", (DataTableState s0, DataSource d0, int r0, int c0) => {
-            ZanGitApp.OpenRepoInTerminal(path);
-        }));
-
-        items.Add(TableContextMenuItem.Item("清理残留锁 (.lock)", "refresh", (DataTableState s0, DataSource d0, int r0, int c0) => {
-            ZanGitApp.CleanLocksForRepo(path);
-        }));
-
-        items.Add(TableContextMenuItem.Danger("从仓库列表移除（不删本地文件）", "trash", (DataTableState s0, DataSource d0, int r0, int c0) => {
-            ZanGitApp.RemoveRepoCompletelyFromWorkspace(path);
-            ZanGitApp.workspace.Save();
-            ZanGitApp.RefreshRepoManagerListAsync(false);
-            ZanGitApp.SetStatus("已从列表移除: " + name, "Removed");
-        }));
-
-        return items;
-    }
-
     static void SyncModelSelectionToGrid() {
         DataGrid<RepoSummary> grid = ZanGitApp.repoManagerGrid;
         if (grid == null) { return; }
         ZanGitApp.suppressGridSelectionSync = true;
         grid.SyncDescs();
         DataTable.EnsureInit(grid.st, grid.descs, grid.source);
+        DataTable.ClearRange(grid.st);
+        grid.st.fillHX = -1;
+        grid.st.fillHY = -1;
+        grid.st.hitCol = -1;
         SelectionModel sel = DataTable.Selection(grid.st);
         sel.Clear();
         int i = 0;
@@ -211,6 +203,13 @@ public partial class ZanGitApp : Form {
         if (ZanGitApp.suppressGridSelectionSync) { return; }
         DataGrid<RepoSummary> grid = ZanGitApp.repoManagerGrid;
         if (grid == null) { return; }
+        // Ignore transient range-selection clears raised when clicking data cells outside the checkbox gutter.
+        if (ZanGitApp.ui != null) {
+            App app = ZanGitApp.ui.GetApp();
+            if (app != null && grid.bw > 0 && app.mouseX >= grid.bx + app.Scale(36)) {
+                return;
+            }
+        }
         int i = 0;
         while (i < ZanGitApp.filteredRepoItems.Count) {
             ZanGitApp.filteredRepoItems[i].selected = DataTable.IsSelected(grid.st, grid.source, i);
@@ -282,7 +281,7 @@ public partial class ZanGitApp : Form {
     }
 
     static void RebuildFilteredRepos() {
-        // Mutate filteredRepoItems in-place so DataGrid<RepoSummary> preserves user column widths, sort, and column filters!
+        // Mutate filteredRepoItems in-place so DataGrid<RepoSummary> preserves user column widths, sort, and column filters.
         ZanGitApp.filteredRepoItems.Clear();
         string q = ZanGitApp.repoFilterText.ToLower();
         int i = 0;
@@ -320,9 +319,10 @@ public partial class ZanGitApp : Form {
         }
         Label selLbl = (Label)ZanGitApp.ui.Ctl("RepoSelectionInfo");
         if (selLbl != null) {
-            selLbl.Text = sel > 0
+            string txt = sel > 0
                 ? ("已勾选 " + Convert.ToString(sel) + " / " + Convert.ToString(total) + " 个仓库")
-                : ("共 " + Convert.ToString(ZanGitApp.filteredRepoItems.Count) + " 个仓库（未勾选时批量作用于当前列表）");
+                : ("共 " + Convert.ToString(ZanGitApp.filteredRepoItems.Count) + " 个仓库（双击打开标签页 · 表头勾选支持批量右键操作）");
+            selLbl.Text = txt;
         }
         StatusBar sb = (StatusBar)ZanGitApp.ui.Ctl("MainStatusBar");
         if (sb != null) {
@@ -391,17 +391,22 @@ public partial class ZanGitApp : Form {
         }
     }
 
-    static List<string> CollectBatchTargetPaths() {
-        List<string> targets = new List<string>();
+    static List<string> CollectCheckedRepoPaths() {
+        List<string> checkedList = new List<string>();
         int i = 0;
         while (i < ZanGitApp.allRepoItems.Count) {
             if (ZanGitApp.allRepoItems[i].selected) {
-                targets.Add(ZanGitApp.allRepoItems[i].path);
+                checkedList.Add(ZanGitApp.allRepoItems[i].path);
             }
             i = i + 1;
         }
+        return checkedList;
+    }
+
+    static List<string> CollectBatchTargetPaths() {
+        List<string> targets = ZanGitApp.CollectCheckedRepoPaths();
         if (targets.Count == 0) {
-            i = 0;
+            int i = 0;
             while (i < ZanGitApp.filteredRepoItems.Count) {
                 targets.Add(ZanGitApp.filteredRepoItems[i].path);
                 i = i + 1;
@@ -411,12 +416,15 @@ public partial class ZanGitApp : Form {
     }
 
     static void StartStreamingBatch(string action, string arg1) {
+        ZanGitApp.StartStreamingBatchOnTargets(ZanGitApp.CollectBatchTargetPaths(), action, arg1);
+    }
+
+    static void StartStreamingBatchOnTargets(List<string> targets, string action, string arg1) {
         if (ZanGitApp.batchRunning) {
             ZanGitApp.SetStatus("已有批量任务正在运行，请等待完成或点击「停止批量」", "Batch Busy");
             return;
         }
-        List<string> targets = ZanGitApp.CollectBatchTargetPaths();
-        if (targets.Count == 0) {
+        if (targets == null || targets.Count == 0) {
             ZanGitApp.SetStatus("仓库列表为空，请先点击「打开仓库」或「扫描目录」", "No Repos");
             return;
         }
@@ -451,7 +459,6 @@ public partial class ZanGitApp : Form {
             ZanGitApp.SetStatus(summary, "Batch Done");
             ZanGitApp.RefreshRepoManagerListAsync(true);
 
-            // Refresh any currently opened repo tabs so tab state stays 100% synchronized
             int ti = 0;
             while (ti < ZanGitApp.openTabs.Count) {
                 if (ZanGitApp.openTabs[ti].loaded) {

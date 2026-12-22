@@ -4,13 +4,28 @@ using System.Collections.Generic;
 using Zan.Json;
 
 namespace ZanGit.Core {
-    // Persists multi-repo workspace list, open repository tabs, active tab, and skin preference in ~/.zangit/workspace.json.
+    // Persists multi-repo workspace list, open repository tabs, active tab, skin preference,
+    // and user-customizable Git file status colors in ~/.zangit/workspace.json.
     public class GitWorkspaceStore {
+        public const string DefaultColorModified = "#D97706";
+        public const string DefaultColorAdded = "#2EA043";
+        public const string DefaultColorDeleted = "#E5534B";
+        public const string DefaultColorUntracked = "#3B82F6";
+        public const string DefaultColorRenamed = "#9333EA";
+        public const string DefaultColorConflict = "#DC2626";
+
         public string skinName;
         public string activeRepoPath;
         public string activeTabPath; // "" means the fixed "仓库列表" home tab; otherwise canonical repo.workDir
         public List<string> repoPaths;
         public List<string> openTabPaths;
+
+        public string colorModified;
+        public string colorAdded;
+        public string colorDeleted;
+        public string colorUntracked;
+        public string colorRenamed;
+        public string colorConflict;
 
         public GitWorkspaceStore() {
             this.skinName = "obsidian";
@@ -18,6 +33,92 @@ namespace ZanGit.Core {
             this.activeTabPath = "";
             this.repoPaths = new List<string>();
             this.openTabPaths = new List<string>();
+            this.ResetStatusColors();
+        }
+
+        public void ResetStatusColors() {
+            this.colorModified = GitWorkspaceStore.DefaultColorModified;
+            this.colorAdded = GitWorkspaceStore.DefaultColorAdded;
+            this.colorDeleted = GitWorkspaceStore.DefaultColorDeleted;
+            this.colorUntracked = GitWorkspaceStore.DefaultColorUntracked;
+            this.colorRenamed = GitWorkspaceStore.DefaultColorRenamed;
+            this.colorConflict = GitWorkspaceStore.DefaultColorConflict;
+        }
+
+        private static int HexNibble(int ch) {
+            if (ch >= 48 && ch <= 57) { return ch - 48; }
+            if (ch >= 65 && ch <= 70) { return ch - 55; }
+            if (ch >= 97 && ch <= 102) { return ch - 87; }
+            return -1;
+        }
+
+        private static char HexDigit(int nib) {
+            int v = nib & 15;
+            return v < 10 ? (char)(48 + v) : (char)(55 + v);
+        }
+
+        public static string FormatHexRgb(int argb) {
+            int r = (argb >> 16) & 255;
+            int g = (argb >> 8) & 255;
+            int b = argb & 255;
+            return "#"
+                + GitWorkspaceStore.HexDigit(r >> 4) + GitWorkspaceStore.HexDigit(r)
+                + GitWorkspaceStore.HexDigit(g >> 4) + GitWorkspaceStore.HexDigit(g)
+                + GitWorkspaceStore.HexDigit(b >> 4) + GitWorkspaceStore.HexDigit(b);
+        }
+
+        public static int ParseHexArgb(string hex, int fallback) {
+            if (hex == null) { return fallback; }
+            string s = hex.Trim();
+            int off = 0;
+            if (s.Length > 0 && (s[0] & 255) == 35) { off = 1; }
+            int rem = s.Length - off;
+            if (rem != 6 && rem != 8) { return fallback; }
+            int rHi = GitWorkspaceStore.HexNibble(s[off] & 255);
+            int rLo = GitWorkspaceStore.HexNibble(s[off + 1] & 255);
+            int gHi = GitWorkspaceStore.HexNibble(s[off + 2] & 255);
+            int gLo = GitWorkspaceStore.HexNibble(s[off + 3] & 255);
+            int bHi = GitWorkspaceStore.HexNibble(s[off + 4] & 255);
+            int bLo = GitWorkspaceStore.HexNibble(s[off + 5] & 255);
+            if (rHi < 0 || rLo < 0 || gHi < 0 || gLo < 0 || bHi < 0 || bLo < 0) {
+                return fallback;
+            }
+            int r = (rHi << 4) | rLo;
+            int g = (gHi << 4) | gLo;
+            int b = (bHi << 4) | bLo;
+            return (255 << 24) | (r << 16) | (g << 8) | b;
+        }
+
+        public static string NormalizeHexColor(string raw, string fallback) {
+            int fbArgb = GitWorkspaceStore.ParseHexArgb(fallback, (255 << 24) | (128 << 16) | (128 << 8) | 128);
+            int parsed = GitWorkspaceStore.ParseHexArgb(raw, -1);
+            if (parsed == -1 && (raw == null || raw.Trim().ToUpper() != "#FFFFFF")) {
+                return GitWorkspaceStore.FormatHexRgb(fbArgb);
+            }
+            return GitWorkspaceStore.FormatHexRgb(parsed);
+        }
+
+        public string StatusHex(string code) {
+            if (code == "A") { return this.colorAdded; }
+            if (code == "D") { return this.colorDeleted; }
+            if (code == "?") { return this.colorUntracked; }
+            if (code == "R" || code == "C") { return this.colorRenamed; }
+            if (code == "U") { return this.colorConflict; }
+            return this.colorModified;
+        }
+
+        public int StatusArgb(string code) {
+            string hex = this.StatusHex(code);
+            return GitWorkspaceStore.ParseHexArgb(hex, 0);
+        }
+
+        public static string StatusIcon(string code) {
+            if (code == "A") { return "plus"; }
+            if (code == "D") { return "trash"; }
+            if (code == "?") { return "info"; }
+            if (code == "R" || code == "C") { return "arrow-right"; }
+            if (code == "U") { return "warning"; }
+            return "edit";
         }
 
         public static string ConfigPath() {
@@ -35,6 +136,22 @@ namespace ZanGit.Core {
 
             JsonValue sk = root.Get("skin");
             if (sk != null && sk.Str() != "") { ws.skinName = sk.Str(); }
+
+            JsonValue sc = root.Get("statusColors");
+            if (sc != null && sc.IsObject()) {
+                JsonValue cm = sc.Get("modified");
+                if (cm != null && cm.Str() != "") { ws.colorModified = GitWorkspaceStore.NormalizeHexColor(cm.Str(), GitWorkspaceStore.DefaultColorModified); }
+                JsonValue ca = sc.Get("added");
+                if (ca != null && ca.Str() != "") { ws.colorAdded = GitWorkspaceStore.NormalizeHexColor(ca.Str(), GitWorkspaceStore.DefaultColorAdded); }
+                JsonValue cd = sc.Get("deleted");
+                if (cd != null && cd.Str() != "") { ws.colorDeleted = GitWorkspaceStore.NormalizeHexColor(cd.Str(), GitWorkspaceStore.DefaultColorDeleted); }
+                JsonValue cu = sc.Get("untracked");
+                if (cu != null && cu.Str() != "") { ws.colorUntracked = GitWorkspaceStore.NormalizeHexColor(cu.Str(), GitWorkspaceStore.DefaultColorUntracked); }
+                JsonValue cr = sc.Get("renamed");
+                if (cr != null && cr.Str() != "") { ws.colorRenamed = GitWorkspaceStore.NormalizeHexColor(cr.Str(), GitWorkspaceStore.DefaultColorRenamed); }
+                JsonValue cc = sc.Get("conflict");
+                if (cc != null && cc.Str() != "") { ws.colorConflict = GitWorkspaceStore.NormalizeHexColor(cc.Str(), GitWorkspaceStore.DefaultColorConflict); }
+            }
 
             JsonValue arr = root.Get("repos");
             if (arr != null && arr.IsArray()) {
@@ -162,6 +279,15 @@ namespace ZanGit.Core {
             root.PutStr("skin", this.skinName);
             root.PutStr("activeRepo", this.activeRepoPath);
             root.PutStr("activeTab", this.activeTabPath == "" ? "__REPO_LIST__" : this.activeTabPath);
+
+            JsonValue sc = JsonValue.NewObject();
+            sc.PutStr("modified", GitWorkspaceStore.NormalizeHexColor(this.colorModified, GitWorkspaceStore.DefaultColorModified));
+            sc.PutStr("added", GitWorkspaceStore.NormalizeHexColor(this.colorAdded, GitWorkspaceStore.DefaultColorAdded));
+            sc.PutStr("deleted", GitWorkspaceStore.NormalizeHexColor(this.colorDeleted, GitWorkspaceStore.DefaultColorDeleted));
+            sc.PutStr("untracked", GitWorkspaceStore.NormalizeHexColor(this.colorUntracked, GitWorkspaceStore.DefaultColorUntracked));
+            sc.PutStr("renamed", GitWorkspaceStore.NormalizeHexColor(this.colorRenamed, GitWorkspaceStore.DefaultColorRenamed));
+            sc.PutStr("conflict", GitWorkspaceStore.NormalizeHexColor(this.colorConflict, GitWorkspaceStore.DefaultColorConflict));
+            root.Put("statusColors", sc);
 
             JsonValue arr = JsonValue.NewArray();
             int i = 0;
