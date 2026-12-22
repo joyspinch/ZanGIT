@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Deep obsidian midnight squircle gradient -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#17233B"/>
+      <stop offset="48%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#090E1A"/>
+    </linearGradient>
+
+    <!-- Soft ambient cyan-sapphire glow behind the Git-Z mark -->
+    <radialGradient id="ambientGlow" cx="50%" cy="46%" r="52%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#2563EB" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Rim highlight -->
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.42"/>
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#1E293B" stop-opacity="0.40"/>
+    </linearGradient>
+
+    <!-- Vibrant Git-Z path gradient -->
+    <linearGradient id="zPathGrad" x1="260" y1="260" x2="764" y2="764" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="45%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+
+    <!-- Soft drop shadow for the mark -->
+    <filter id="markShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#020617" flood-opacity="0.58"/>
+    </filter>
+  </defs>
+
+  <!-- Outer rounded squircle badge (macOS standard proportions) -->
+  <rect x="64" y="64" width="896" height="896" rx="204" ry="204" fill="url(#bgGrad)"/>
+  <rect x="64" y="64" width="896" height="896" rx="204" ry="204" fill="url(#ambientGlow)"/>
+  <rect x="68" y="68" width="888" height="888" rx="200" ry="200" fill="none" stroke="url(#rimGrad)" stroke-width="6"/>
+
+  <!-- Subtle diagonal grid accent lines -->
+  <g stroke="#334155" stroke-opacity="0.22" stroke-width="2">
+    <line x1="220" y1="308" x2="804" y2="308"/>
+    <line x1="220" y1="512" x2="804" y2="512"/>
+    <line x1="220" y1="716" x2="804" y2="716"/>
+  </g>
+
+  <!-- Stylized Z-shaped Git Branch & Merge Graph -->
+  <g filter="url(#markShadow)">
+    <!-- Secondary subtle branch rail connecting left nodes -->
+    <path d="M 304 308 L 304 512 C 304 600, 304 640, 304 716"
+          fill="none" stroke="#3B82F6" stroke-opacity="0.28" stroke-width="26" stroke-linecap="round"/>
+
+    <!-- Main luminous Z Git path -->
+    <path d="M 304 308 L 720 308 L 304 716 L 720 716"
+          fill="none" stroke="url(#zPathGrad)" stroke-width="76" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Commit Node 1: Top-Left (source branch) -->
+    <circle cx="304" cy="308" r="76" fill="#0F172A"/>
+    <circle cx="304" cy="308" r="64" fill="none" stroke="#60A5FA" stroke-width="20"/>
+    <circle cx="304" cy="308" r="30" fill="#F8FAFC"/>
+
+    <!-- Commit Node 2: Top-Right (fork/head) -->
+    <circle cx="720" cy="308" r="82" fill="#0F172A"/>
+    <circle cx="720" cy="308" r="68" fill="none" stroke="#38BDF8" stroke-width="22"/>
+    <circle cx="720" cy="308" r="32" fill="#E0F2FE"/>
+
+    <!-- Commit Node 3: Bottom-Left (merge point) -->
+    <circle cx="304" cy="716" r="82" fill="#0F172A"/>
+    <circle cx="304" cy="716" r="68" fill="none" stroke="#22D3EE" stroke-width="22"/>
+    <circle cx="304" cy="716" r="32" fill="#ECFEFF"/>
+
+    <!-- Commit Node 4: Bottom-Right (main target) -->
+    <circle cx="720" cy="716" r="76" fill="#0F172A"/>
+    <circle cx="720" cy="716" r="64" fill="none" stroke="#34D399" stroke-width="20"/>
+    <circle cx="720" cy="716" r="30" fill="#F8FAFC"/>
+  </g>
+</svg>
