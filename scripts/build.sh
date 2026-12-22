@@ -61,8 +61,13 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
     echo "[build] Compiling ZanGIT GUI..."
     "$ZANC" \
       "${CORE_SRCS[@]}" \
+      "$ROOT/src/app/GitFileTreeBuilder.zan" \
       "$ROOT/src/app/ZanGitRows.zan" \
       "$ROOT/src/app/ZanGitApp.zan" \
+      "$ROOT/src/app/ZanGitApp.RepoOps.zan" \
+      "$ROOT/src/app/ZanGitApp.Batch.zan" \
+      "$ROOT/src/app/ZanGitApp.Menus.zan" \
+      "$ROOT/src/app/ZanGitApp.Modals.zan" \
       --entry "$ROOT/src/app/ZanGitApp.zan" \
       --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
       --auto-stdlib \

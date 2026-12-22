@@ -34,11 +34,49 @@ namespace ZanGit.Core {
             this.RefreshMetadata();
         }
 
-        public static GitRepository Open(string startPath) {
-            if (startPath == null || startPath.Trim().Length == 0) {
-                startPath = Directory.GetCurrentDirectory();
+        public static string NormalizeUserPath(string rawPath) {
+            if (rawPath == null) { return ""; }
+            string s = rawPath.Trim();
+            if (s.Length >= 2) {
+                int first = s[0] & 255;
+                int last = s[s.Length - 1] & 255;
+                if ((first == 34 && last == 34) || (first == 39 && last == 39)) {
+                    s = s.Substring(1, s.Length - 2).Trim();
+                }
             }
-            string cur = Path.GetFullPath(startPath);
+            if (s.Length == 0) { return ""; }
+            if (s == "~" || s.StartsWith("~/") || s.StartsWith("~\\")) {
+                string home = Environment.GetEnvironmentVariable("HOME");
+                if (home == null || home == "") {
+                    home = Environment.GetEnvironmentVariable("USERPROFILE");
+                }
+                if (home != null && home != "") {
+                    if (s == "~") { s = home; }
+                    else { s = Path.Combine(home, s.Substring(2)); }
+                }
+            }
+            string full = Path.GetFullPath(s);
+            while (full.Length > 1 && (full.EndsWith("/") || full.EndsWith("\\"))) {
+                full = full.Substring(0, full.Length - 1);
+            }
+            if (Path.GetFileName(full) == ".git" && Directory.Exists(full)) {
+                string parent = Path.GetDirectoryName(full);
+                if (parent != null && parent != "") { full = parent; }
+            }
+            return full;
+        }
+
+        public static GitRepository Open(string startPath) {
+            string raw = (startPath == null || startPath.Trim().Length == 0)
+                ? Directory.GetCurrentDirectory()
+                : startPath;
+            string cur = GitRepository.NormalizeUserPath(raw);
+            if (cur == "" || (!Directory.Exists(cur) && !File.Exists(cur))) {
+                return null;
+            }
+            if (File.Exists(cur) && !Directory.Exists(cur)) {
+                cur = Path.GetDirectoryName(cur);
+            }
             int guard = 0;
             while (cur != null && cur.Length > 0 && guard < 64) {
                 string dotGit = Path.Combine(cur, ".git");
@@ -50,7 +88,9 @@ namespace ZanGit.Core {
                     string txt = File.ReadAllText(dotGit).Trim();
                     if (txt.StartsWith("gitdir:")) {
                         string target = txt.Substring(7).Trim();
-                        string resolved = Path.IsPathRooted(target) ? target : Path.GetFullPath(Path.Combine(cur, target));
+                        string resolved = Path.IsPathRooted(target)
+                            ? GitRepository.NormalizeUserPath(target)
+                            : GitRepository.NormalizeUserPath(Path.Combine(cur, target));
                         if (Directory.Exists(resolved)) {
                             return new GitRepository(cur, resolved);
                         }
@@ -65,10 +105,11 @@ namespace ZanGit.Core {
         }
 
         public static GitRepository Init(string targetDir) {
-            if (targetDir == null || targetDir.Trim().Length == 0) {
-                targetDir = Directory.GetCurrentDirectory();
-            }
-            string full = Path.GetFullPath(targetDir);
+            string raw = (targetDir == null || targetDir.Trim().Length == 0)
+                ? Directory.GetCurrentDirectory()
+                : targetDir;
+            string full = GitRepository.NormalizeUserPath(raw);
+            if (full == "") { return null; }
             Directory.CreateDirectoryRecursive(full);
             string git = Path.Combine(full, ".git");
             Directory.CreateDirectoryRecursive(Path.Combine(git, "objects"));
@@ -529,6 +570,61 @@ namespace ZanGit.Core {
                 i = i + 1;
             }
             return "";
+        }
+
+        public void ComputeAheadBehind(out int ahead, out int behind) {
+            ahead = 0;
+            behind = 0;
+            if (this.headOid == "" || this.currentBranch == "" || this.currentBranch.StartsWith("(")) {
+                return;
+            }
+            string upstreamOid = this.ResolveRef("refs/remotes/origin/" + this.currentBranch);
+            if (upstreamOid == "") {
+                int i = 0;
+                while (i < this.refs.Count) {
+                    GitRef r = this.refs[i];
+                    if (r.kind == "remote" && r.shortName.EndsWith("/" + this.currentBranch)) {
+                        upstreamOid = r.oid;
+                        break;
+                    }
+                    i = i + 1;
+                }
+            }
+            if (upstreamOid == "" || upstreamOid == this.headOid) { return; }
+
+            Dictionary<string, bool> localAnc = this.CollectAncestors(this.headOid, 96);
+            Dictionary<string, bool> remoteAnc = this.CollectAncestors(upstreamOid, 96);
+
+            foreach (string lOid in localAnc.Keys) {
+                if (!remoteAnc.ContainsKey(lOid)) { ahead = ahead + 1; }
+            }
+            foreach (string rOid in remoteAnc.Keys) {
+                if (!localAnc.ContainsKey(rOid)) { behind = behind + 1; }
+            }
+        }
+
+        private Dictionary<string, bool> CollectAncestors(string startOid, int maxNodes) {
+            Dictionary<string, bool> visited = new Dictionary<string, bool>();
+            if (startOid == "") { return visited; }
+            List<string> queue = new List<string>();
+            queue.Add(startOid);
+            int qi = 0;
+            while (qi < queue.Count && visited.Count < maxNodes) {
+                string cur = queue[qi];
+                qi = qi + 1;
+                if (visited.ContainsKey(cur)) { continue; }
+                visited[cur] = true;
+                GitCommit c = this.store.ParseCommit(cur);
+                if (c != null) {
+                    int pi = 0;
+                    while (pi < c.parents.Count) {
+                        string p = c.parents[pi];
+                        if (!visited.ContainsKey(p)) { queue.Add(p); }
+                        pi = pi + 1;
+                    }
+                }
+            }
+            return visited;
         }
 
         private static void SortStatusItems(List<GitStatusItem> list) {

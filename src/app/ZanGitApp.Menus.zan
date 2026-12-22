@@ -1,0 +1,563 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
+using Zan.Gui;
+using Zan.Gui.Widget;
+using Zan.Gui.Widgets;
+using Zan.Gui.Dialogs;
+using ZanGit.Core;
+
+public delegate void TextModalConfirmFn(string value);
+
+public partial class ZanGitApp : Form {
+
+    static void ShowMenuUnderControl(ContextMenu menu, string ctlId) {
+        App app = ZanGitApp.ui.GetApp();
+        Control btn = ZanGitApp.ui.Ctl(ctlId);
+        int x = btn != null ? btn.bx : app.mouseX;
+        int y = btn != null ? (btn.by + btn.bh + 2) : app.mouseY;
+        menu.ShowAt(app, x, y);
+    }
+
+    static void ShowMenuAtPointer(ContextMenu menu) {
+        App app = ZanGitApp.ui.GetApp();
+        menu.ShowAt(app, app.mouseX, app.mouseY);
+    }
+
+    // ---- Top Tab & Dropdown Menus ----
+
+    static void ShowTabContextMenu(int tabIdx) {
+        int sIdx = tabIdx - 1;
+        if (sIdx < 0 || sIdx >= ZanGitApp.openTabs.Count) { return; }
+        RepoTabSession sess = ZanGitApp.openTabs[sIdx];
+
+        ContextMenu menu = new ContextMenu();
+        menu.AddItem("刷新「" + sess.repoName + "」", () => { ZanGitApp.ReloadSessionAsync(sess); });
+        menu.AddItem("拉取更新 (Pull)", () => { ZanGitApp.RunRemoteForRepoAsync(sess.repoPath, "pull"); });
+        menu.AddItem("推送 (Push)", () => { ZanGitApp.RunRemoteForRepoAsync(sess.repoPath, "push"); });
+        menu.AddSeparator();
+        menu.AddItem("在访达中显示", () => { ZanGitApp.RevealRepoInFinder(sess.repoPath); });
+        menu.AddItem("在终端中打开", () => { ZanGitApp.OpenRepoInTerminal(sess.repoPath); });
+        menu.AddSeparator();
+        menu.AddItem("关闭此标签页", () => { ZanGitApp.CloseRepoTabAt(tabIdx); });
+        if (ZanGitApp.openTabs.Count > 1) {
+            menu.AddItem("关闭其他仓库标签页", () => { ZanGitApp.CloseOtherRepoTabs(tabIdx); });
+        }
+        menu.AddItem("关闭全部仓库标签页", () => { ZanGitApp.CloseAllRepoTabs(); });
+        ZanGitApp.ShowMenuAtPointer(menu);
+    }
+
+    static void OpenBatchMoreMenu() {
+        ContextMenu menu = new ContextMenu();
+        menu.AddItem("批量提交修改 (Commit)...", () => {
+            ZanGitApp.PromptSingleTextModal(
+                "多仓库批量暂存并提交",
+                "自动跳过干净仓库与锁文件阻塞仓库，仅对有修改的仓库统一提交：",
+                "输入统一提交说明，例如 chore: sync workspace...",
+                "",
+                "批量提交",
+                (string msg) => { ZanGitApp.StartStreamingBatch("commit", msg); }
+            );
+        });
+        menu.AddItem("批量切换分支 (Checkout)...", () => {
+            ZanGitApp.PromptSingleTextModal(
+                "多仓库批量切换分支",
+                "将所选仓库统一切换到目标本地分支：",
+                "输入分支名，例如 main 或 develop...",
+                "main",
+                "批量切换",
+                (string br) => { ZanGitApp.StartStreamingBatch("checkout", br); }
+            );
+        });
+        menu.AddItem("批量贮藏未提交更改 (Stash)...", () => {
+            ZanGitApp.PromptSingleTextModal(
+                "多仓库批量贮藏 (Stash)",
+                "自动跳过干净仓库，将所选脏仓库的修改收入各自贮藏栈：",
+                "输入贮藏备注，例如 WIP: batch sync...",
+                "WIP: batch stash",
+                "批量贮藏",
+                (string note) => { ZanGitApp.StartStreamingBatch("stash-push", note); }
+            );
+        });
+        menu.AddSeparator();
+        menu.AddItem("批量清理残留锁文件 (.lock)", () => { ZanGitApp.StartStreamingBatch("clean-locks", ""); });
+        menu.AddItem("全量刷新所有仓库状态", () => { ZanGitApp.RefreshRepoManagerListAsync(true); });
+        menu.AddSeparator();
+        menu.AddItem("关闭全部已打开的仓库标签页", () => { ZanGitApp.CloseAllRepoTabs(); });
+        menu.AddItem("从列表移除已勾选仓库（不删本地文件）...", () => {
+            List<string> toRemove = new List<string>();
+            int i = 0;
+            while (i < ZanGitApp.allRepoItems.Count) {
+                if (ZanGitApp.allRepoItems[i].selected) { toRemove.Add(ZanGitApp.allRepoItems[i].path); }
+                i = i + 1;
+            }
+            if (toRemove.Count == 0) {
+                ZanGitApp.SetStatus("请先勾选要从列表中移除的仓库", "None checked");
+                return;
+            }
+            ZanGitApp.ShowConfirmModal(
+                "移除已勾选仓库",
+                "确定从仓库列表中移除选中的 " + Convert.ToString(toRemove.Count) + " 个仓库吗？（本地磁盘文件不会被删除）",
+                "从列表移除",
+                true,
+                () => {
+                    int k = 0;
+                    while (k < toRemove.Count) {
+                        ZanGitApp.RemoveRepoCompletelyFromWorkspace(toRemove[k]);
+                        k = k + 1;
+                    }
+                    ZanGitApp.workspace.Save();
+                    ZanGitApp.RefreshRepoManagerListAsync(false);
+                }
+            );
+        });
+        ZanGitApp.ShowMenuUnderControl(menu, "BtnBatchMore");
+    }
+
+    static void RemoveRepoCompletelyFromWorkspace(string repoPath) {
+        int ti = 0;
+        while (ti < ZanGitApp.openTabs.Count) {
+            if (ZanGitApp.openTabs[ti].repoPath == repoPath) {
+                ZanGitApp.CloseRepoTabAt(ti + 1);
+                break;
+            }
+            ti = ti + 1;
+        }
+        ZanGitApp.workspace.RemoveRepoPath(repoPath);
+    }
+
+    static void OpenToolsMenu() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null) { return; }
+        ContextMenu menu = new ContextMenu();
+        menu.AddItem("新建分支...", () => { ZanGitApp.PromptNewBranchAt("", "HEAD (" + sess.snap.branch + ")"); });
+        menu.AddItem("新建标签 (Tag)...", () => { ZanGitApp.PromptNewTagAt("", "HEAD (" + sess.snap.branch + ")"); });
+        menu.AddItem("贮藏当前修改 (Stash)...", () => { ZanGitApp.PromptNewStash(); });
+        menu.AddSeparator();
+        menu.AddItem("Worktree 与子模块检视", () => { ZanGitApp.OnShowWorktrees(); });
+        menu.AddItem("贡献者提交统计", () => { ZanGitApp.OnShowAuthorStats(); });
+        menu.AddItem("远端仓库配置 (Remotes)", () => { ZanGitApp.OnShowRemotes(); });
+        menu.AddItem("导出当前提交补丁 (.patch)", () => { ZanGitApp.ExportCurrentPatch(); });
+        menu.AddItem("查看操作日志", () => { ZanGitApp.OnShowCommandLog(); });
+        menu.AddSeparator();
+        menu.AddItem("AI 资源哨兵与 Pure-Zan 性能对拍...", () => { ZanGitApp.ShowResourceGuardModal(); });
+        menu.AddItem("清理当前仓库残留锁 (.lock)", () => { ZanGitApp.CleanLocksForRepo(sess.repoPath); });
+        menu.AddSeparator();
+        menu.AddItem("关闭当前仓库标签页", () => { ZanGitApp.CloseRepoTabAt(ZanGitApp.activeTabIdx); });
+        ZanGitApp.ShowMenuUnderControl(menu, "BtnMoreTools");
+    }
+
+    static void OpenPrefixMenu() {
+        ContextMenu menu = new ContextMenu();
+        menu.AddItem("feat: 新功能", () => { ZanGitApp.ApplyCommitPrefix("feat: "); });
+        menu.AddItem("fix: 修复缺陷", () => { ZanGitApp.ApplyCommitPrefix("fix: "); });
+        menu.AddItem("refactor: 代码重构", () => { ZanGitApp.ApplyCommitPrefix("refactor: "); });
+        menu.AddItem("perf: 性能优化", () => { ZanGitApp.ApplyCommitPrefix("perf: "); });
+        menu.AddItem("docs: 文档更新", () => { ZanGitApp.ApplyCommitPrefix("docs: "); });
+        menu.AddItem("chore: 构建与杂项", () => { ZanGitApp.ApplyCommitPrefix("chore: "); });
+        ZanGitApp.ShowMenuUnderControl(menu, "BtnCommitPrefix");
+    }
+
+    static void OpenFileTraceMenu() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null) { return; }
+        string target = sess.activeFilePath;
+        ContextMenu menu = new ContextMenu();
+        menu.AddItem("查看文件提交历史", () => { ZanGitApp.InspectFileHistory(target); });
+        menu.AddItem("查看逐行追溯 (Blame)", () => { ZanGitApp.InspectFileBlame(target); });
+        ZanGitApp.ShowMenuUnderControl(menu, "BtnChangesTrace");
+    }
+
+    static void OpenHistoryFileMenu() {
+        string target = ZanGitApp.currentHistoryFilePath;
+        ContextMenu menu = new ContextMenu();
+        menu.AddItem("查看文件提交历史", () => { ZanGitApp.InspectFileHistory(target); });
+        menu.AddItem("查看逐行追溯 (Blame)", () => { ZanGitApp.InspectFileBlame(target); });
+        if (ZanGitApp.commitListView != null) {
+            int cIdx = ZanGitApp.commitListView.SelectedIndex();
+            if (cIdx >= 0 && cIdx < ZanGitApp.visibleCommits.Count) {
+                GitCommit c = ZanGitApp.visibleCommits[cIdx];
+                menu.AddSeparator();
+                menu.AddItem("恢复显示整次提交全部文件 Diff", () => {
+                    ZanGitApp.SetHistoryDiffHeader("提交 " + c.shortOid + " — " + c.summary);
+                    ZanGitApp.ShowHistoryDiffLines(ZanGitApp.FlattenCommitDiff(c, ZanGitApp.currentDetailFiles));
+                });
+            }
+        }
+        ZanGitApp.ShowMenuUnderControl(menu, "BtnHistoryTrace");
+    }
+
+    // ---- ListView & TreeView Right-Click Context Menus ----
+
+    static void OnRepoManagerContextMenu() {
+        if (ZanGitApp.repoManagerListView == null) { return; }
+        int idx = ZanGitApp.repoManagerListView.SelectedIndex();
+        if (idx < 0 || idx >= ZanGitApp.filteredRepoItems.Count) { return; }
+        RepoSummary rs = ZanGitApp.filteredRepoItems[idx];
+        string path = rs.path;
+
+        ContextMenu menu = new ContextMenu();
+        menu.AddItem(rs.isOpenTab ? ("切换到「" + rs.name + "」标签页") : ("在新标签页打开「" + rs.name + "」"), () => {
+            ZanGitApp.OpenOrActivateRepoTab(path);
+        });
+        menu.AddItem(rs.selected ? "取消勾选此仓库" : "勾选此仓库用于批量操作", () => {
+            rs.selected = !rs.selected;
+            ZanGitApp.RebuildFilteredRepos();
+        });
+        menu.AddSeparator();
+        menu.AddItem("拉取更新 (Pull)", () => { ZanGitApp.RunRemoteForRepoAsync(path, "pull"); });
+        menu.AddItem("推送 (Push)", () => { ZanGitApp.RunRemoteForRepoAsync(path, "push"); });
+        menu.AddItem("抓取 (Fetch)", () => { ZanGitApp.RunRemoteForRepoAsync(path, "fetch"); });
+        menu.AddSeparator();
+        menu.AddItem("在访达中显示", () => { ZanGitApp.RevealRepoInFinder(path); });
+        menu.AddItem("在终端中打开", () => { ZanGitApp.OpenRepoInTerminal(path); });
+        menu.AddItem("清理残留锁 (.lock)", () => { ZanGitApp.CleanLocksForRepo(path); });
+        menu.AddSeparator();
+        menu.AddItem("从仓库列表移除（不删本地文件）", () => {
+            ZanGitApp.RemoveRepoCompletelyFromWorkspace(path);
+            ZanGitApp.workspace.Save();
+            ZanGitApp.RefreshRepoManagerListAsync(false);
+            ZanGitApp.SetStatus("已从列表移除: " + rs.name, "Removed");
+        });
+        ZanGitApp.ShowMenuAtPointer(menu);
+    }
+
+    static void OnFileTreeContextMenu(bool fromStaged) {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        TreeView tv = fromStaged ? ZanGitApp.stagedTreeView : ZanGitApp.unstagedTreeView;
+        List<TreeNode> nodes = fromStaged ? ZanGitApp.currentStagedNodes : ZanGitApp.currentUnstagedNodes;
+        if (sess == null || tv == null) { return; }
+        int row = tv.ContextRow();
+        if (row < 0) { row = tv.SelectedIndex(); }
+        List<string> paths = GitFileTreeBuilder.CollectNodeFilePaths(nodes, row);
+        TreeNode hit = (row >= 0 && row < nodes.Count) ? nodes[row] : null;
+
+        ContextMenu menu = new ContextMenu();
+        if (paths.Count > 0) {
+            if (!fromStaged) {
+                string stageLabel = (hit != null && hit.isDir)
+                    ? ("暂存此目录 (" + Convert.ToString(paths.Count) + " 个文件)")
+                    : "暂存此文件 (Stage)";
+                menu.AddItem(stageLabel, () => { ZanGitApp.RunPathsStageOp(sess, paths, true); });
+                menu.AddItem("丢弃修改...", () => {
+                    ZanGitApp.ShowConfirmModal("丢弃修改", "确定丢弃选中的 " + Convert.ToString(paths.Count) + " 个文件的修改吗？", "丢弃修改", true, () => {
+                        ZanGitApp.RunDiscardPathsAsync(sess, paths);
+                    });
+                });
+            } else {
+                string unstageLabel = (hit != null && hit.isDir)
+                    ? ("取消暂存此目录 (" + Convert.ToString(paths.Count) + " 个文件)")
+                    : "取消暂存此文件 (Unstage)";
+                menu.AddItem(unstageLabel, () => { ZanGitApp.RunPathsStageOp(sess, paths, false); });
+            }
+
+            if (hit != null && !hit.isDir && hit.path != "") {
+                string fp = hit.path;
+                menu.AddSeparator();
+                menu.AddItem("查看文件提交历史", () => { ZanGitApp.InspectFileHistory(fp); });
+                menu.AddItem("查看逐行追溯 (Blame)", () => { ZanGitApp.InspectFileBlame(fp); });
+            }
+            menu.AddSeparator();
+        }
+
+        menu.AddItem(ZanGitApp.fileTreeMode ? "切换为平铺列表展示" : "切换为树形目录展示", () => { ZanGitApp.OnToggleFileTreeMode(); });
+        if (ZanGitApp.fileTreeMode) {
+            menu.AddItem("全部展开目录", () => {
+                if (fromStaged) { sess.collapsedStagedDirs.Clear(); }
+                else { sess.collapsedUnstagedDirs.Clear(); }
+                tv.ExpandAll();
+            });
+            menu.AddItem("全部折叠目录", () => { tv.CollapseAll(); });
+        }
+        menu.AddSeparator();
+        if (!fromStaged) {
+            menu.AddItem("暂存全部更改", () => { ZanGitApp.OnStageAllClick(); });
+            menu.AddItem("丢弃工作区全部更改...", () => {
+                ZanGitApp.ShowConfirmModal("丢弃全部未提交修改", "确定彻底丢弃当前仓库所有未提交修改与未跟踪文件吗？此操作不可恢复！", "全部丢弃", true, () => {
+                    ZanGitApp.DoDiscardAllConfirmed(sess);
+                });
+            });
+        } else {
+            menu.AddItem("取消暂存全部更改", () => { ZanGitApp.OnUnstageAllClick(); });
+        }
+        ZanGitApp.ShowMenuAtPointer(menu);
+    }
+
+    static void OnRefTreeContextMenu() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null || ZanGitApp.repoRefTreeView == null) { return; }
+        int row = ZanGitApp.repoRefTreeView.ContextRow();
+        if (row < 0) { row = ZanGitApp.repoRefTreeView.SelectedIndex(); }
+        if (row < 0 || row >= ZanGitApp.currentRefNodes.Count) { return; }
+        TreeNode n = ZanGitApp.currentRefNodes[row];
+        if (n == null) { return; }
+
+        ContextMenu menu = new ContextMenu();
+        if (n.payload == "group") {
+            if (n.path == "grp:local") {
+                menu.AddItem("新建分支...", () => { ZanGitApp.PromptNewBranchAt("", "HEAD (" + sess.snap.branch + ")"); });
+            } else if (n.path == "grp:tags") {
+                menu.AddItem("新建标签...", () => { ZanGitApp.PromptNewTagAt("", "HEAD (" + sess.snap.branch + ")"); });
+            } else if (n.path == "grp:remote") {
+                menu.AddItem("抓取所有远端更新 (Fetch)", () => { ZanGitApp.OnRepoFetch(); });
+                menu.AddItem("查看远端配置", () => { ZanGitApp.OnShowRemotes(); });
+            } else {
+                menu.AddItem("检视 Worktree 与子模块详情", () => { ZanGitApp.OnShowWorktrees(); });
+            }
+            ZanGitApp.ShowMenuAtPointer(menu);
+            return;
+        }
+
+        if (n.payload == "ref:local") {
+            string br = n.path;
+            if (br != sess.snap.branch) {
+                menu.AddItem("切换到分支「" + br + "」", () => { ZanGitApp.DoCheckoutBranchName(sess, br, false); });
+                menu.AddItem("合并「" + br + "」到当前分支 (Merge)", () => { ZanGitApp.DoMergeOrRebaseName(sess, br, "merge"); });
+                menu.AddItem("将当前分支变基到「" + br + "」 (Rebase)", () => { ZanGitApp.DoMergeOrRebaseName(sess, br, "rebase"); });
+                menu.AddSeparator();
+            }
+            menu.AddItem("基于「" + br + "」新建分支...", () => { ZanGitApp.PromptNewBranchAt(br, br); });
+            if (br != sess.snap.branch) {
+                menu.AddSeparator();
+                menu.AddItem("删除本地分支「" + br + "」...", () => {
+                    ZanGitApp.ShowConfirmModal("删除本地分支", "确定删除本地分支「" + br + "」吗？", "删除分支", true, () => {
+                        ZanGitApp.DoDeleteRefByName(sess, br, false);
+                    });
+                });
+            }
+        } else if (n.payload == "ref:remote") {
+            string rbr = n.path;
+            menu.AddItem("检出并跟踪远端分支「" + rbr + "」", () => { ZanGitApp.DoCheckoutBranchName(sess, rbr, true); });
+            menu.AddItem("合并「" + rbr + "」到当前分支 (Merge)", () => { ZanGitApp.DoMergeOrRebaseName(sess, rbr, "merge"); });
+            menu.AddItem("将当前分支变基到「" + rbr + "」 (Rebase)", () => { ZanGitApp.DoMergeOrRebaseName(sess, rbr, "rebase"); });
+        } else if (n.payload == "ref:tag") {
+            string tg = n.path;
+            menu.AddItem("基于标签「" + tg + "」新建分支...", () => { ZanGitApp.PromptNewBranchAt(tg, "tag: " + tg); });
+            menu.AddSeparator();
+            menu.AddItem("删除标签「" + tg + "」...", () => {
+                ZanGitApp.ShowConfirmModal("删除标签", "确定删除标签「" + tg + "」吗？", "删除标签", true, () => {
+                    ZanGitApp.DoDeleteRefByName(sess, tg, true);
+                });
+            });
+        } else if (n.payload == "worktree" && n.path != "") {
+            menu.AddItem("在新标签页打开此工作树", () => { ZanGitApp.OpenOrActivateRepoTab(n.path); });
+        }
+        ZanGitApp.ShowMenuAtPointer(menu);
+    }
+
+    static void OnCommitContextMenu() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null || ZanGitApp.commitListView == null) { return; }
+        int idx = ZanGitApp.commitListView.SelectedIndex();
+        if (idx < 0 || idx >= ZanGitApp.visibleCommits.Count) { return; }
+        GitCommit c = ZanGitApp.visibleCommits[idx];
+        string oid = c.oid;
+        string label = c.shortOid + " (" + c.summary + ")";
+
+        ContextMenu menu = new ContextMenu();
+        menu.AddItem("在此提交新建分支...", () => { ZanGitApp.PromptNewBranchAt(oid, label); });
+        menu.AddItem("在此提交新建标签...", () => { ZanGitApp.PromptNewTagAt(oid, label); });
+        menu.AddSeparator();
+        menu.AddItem("拣选此提交 (Cherry-Pick)", () => { ZanGitApp.DoCommitPickOrRevert(sess, oid, "cherry-pick"); });
+        menu.AddItem("撤销此提交 (Revert)", () => { ZanGitApp.DoCommitPickOrRevert(sess, oid, "revert"); });
+        menu.AddSeparator();
+        menu.AddItem("重置当前分支到此 — Soft (保留暂存)", () => { ZanGitApp.DoResetToCommit(sess, oid, "soft"); });
+        menu.AddItem("重置当前分支到此 — Mixed (保留修改)", () => { ZanGitApp.DoResetToCommit(sess, oid, "mixed"); });
+        menu.AddItem("重置当前分支到此 — Hard (彻底丢弃修改)...", () => {
+            ZanGitApp.ShowConfirmModal("Hard 强制重置确认", "确定将分支「" + sess.snap.branch + "」强制重置到 " + c.shortOid + " 并丢弃所有未提交修改吗？", "强制重置", true, () => {
+                ZanGitApp.DoResetToCommit(sess, oid, "hard");
+            });
+        });
+        menu.AddSeparator();
+        menu.AddItem("导出此提交补丁 (.patch)", () => { ZanGitApp.ExportCommitPatchByOid(oid); });
+        ZanGitApp.ShowMenuAtPointer(menu);
+    }
+
+    static void OnCommitFileContextMenu() {
+        if (ZanGitApp.commitFilesTreeView == null) { return; }
+        int row = ZanGitApp.commitFilesTreeView.ContextRow();
+        if (row < 0) { row = ZanGitApp.commitFilesTreeView.SelectedIndex(); }
+        if (row < 0 || row >= ZanGitApp.currentCommitFileNodes.Count) { return; }
+        TreeNode n = ZanGitApp.currentCommitFileNodes[row];
+        if (n == null || n.isDir || n.path == "") { return; }
+        string fp = n.path;
+
+        ContextMenu menu = new ContextMenu();
+        menu.AddItem("查看文件提交历史", () => { ZanGitApp.InspectFileHistory(fp); });
+        menu.AddItem("查看逐行追溯 (Blame)", () => { ZanGitApp.InspectFileBlame(fp); });
+        ZanGitApp.ShowMenuAtPointer(menu);
+    }
+
+    static void OnStashContextMenu() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null || ZanGitApp.stashListView == null) { return; }
+        int idx = ZanGitApp.stashListView.SelectedIndex();
+        if (idx < 0 || idx >= sess.snap.stashes.Count) { return; }
+        GitStashItem st = sess.snap.stashes[idx];
+
+        ContextMenu menu = new ContextMenu();
+        menu.AddItem("弹出并恢复 (Pop)", () => { ZanGitApp.DoStashOp(sess, "pop", st.index); });
+        menu.AddItem("仅应用不删除 (Apply)", () => { ZanGitApp.DoStashOp(sess, "apply", st.index); });
+        menu.AddSeparator();
+        menu.AddItem("删除此条贮藏 (Drop)...", () => {
+            ZanGitApp.ShowConfirmModal("删除贮藏", "确定删除 " + st.name + " (" + st.message + ") 吗？", "删除", true, () => {
+                ZanGitApp.DoStashOp(sess, "drop", st.index);
+            });
+        });
+        ZanGitApp.ShowMenuAtPointer(menu);
+    }
+
+    // ---- Git Mutation Helpers for Menus ----
+
+    static void DoDiscardAllConfirmed(RepoTabSession sess) {
+        if (sess == null || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            return repo != null ? repo.DiscardAll() : new GitOpResult(false, "仓库不可用", "");
+        }, (GitOpResult r) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.SetStatus(r.message, "Discard All");
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void DoResetToCommit(RepoTabSession sess, string oid, string mode) {
+        if (sess == null || oid == "" || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            return repo != null ? repo.ResetTo(oid, mode) : new GitOpResult(false, "仓库不可用", "");
+        }, (GitOpResult r) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult("reset-" + mode, r);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void DoCommitPickOrRevert(RepoTabSession sess, string oid, string action) {
+        if (sess == null || oid == "" || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
+            return action == "cherry-pick" ? repo.CherryPick(oid) : repo.RevertCommit(oid);
+        }, (GitOpResult r) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult(action, r);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void DoCreateBranchNamed(RepoTabSession sess, string name, string startPoint, bool checkoutNow) {
+        if (sess == null || name == "" || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
+            GitOpResult cr = repo.CreateBranch(name, startPoint);
+            if (!cr.ok || !checkoutNow) { return cr; }
+            GitOpResult co = repo.CheckoutBranch(name);
+            return new GitOpResult(co.ok, cr.message + " -> " + co.message, co.output);
+        }, (GitOpResult res) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult("branch-create", res);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void DoCreateTagNamed(RepoTabSession sess, string name, string startPoint) {
+        if (sess == null || name == "" || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            return repo != null ? repo.CreateTag(name, startPoint) : new GitOpResult(false, "仓库不可用", "");
+        }, (GitOpResult res) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult("tag-create", res);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void DoDeleteRefByName(RepoTabSession sess, string shortName, bool isTag) {
+        if (sess == null || shortName == "" || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
+            return isTag ? repo.DeleteTag(shortName) : repo.DeleteBranch(shortName);
+        }, (GitOpResult res) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult("delete-ref", res);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void DoMergeOrRebaseName(RepoTabSession sess, string shortName, string op) {
+        if (sess == null || shortName == "" || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
+            return op == "merge" ? repo.MergeBranch(shortName) : repo.RebaseBranch(shortName);
+        }, (GitOpResult res) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult(op + " " + shortName, res);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void DoStashPushWithOpts(RepoTabSession sess, string msg, bool includeUntracked) {
+        if (sess == null || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            return repo != null ? repo.StashPush(msg, includeUntracked) : new GitOpResult(false, "仓库不可用", "");
+        }, (GitOpResult res) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult("stash-push", res);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void DoStashOp(RepoTabSession sess, string op, int stashIdx) {
+        if (sess == null || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
+            if (op == "apply") { return repo.StashApply(stashIdx); }
+            if (op == "pop") { return repo.StashPop(stashIdx); }
+            if (op == "drop") { return repo.StashDrop(stashIdx); }
+            return repo.StashClear();
+        }, (GitOpResult res) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult("stash-" + op, res);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void CleanLocksForRepo(string repoPath) {
+        if (repoPath == "" || ZanGitApp.busy) { return; }
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            return repo != null ? repo.CleanLockFiles() : new GitOpResult(false, "仓库不可用", "");
+        }, (GitOpResult res) => {
+            ZanGitApp.SetStatus(res.message, "Lock Cleanup");
+            ZanGitApp.RefreshRepoManagerListAsync(false);
+        });
+    }
+
+}

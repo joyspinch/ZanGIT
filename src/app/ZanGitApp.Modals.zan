@@ -1,0 +1,679 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
+using Zan.Gui;
+using Zan.Gui.Widget;
+using Zan.Gui.Widgets;
+using Zan.Gui.Dialogs;
+using ZanGit.Core;
+
+public partial class ZanGitApp : Form {
+    // ---- Validated Modals (Open Path / Clone / Init / Branch / Tag / Stash / Resource Guard) ----
+
+    static void ShowOpenPathOrCloneModal() {
+        App app = ZanGitApp.ui.GetApp();
+        Modal dlg = new Modal("打开本地路径 / 克隆远端 / 新建仓库");
+        dlg.Width(500);
+        dlg.OkText("确定打开");
+        dlg.CancelText("取消");
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col");
+
+        Flex dirField = Flex.Column();
+        dirField.AddClass("zgit-modal-field");
+        Label dirLbl = new Label("本地目录路径（支持 ~/Desktop/...、带引号或末尾斜杠路径）");
+        dirLbl.AddClass("zgit-sub");
+        dirField.Add(dirLbl);
+
+        Flex dirRow = Flex.Row();
+        dirRow.AddClass("zgit-modal-row");
+        Input dirInp = new Input("输入或浏览本地仓库路径，如 ~/Desktop/ZanGIT");
+        dirInp.AddClass("small flex-1");
+        dirInp.Grow();
+        dirInp.Clearable = true;
+        dirRow.Add(dirInp);
+
+        Button pickBtn = new Button("浏览...");
+        pickBtn.AddClass("small shrink-0");
+        pickBtn.Click.Add(() => {
+            FileDialogOptions opts = new FileDialogOptions();
+            opts.Title = "选择文件夹";
+            FileDialog.PickFolder(opts, (FileDialogResult res) => {
+                if (res != null && res.Ok && res.Path != null && res.Path != "") {
+                    dirInp.errMsg = "";
+                    dirInp.SetText(res.Path);
+                }
+            });
+        });
+        dirRow.Add(pickBtn);
+        dirField.Add(dirRow);
+        body.Add(dirField);
+
+        Flex urlField = Flex.Column();
+        urlField.AddClass("zgit-modal-field");
+        Label urlLbl = new Label("远端克隆 URL（打开已有本地仓库时留空即可）");
+        urlLbl.AddClass("zgit-sub");
+        urlField.Add(urlLbl);
+        Input urlInp = new Input("可选: https://github.com/org/repo.git 或 git@github.com:...");
+        urlInp.AddClass("small");
+        urlInp.Clearable = true;
+        urlField.Add(urlInp);
+        body.Add(urlField);
+
+        Checkbox initIfMissingChk = new Checkbox("若目标目录不是 Git 仓库，自动初始化为新仓库 (git init)", false);
+        initIfMissingChk.AddClass("small");
+        body.Add(initIfMissingChk);
+
+        Action submit = () => {
+            string rawDir = dirInp.GetText().Trim();
+            string url = urlInp.GetText().Trim();
+            string normDir = GitRepository.NormalizeUserPath(rawDir);
+            if (normDir == "") {
+                dirInp.errMsg = "请输入或选择本地目录路径";
+                app.RequestRedraw();
+                return;
+            }
+            if (url != "") {
+                dlg.Hide();
+                ZanGitApp.ExecuteCloneAsync(url, normDir);
+                return;
+            }
+            GitRepository existing = GitRepository.Open(normDir);
+            if (existing != null) {
+                dlg.Hide();
+                ZanGitApp.OpenOrActivateRepoTab(existing.workDir);
+                return;
+            }
+            if (initIfMissingChk.IsChecked()) {
+                dlg.Hide();
+                ZanGitApp.ExecuteInitAsync(normDir);
+                return;
+            }
+            if (!Directory.Exists(normDir)) {
+                dirInp.errMsg = "目录不存在: " + normDir + "（如需新建请勾选下方自动初始化）";
+            } else {
+                dirInp.errMsg = "该目录不是 Git 仓库（如需初始化请勾选下方自动初始化）";
+            }
+            app.RequestRedraw();
+        };
+
+        dirInp.Submit.Add(submit);
+        urlInp.Submit.Add(submit);
+        dlg.Content(body);
+        dlg.OnOk(submit);
+        dlg.Show(app);
+    }
+
+    static void ExecuteCloneAsync(string url, string normDir) {
+        if (ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        ZanGitApp.SetStatus("正在克隆 " + url + " -> " + normDir + " ...", "Cloning...");
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            return GitRepository.Clone(url, normDir);
+        }, (GitOpResult res) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult("clone", res);
+            if (res.ok) {
+                ZanGitApp.OpenOrActivateRepoTab(normDir);
+                ZanGitApp.RefreshRepoManagerListAsync(false);
+            }
+        });
+    }
+
+    static void ExecuteInitAsync(string normDir) {
+        ZanGitApp.ui.RunBackground<string>((CancellationToken ct) => {
+            GitRepository r = GitRepository.Init(normDir);
+            return r != null ? r.workDir : "";
+        }, (string createdPath) => {
+            if (createdPath != "") {
+                ZanGitApp.SetStatus("已初始化新仓库: " + createdPath, "Pure Zan Init OK");
+                ZanGitApp.OpenOrActivateRepoTab(createdPath);
+                ZanGitApp.RefreshRepoManagerListAsync(false);
+            }
+        });
+    }
+
+    static void PromptNewBranch() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null) { return; }
+        ZanGitApp.PromptNewBranchAt("", "HEAD (" + sess.snap.branch + ")");
+    }
+
+    static void PromptNewBranchAt(string startOid, string fromDesc) {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null) { return; }
+        App app = ZanGitApp.ui.GetApp();
+        Modal dlg = new Modal("新建分支 — " + sess.repoName);
+        dlg.Width(420);
+        dlg.OkText("创建分支");
+        dlg.CancelText("取消");
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col");
+
+        Label tip = new Label("起点: " + fromDesc);
+        tip.AddClass("zgit-sub");
+        body.Add(tip);
+
+        Input nameInp = new Input("输入新分支名，如 feature/tree-stage...");
+        nameInp.AddClass("small");
+        nameInp.Clearable = true;
+        body.Add(nameInp);
+
+        Checkbox checkoutChk = new Checkbox("创建后立即切换到新分支", true);
+        checkoutChk.AddClass("small");
+        body.Add(checkoutChk);
+
+        Action submit = () => {
+            string val = nameInp.GetText().Trim();
+            if (val == "") {
+                nameInp.errMsg = "分支名称不能为空";
+                app.RequestRedraw();
+                return;
+            }
+            dlg.Hide();
+            ZanGitApp.DoCreateBranchNamed(sess, val, startOid, checkoutChk.IsChecked());
+        };
+
+        nameInp.Submit.Add(submit);
+        dlg.Content(body);
+        dlg.OnOk(submit);
+        dlg.Show(app);
+    }
+
+    static void PromptNewTagAt(string startOid, string fromDesc) {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null) { return; }
+        ZanGitApp.PromptSingleTextModal(
+            "新建标签 — " + sess.repoName,
+            "起点: " + fromDesc,
+            "输入标签名称，例如 v1.0.0...",
+            "",
+            "创建标签",
+            (string tagName) => { ZanGitApp.DoCreateTagNamed(sess, tagName, startOid); }
+        );
+    }
+
+    static void PromptNewStash() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null) { return; }
+        App app = ZanGitApp.ui.GetApp();
+        Modal dlg = new Modal("贮藏当前更改 — " + sess.repoName);
+        dlg.Width(420);
+        dlg.OkText("立即贮藏");
+        dlg.CancelText("取消");
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col");
+
+        Label lbl = new Label("备注说明（可选）");
+        lbl.AddClass("zgit-sub");
+        body.Add(lbl);
+
+        Input msgInp = new Input("例如 WIP: 临时切换分支前保存...");
+        msgInp.AddClass("small");
+        msgInp.Clearable = true;
+        body.Add(msgInp);
+
+        Checkbox untrackChk = new Checkbox("包含未跟踪的新文件 (-u)", true);
+        untrackChk.AddClass("small");
+        body.Add(untrackChk);
+
+        Action submit = () => {
+            dlg.Hide();
+            ZanGitApp.DoStashPushWithOpts(sess, msgInp.GetText().Trim(), untrackChk.IsChecked());
+        };
+
+        msgInp.Submit.Add(submit);
+        dlg.Content(body);
+        dlg.OnOk(submit);
+        dlg.Show(app);
+    }
+
+    static void PromptClearStashes() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null || sess.snap.stashes.Count == 0) { return; }
+        ZanGitApp.ShowConfirmModal("清空全部贮藏", "确定清空「" + sess.repoName + "」的全部贮藏记录吗？此操作不可恢复。", "清空全部", true, () => {
+            ZanGitApp.DoStashOp(sess, "clear", 0);
+        });
+    }
+
+    static void ShowResourceGuardModal() {
+        App app = ZanGitApp.ui.GetApp();
+        Modal dlg = new Modal("AI 时代 Git 资源哨兵 & Pure-Zan 性能对拍");
+        dlg.Width(760);
+        dlg.Height(480);
+
+        Flex col = Flex.Column();
+        col.AddClass("zgit-modal-col flex-1");
+        col.Grow();
+
+        TextArea reportView = new TextArea();
+        reportView.Class = "zgit-textarea flex-1 small";
+        reportView.Grow();
+        reportView.ReadOnly(true);
+        reportView.SetText("正在扫描本机 git 进程与对象库状态...");
+        col.Add(reportView);
+
+        string repoPath = ZanGitApp.ActiveRepoPath();
+        if (repoPath == "" && ZanGitApp.allRepoItems.Count > 0) {
+            repoPath = ZanGitApp.allRepoItems[0].path;
+        }
+
+        Action loadGuard = () => {
+            ZanGitApp.ui.RunBackground<string>((CancellationToken ct) => {
+                return ZanGitApp.BuildGuardReportText(repoPath);
+            }, (string rep) => {
+                reportView.SetText(rep);
+            });
+        };
+
+        Button benchBtn = new Button("运行 Pure-Zan vs 官方 Git 性能对拍");
+        benchBtn.AddClass("small");
+        benchBtn.Click.Add(() => {
+            if (repoPath == "") {
+                reportView.SetText("请先打开至少一个 Git 仓库再运行性能对拍。");
+                return;
+            }
+            reportView.SetText("正在对 " + repoPath + " 执行实机性能对拍...");
+            ZanGitApp.ui.RunBackground<string>((CancellationToken ct) => {
+                return ZanGitApp.BuildBenchmarkReportText(repoPath);
+            }, (string rep) => {
+                reportView.SetText(rep);
+            });
+        });
+
+        Button refreshBtn = new Button("刷新进程体检");
+        refreshBtn.AddClass("small ghost");
+        refreshBtn.Click.Add(loadGuard);
+
+        Button closeBtn = new Button("关闭");
+        closeBtn.AddClass("primary small");
+        closeBtn.Click.Add(() => { dlg.Hide(); });
+
+        List<Control> acts = new List<Control>();
+        acts.Add(refreshBtn);
+        acts.Add(benchBtn);
+        acts.Add(closeBtn);
+        dlg.Actions(acts);
+        dlg.Content(col);
+        dlg.Show(app);
+        loadGuard();
+    }
+
+    static string BuildGuardReportText(string repoPath) {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("=== AI 时代 Git 资源哨兵（杜绝 git-gc / git-repack / git-fsmonitor 拖满 CPU 与硬盘）===\n\n");
+        sb.Append("[1] ZanGIT 架构保护状态:\n");
+        sb.Append("  - 本地 status / log / diff / stage / commit / reset / branch / checkout: 纯 Zan 单进程执行，零子进程风暴\n");
+        sb.Append("  - 远端同步与多仓批量更新: 强制注入 -c gc.auto=0 -c maintenance.auto=0 并单队列串行执行\n");
+        sb.Append("  - 万级变更文件树渲染: 零子控件分配 TreeView 视口直绘 + 单次索引事务写入\n\n");
+
+        if (repoPath != "") {
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo != null) {
+                GitRepoStats stats = repo.CollectStats();
+                List<string> locks = GitResourceGuard.CheckLockFiles(repo.gitDir);
+                sb.Append("[2] 仓库对象与锁体检 (" + repo.workDir + "):\n");
+                sb.Append("  - 松散对象: " + Convert.ToString(stats.looseObjectCount) +
+                          " | Packfile: " + Convert.ToString(stats.packCount) +
+                          " (" + Convert.ToString(stats.packedObjectCount) + " 对象)" +
+                          " | Index 条目: " + Convert.ToString(stats.indexEntryCount) + "\n");
+                sb.Append("  - 残留锁文件 (.lock/.tmp): " + Convert.ToString(locks.Count) + " 个\n\n");
+            }
+        }
+
+        List<GitProcessInfo> procs = GitResourceGuard.ScanHostGitProcesses();
+        sb.Append("[3] 本机当前活跃的官方 git* 进程 (" + Convert.ToString(procs.Count) + " 个):\n");
+        if (procs.Count == 0) {
+            sb.Append("  ✓ 当前无官方 git / git-gc / git-repack / git-fsmonitor 后台进程抢占 CPU 与磁盘。\n");
+        } else {
+            int pi = 0;
+            while (pi < procs.Count) {
+                GitProcessInfo p = procs[pi];
+                sb.Append("  PID=" + p.pid + "  CPU=" + p.cpu + "%  RSS=" + p.memKb + "KB  " + p.command + "\n");
+                pi = pi + 1;
+            }
+        }
+        return sb.ToString();
+    }
+
+    static string BuildBenchmarkReportText(string repoPath) {
+        GitRepository repo = GitRepository.Open(repoPath);
+        if (repo == null) { return "仓库不可用: " + repoPath; }
+
+        long t0 = Stopwatch.GetMilliseconds();
+        List<GitStatusItem> st1 = repo.GetStatus();
+        long zanColdSt = Stopwatch.GetMilliseconds() - t0;
+
+        long t0b = Stopwatch.GetMilliseconds();
+        List<GitStatusItem> st2 = repo.GetStatus();
+        long zanWarmSt = Stopwatch.GetMilliseconds() - t0b;
+
+        List<string> gsArgs = new List<string>();
+        gsArgs.Add("-C"); gsArgs.Add(repo.workDir);
+        gsArgs.Add("status"); gsArgs.Add("--porcelain");
+        long g0 = Stopwatch.GetMilliseconds();
+        Process.CaptureSafe("git", gsArgs, 30000);
+        long gitStMs = Stopwatch.GetMilliseconds() - g0;
+
+        long t1 = Stopwatch.GetMilliseconds();
+        repo.GetLog(100, "HEAD", "");
+        long zanLogMs = Stopwatch.GetMilliseconds() - t1;
+
+        List<string> glArgs = new List<string>();
+        glArgs.Add("-C"); glArgs.Add(repo.workDir);
+        glArgs.Add("log"); glArgs.Add("-n"); glArgs.Add("100"); glArgs.Add("--oneline");
+        long g1 = Stopwatch.GetMilliseconds();
+        Process.CaptureSafe("git", glArgs, 30000);
+        long gitLogMs = Stopwatch.GetMilliseconds() - g1;
+
+        StringBuilder sb = new StringBuilder();
+        sb.Append("=== Pure Zan Engine vs Official git CLI 实机性能对拍 ===\n");
+        sb.Append("仓库: " + repo.workDir + "\n\n");
+        sb.Append("1) Log 100 条提交:\n");
+        sb.Append("   Pure Zan Engine : " + Convert.ToString(zanLogMs) + " ms\n");
+        sb.Append("   Official git CLI: " + Convert.ToString(gitLogMs) + " ms\n\n");
+        sb.Append("2) Working Tree Status (" + Convert.ToString(st2.Count) + " 项):\n");
+        sb.Append("   Pure Zan (首次): " + Convert.ToString(zanColdSt) + " ms\n");
+        sb.Append("   Pure Zan (热缓存): " + Convert.ToString(zanWarmSt) + " ms\n");
+        sb.Append("   Official git CLI: " + Convert.ToString(gitStMs) + " ms\n");
+        return sb.ToString();
+    }
+
+    static void PromptSingleTextModal(string title, string desc, string placeholder, string initialValue, string okLabel, TextModalConfirmFn onConfirm) {
+        App app = ZanGitApp.ui.GetApp();
+        Modal dlg = new Modal(title);
+        dlg.Width(420);
+        dlg.OkText(okLabel);
+        dlg.CancelText("取消");
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col");
+
+        if (desc != "") {
+            Label lbl = new Label(desc);
+            lbl.AddClass("zgit-sub");
+            body.Add(lbl);
+        }
+
+        Input inp = new Input(placeholder);
+        inp.AddClass("small");
+        inp.Clearable = true;
+        if (initialValue != "") { inp.SetText(initialValue); }
+        body.Add(inp);
+
+        Action submit = () => {
+            string val = inp.GetText().Trim();
+            if (val == "") {
+                inp.errMsg = "内容不能为空";
+                app.RequestRedraw();
+                return;
+            }
+            dlg.Hide();
+            if (onConfirm != null) { onConfirm(val); }
+        };
+
+        inp.Submit.Add(submit);
+        dlg.Content(body);
+        dlg.OnOk(submit);
+        dlg.Show(app);
+    }
+
+    static void ShowConfirmModal(string title, string message, string okLabel, bool danger, Action onConfirm) {
+        App app = ZanGitApp.ui.GetApp();
+        Modal dlg = new Modal(title);
+        dlg.Width(420);
+        dlg.OkText(okLabel);
+        dlg.CancelText("取消");
+        if (danger && dlg.okBtn != null) { dlg.okBtn.SetType("error"); }
+
+        Label msgLbl = new Label(message);
+        msgLbl.AddClass("zgit-title");
+        msgLbl.SetWrap(true);
+        dlg.Content(msgLbl);
+        dlg.OnOk(() => {
+            dlg.Hide();
+            if (onConfirm != null) { onConfirm(); }
+        });
+        dlg.Show(app);
+    }
+
+    static void ShowInspectorModal(string title, List<GitDiffLine> lines) {
+        App app = ZanGitApp.ui.GetApp();
+        Modal dlg = new Modal(title);
+        dlg.Width(780);
+        dlg.Height(500);
+
+        Panel box = Panel.Column();
+        box.AddClass("zgit-modal-list-box flex-1");
+        box.Grow();
+
+        ListView<GitDiffLine> lv = new ListView<GitDiffLine>(DiffLineRow.Of);
+        lv.Class = "zgit-list flex-1 flat";
+        lv.Grow();
+        lv.WithFixedRowHeight(22);
+        lv.EmptyText("暂无数据");
+        lv.Bind(lines);
+        box.Add(lv);
+
+        Button closeBtn = new Button("关闭");
+        closeBtn.AddClass("primary small");
+        closeBtn.Click.Add(() => { dlg.Hide(); });
+
+        List<Control> acts = new List<Control>();
+        acts.Add(closeBtn);
+        dlg.Actions(acts);
+        dlg.Content(box);
+        dlg.Show(app);
+    }
+
+    // ---- Inspector & External Actions ----
+
+    static void InspectFileHistory(string target) {
+        string repoPath = ZanGitApp.ActiveRepoPath();
+        if (repoPath == "" || ZanGitApp.busy) { return; }
+        if (target == "") {
+            ZanGitApp.SetStatus("请先选中一个文件再查看文件历史", "No file");
+            return;
+        }
+        ZanGitApp.SetStatus("正在追溯文件历史: " + target + " ...", "File History...");
+        ZanGitApp.ui.RunBackground<List<GitDiffLine>>((CancellationToken ct) => {
+            List<GitDiffLine> lines = new List<GitDiffLine>();
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return lines; }
+            List<GitCommit> hist = repo.GetFileHistory(target, 60);
+            lines.Add(new GitDiffLine("M", 0, 0, "文件历史 (Pure Zan 零子进程): " + target + " — 共 " + Convert.ToString(hist.Count) + " 次提交"));
+            int i = 0;
+            while (i < hist.Count) {
+                GitCommit c = hist[i];
+                lines.Add(new GitDiffLine("+", 0, i + 1, c.shortOid + "  |  " + c.authorName + "  |  " + GitGraph.FormatRelativeTime(c.committerTime) + "  |  " + c.summary));
+                i = i + 1;
+            }
+            if (hist.Count == 0) { lines.Add(new GitDiffLine(" ", 0, 1, "(未找到该文件的历史变更记录)")); }
+            return lines;
+        }, (List<GitDiffLine> lines) => {
+            ZanGitApp.SetStatus("文件历史已就绪: " + target, "Done");
+            ZanGitApp.ShowInspectorModal("文件历史 — " + target, lines);
+        });
+    }
+
+    static void InspectFileBlame(string target) {
+        string repoPath = ZanGitApp.ActiveRepoPath();
+        if (repoPath == "" || ZanGitApp.busy) { return; }
+        if (target == "") {
+            ZanGitApp.SetStatus("请先选中一个文件再查看 Blame", "No file");
+            return;
+        }
+        ZanGitApp.SetStatus("正在加载逐行 Blame: " + target + " ...", "Blame...");
+        ZanGitApp.ui.RunBackground<List<GitDiffLine>>((CancellationToken ct) => {
+            List<GitDiffLine> lines = new List<GitDiffLine>();
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return lines; }
+            List<GitBlameLine> blame = repo.GetFileBlame(target, "HEAD");
+            lines.Add(new GitDiffLine("M", 0, 0, "逐行追溯 Blame: " + target + " (" + Convert.ToString(blame.Count) + " 行)"));
+            int i = 0;
+            while (i < blame.Count) {
+                GitBlameLine b = blame[i];
+                lines.Add(new GitDiffLine(" ", b.lineNo, b.lineNo, b.shortOid + "  " + b.author + "  |  " + b.text));
+                i = i + 1;
+            }
+            if (blame.Count == 0) { lines.Add(new GitDiffLine("-", 0, 1, "(无法获取 Blame，该文件可能尚未提交到 HEAD)")); }
+            return lines;
+        }, (List<GitDiffLine> lines) => {
+            ZanGitApp.SetStatus("Blame 已就绪: " + target, "Done");
+            ZanGitApp.ShowInspectorModal("逐行追溯 Blame — " + target, lines);
+        });
+    }
+
+    static void OnShowWorktrees() {
+        string repoPath = ZanGitApp.ActiveRepoPath();
+        if (repoPath == "") { return; }
+        ZanGitApp.ui.RunBackground<List<GitDiffLine>>((CancellationToken ct) => {
+            List<GitDiffLine> lines = new List<GitDiffLine>();
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return lines; }
+            List<GitWorktreeInfo> wts = repo.GetWorktrees();
+            lines.Add(new GitDiffLine("M", 0, 0, "Worktrees 工作树 (共 " + Convert.ToString(wts.Count) + " 个)"));
+            int i = 0;
+            while (i < wts.Count) {
+                GitWorktreeInfo w = wts[i];
+                lines.Add(new GitDiffLine("+", 0, i + 1, (w.isMain ? "[主工作树] " : "[附加工作树] ") + w.branch + " @ " + w.headShort + "  ->  " + w.path));
+                i = i + 1;
+            }
+            List<GitSubmoduleInfo> sms = repo.GetSubmodules();
+            lines.Add(new GitDiffLine("M", 0, 0, "Submodules 子模块 (共 " + Convert.ToString(sms.Count) + " 个)"));
+            if (sms.Count == 0) { lines.Add(new GitDiffLine(" ", 0, 1, "(未配置 Submodule)")); }
+            int s = 0;
+            while (s < sms.Count) {
+                lines.Add(new GitDiffLine("+", 0, s + 1, sms[s].name + " [" + sms[s].path + "] -> " + sms[s].url));
+                s = s + 1;
+            }
+            return lines;
+        }, (List<GitDiffLine> lines) => {
+            ZanGitApp.ShowInspectorModal("Worktree 与子模块", lines);
+        });
+    }
+
+    static void OnShowAuthorStats() {
+        string repoPath = ZanGitApp.ActiveRepoPath();
+        if (repoPath == "") { return; }
+        ZanGitApp.ui.RunBackground<List<GitDiffLine>>((CancellationToken ct) => {
+            List<GitDiffLine> lines = new List<GitDiffLine>();
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return lines; }
+            List<GitAuthorStat> stats = repo.CollectAuthorStats(300);
+            int total = 0;
+            int i = 0;
+            while (i < stats.Count) { total = total + stats[i].commits; i = i + 1; }
+            lines.Add(new GitDiffLine("M", 0, 0, "贡献者统计 (最近 " + Convert.ToString(total) + " 次提交 · " + Convert.ToString(stats.Count) + " 位作者)"));
+            i = 0;
+            while (i < stats.Count) {
+                GitAuthorStat st = stats[i];
+                int pct = total > 0 ? (st.commits * 100 / total) : 0;
+                int barLen = pct / 4;
+                if (barLen < 1) { barLen = 1; }
+                StringBuilder bar = new StringBuilder();
+                int b = 0;
+                while (b < barLen) { bar.Append("█"); b = b + 1; }
+                lines.Add(new GitDiffLine("+", 0, i + 1, Convert.ToString(st.commits) + " 次 (" + Convert.ToString(pct) + "%)  " + bar.ToString() + "  " + st.author));
+                i = i + 1;
+            }
+            return lines;
+        }, (List<GitDiffLine> lines) => {
+            ZanGitApp.ShowInspectorModal("贡献者统计", lines);
+        });
+    }
+
+    static void OnShowRemotes() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null) { return; }
+        List<GitDiffLine> lines = new List<GitDiffLine>();
+        lines.Add(new GitDiffLine("M", 0, 0, "远端仓库配置 (" + sess.repoName + ")"));
+        if (sess.snap.remotes.Count == 0) {
+            lines.Add(new GitDiffLine(" ", 0, 1, "(当前仓库未配置远端 remote)"));
+        } else {
+            int i = 0;
+            while (i < sess.snap.remotes.Count) {
+                GitRemoteInfo rem = sess.snap.remotes[i];
+                lines.Add(new GitDiffLine("+", 0, i + 1, rem.name + "  ->  " + rem.url));
+                i = i + 1;
+            }
+        }
+        ZanGitApp.ShowInspectorModal("远端仓库配置", lines);
+    }
+
+    static void OnShowCommandLog() {
+        List<GitDiffLine> lines = new List<GitDiffLine>();
+        lines.Add(new GitDiffLine("M", 0, 0, "ZanGIT 操作日志 (共 " + Convert.ToString(ZanGitApp.commandLogs.Count) + " 条)"));
+        if (ZanGitApp.commandLogs.Count == 0) {
+            lines.Add(new GitDiffLine(" ", 0, 1, "(暂无操作记录)"));
+        } else {
+            int i = ZanGitApp.commandLogs.Count - 1;
+            int rowNo = 1;
+            while (i >= 0) {
+                lines.Add(new GitDiffLine(" ", 0, rowNo, ZanGitApp.commandLogs[i]));
+                rowNo = rowNo + 1;
+                i = i - 1;
+            }
+        }
+        ZanGitApp.ShowInspectorModal("操作日志", lines);
+    }
+
+    static void ExportCurrentPatch() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null) { return; }
+        string oid = sess.snap.headOid;
+        if (ZanGitApp.commitListView != null) {
+            int idx = ZanGitApp.commitListView.SelectedIndex();
+            if (idx >= 0 && idx < ZanGitApp.visibleCommits.Count) {
+                oid = ZanGitApp.visibleCommits[idx].oid;
+            }
+        }
+        ZanGitApp.ExportCommitPatchByOid(oid);
+    }
+
+    static void ExportCommitPatchByOid(string oid) {
+        string repoPath = ZanGitApp.ActiveRepoPath();
+        if (repoPath == "" || oid == "" || ZanGitApp.busy) { return; }
+        string defaultPath = Path.Combine(repoPath, GitOid.Short(oid) + ".patch");
+        ZanGitApp.PromptSingleTextModal(
+            "导出提交补丁 (.patch)",
+            "提交: " + GitOid.Short(oid),
+            "输入导出补丁文件完整路径...",
+            defaultPath,
+            "导出补丁",
+            (string outPath) => {
+                ZanGitApp.busy = true;
+                ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+                    GitRepository repo = GitRepository.Open(repoPath);
+                    return repo != null ? repo.ExportCommitPatch(oid, GitRepository.NormalizeUserPath(outPath)) : new GitOpResult(false, "仓库不可用", "");
+                }, (GitOpResult res) => {
+                    ZanGitApp.busy = false;
+                    ZanGitApp.RecordOpResult("export-patch", res);
+                });
+            }
+        );
+    }
+
+    static void RevealRepoInFinder(string repoPath) {
+        if (repoPath == "") { return; }
+        List<string> args = new List<string>();
+        args.Add(repoPath);
+        Process.CaptureSafe("open", args, 3000);
+        ZanGitApp.SetStatus("已在访达中显示: " + repoPath, "Finder");
+    }
+
+    static void OpenRepoInTerminal(string repoPath) {
+        if (repoPath == "") { return; }
+        List<string> args = new List<string>();
+        args.Add("-a"); args.Add("Terminal"); args.Add(repoPath);
+        Process.CaptureSafe("open", args, 3000);
+        ZanGitApp.LogCommand("terminal", repoPath);
+        ZanGitApp.SetStatus("已在系统终端打开: " + repoPath, "Terminal");
+    }
+}

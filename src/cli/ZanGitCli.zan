@@ -23,6 +23,10 @@ namespace ZanGit.Cli {
             if (cmd == "init") {
                 string target = args.Length > argStart ? args[argStart] : repoPath;
                 GitRepository created = GitRepository.Init(target);
+                if (created == null) {
+                    Console.WriteLine("fatal: invalid target directory: " + target);
+                    return 128;
+                }
                 Console.WriteLine("Initialized empty ZanGIT repository in " + created.gitDir);
                 return 0;
             }

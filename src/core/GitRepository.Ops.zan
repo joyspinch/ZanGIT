@@ -509,21 +509,110 @@ namespace ZanGit.Core {
             return this.RunGitHelper(args, "Removed remote " + name.Trim(), "Remove remote failed");
         }
 
+        // Single-transaction batch path Stage / Unstage / Discard (stages 1,000+ files or folders with 1 index write).
+        public GitOpResult StagePaths(List<string> relPaths) {
+            if (relPaths == null || relPaths.Count == 0) {
+                return new GitOpResult(false, "未选择要暂存的文件", "");
+            }
+            this.index.Load();
+            int count = 0;
+            int i = 0;
+            while (i < relPaths.Count) {
+                string clean = GitRepository.NormalizeRelPath(relPaths[i]);
+                if (clean != "") {
+                    string fullPath = Path.Combine(this.workDir, clean);
+                    if (!File.Exists(fullPath)) {
+                        if (this.index.RemovePath(clean)) { count = count + 1; }
+                    } else {
+                        byte[] content = File.ReadAllBytes(fullPath);
+                        string blobOid = this.store.WriteObject("blob", content);
+                        GitIndexEntry e = new GitIndexEntry();
+                        long mtime = FileInfo.GetLastWriteTime(fullPath);
+                        long ctime = FileInfo.GetCreationTime(fullPath);
+                        e.ctimeSec = ctime > 0L ? ctime : mtime;
+                        e.mtimeSec = mtime;
+                        e.mode = File.IsExecutable(fullPath) ? 33261 : 33188;
+                        e.fileSize = content.Length;
+                        e.oid = blobOid;
+                        e.path = clean;
+                        this.index.SetEntry(e);
+                        count = count + 1;
+                    }
+                }
+                i = i + 1;
+            }
+            if (count > 0) { this.index.Save(); }
+            return new GitOpResult(true, "已暂存 " + Convert.ToString(count) + " 个文件", "");
+        }
+
+        public GitOpResult UnstagePaths(List<string> relPaths) {
+            if (relPaths == null || relPaths.Count == 0) {
+                return new GitOpResult(false, "未选择要取消暂存的文件", "");
+            }
+            this.index.Load();
+            Dictionary<string, GitTreeEntry> hmap = this.GetHeadTreeMap();
+            int count = 0;
+            int i = 0;
+            while (i < relPaths.Count) {
+                string clean = GitRepository.NormalizeRelPath(relPaths[i]);
+                if (clean != "") {
+                    GitTreeEntry headEntry = null;
+                    hmap.TryGetValue(clean, out headEntry);
+                    if (headEntry != null) {
+                        GitIndexEntry e = new GitIndexEntry();
+                        e.path = clean;
+                        e.oid = headEntry.oid;
+                        e.mode = headEntry.mode == "100755" ? 33261 : 33188;
+                        byte[] blob = this.store.ReadBlobBytes(headEntry.oid);
+                        e.fileSize = blob.Length;
+                        string fullPath = Path.Combine(this.workDir, clean);
+                        if (File.Exists(fullPath)) {
+                            e.mtimeSec = FileInfo.GetLastWriteTime(fullPath);
+                            e.ctimeSec = FileInfo.GetCreationTime(fullPath);
+                        }
+                        this.index.SetEntry(e);
+                    } else {
+                        this.index.RemovePath(clean);
+                    }
+                    count = count + 1;
+                }
+                i = i + 1;
+            }
+            if (count > 0) { this.index.Save(); }
+            return new GitOpResult(true, "已取消暂存 " + Convert.ToString(count) + " 个文件", "");
+        }
+
+        public GitOpResult DiscardPaths(List<string> relPaths) {
+            if (relPaths == null || relPaths.Count == 0) {
+                return new GitOpResult(false, "未选择要丢弃的文件", "");
+            }
+            int count = 0;
+            int i = 0;
+            while (i < relPaths.Count) {
+                GitOpResult r = this.DiscardWorktreeFile(relPaths[i]);
+                if (r.ok) { count = count + 1; }
+                i = i + 1;
+            }
+            return new GitOpResult(true, "已丢弃 " + Convert.ToString(count) + " 个文件的修改", "");
+        }
+
         // Clone remote repo into targetDir.
         public static GitOpResult Clone(string url, string targetDir) {
             if (url == null || url.Trim().Length == 0) {
                 return new GitOpResult(false, "Clone URL 不能为空", "");
             }
-            if (targetDir == null || targetDir.Trim().Length == 0) {
+            string normDir = GitRepository.NormalizeUserPath(targetDir);
+            if (normDir == "") {
                 return new GitOpResult(false, "目标目录不能为空", "");
             }
             List<string> args = new List<string>();
+            args.Add("-c"); args.Add("gc.auto=0");
             args.Add("clone");
             args.Add(url.Trim());
-            args.Add(targetDir.Trim());
+            args.Add(normDir);
             ProcessResult pr = Process.CaptureSafe("git", args, 120000);
             if (pr.Ok()) {
-                return new GitOpResult(true, "克隆成功: " + targetDir.Trim(), pr.Text().Trim());
+                return new GitOpResult(true, "克隆成功: " + normDir, pr.Text().Trim());
             }
             return new GitOpResult(false, "克隆失败 (exit " + Convert.ToString(pr.ExitCode()) + ")", pr.Text().Trim());
         }
@@ -631,23 +720,38 @@ namespace ZanGit.Core {
             return this.GetCommitDiff(stashOid);
         }
 
-        // Remote network sync (fetch/pull/push) using system git transport so SSH keys & credential helpers work out of the box.
+        // Remote network sync (fetch/pull/push) with gc.auto=0 & maintenance.auto=0 so official git never spawns background CPU/disk storms.
         public GitOpResult RemoteSync(string action) {
             List<string> args = new List<string>();
+            args.Add("-c"); args.Add("gc.auto=0");
+            args.Add("-c"); args.Add("maintenance.auto=0");
             args.Add("-C");
             args.Add(this.workDir);
+            string cnName = action;
             if (action == "fetch") {
                 args.Add("fetch");
                 args.Add("--all");
                 args.Add("--prune");
+                args.Add("--no-auto-gc");
+                cnName = "抓取 Fetch";
             } else if (action == "pull") {
                 args.Add("pull");
+                cnName = "拉取更新 Pull";
             } else if (action == "push") {
                 args.Add("push");
+                cnName = "推送 Push";
             } else {
-                return new GitOpResult(false, "Unsupported remote action: " + action, "");
+                return new GitOpResult(false, "不支持的远端操作: " + action, "");
             }
-            return this.RunGitHelper(args, "Remote " + action + " succeeded", "Remote " + action + " failed");
+            GitOpResult r = this.RunGitHelper(args, cnName + " 完成", cnName + " 失败");
+            if (r.ok && r.output != "") {
+                if (r.output.IndexOf("Already up to date") >= 0 || r.output.IndexOf("Already up-to-date") >= 0) {
+                    r.message = cnName + " 完成（已是最新）";
+                } else if (r.output.IndexOf("Everything up-to-date") >= 0) {
+                    r.message = cnName + " 完成（远端已同步）";
+                }
+            }
+            return r;
         }
 
         private GitOpResult RunGitHelper(List<string> args, string okMsg, string failMsg) {
@@ -658,7 +762,9 @@ namespace ZanGit.Core {
             if (pr.Ok()) {
                 return new GitOpResult(true, okMsg, combined);
             }
-            return new GitOpResult(false, failMsg + " (exit " + Convert.ToString(pr.ExitCode()) + ")", combined);
+            string firstErr = combined != "" ? GitRepository.FirstLine(combined) : "";
+            string msg = failMsg + (firstErr != "" ? (": " + firstErr) : (" (exit " + Convert.ToString(pr.ExitCode()) + ")"));
+            return new GitOpResult(false, msg, combined);
         }
 
         private static string NormalizeRelPath(string p) {
