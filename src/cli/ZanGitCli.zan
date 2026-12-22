@@ -47,11 +47,24 @@ namespace ZanGit.Cli {
                 }
                 return fails == 0 ? 0 : 1;
             }
+            if (cmd == "config" && ZanGitCli.HasFlag(args, argStart, "--global")) {
+                return ZanGitCli.CmdConfig(null, args, argStart);
+            }
 
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) {
                 Console.WriteLine("fatal: not a git repository: " + repoPath);
                 return 128;
+            }
+
+            if (cmd == "config") {
+                return ZanGitCli.CmdConfig(repo, args, argStart);
+            }
+            if (cmd == "remote") {
+                return ZanGitCli.CmdRemote(repo, args, argStart);
+            }
+            if (cmd == "ignore") {
+                return ZanGitCli.CmdIgnore(repo, args, argStart);
             }
 
             if (cmd == "status") {
@@ -373,10 +386,141 @@ namespace ZanGit.Cli {
             return v > 0 ? v : fallback;
         }
 
+        private static bool HasFlag(string[] args, int fromIdx, string flag) {
+            int i = fromIdx;
+            while (i < args.Length) {
+                if (args[i] == flag) { return true; }
+                i = i + 1;
+            }
+            return false;
+        }
+
+        private static int CmdConfig(GitRepository repo, string[] args, int argStart) {
+            bool isGlobal = false;
+            bool doList = false;
+            bool doUnset = false;
+            List<string> positional = new List<string>();
+            int i = argStart;
+            while (i < args.Length) {
+                string a = args[i];
+                if (a == "--global") { isGlobal = true; }
+                else if (a == "--local") { isGlobal = false; }
+                else if (a == "--list" || a == "-l") { doList = true; }
+                else if (a == "--unset") { doUnset = true; }
+                else { positional.Add(a); }
+                i = i + 1;
+            }
+
+            string targetFile = isGlobal
+                ? GitPlatform.GlobalGitConfigPath()
+                : (repo != null ? repo.LocalConfigPath() : "");
+
+            if (doList || (positional.Count == 0 && !doUnset)) {
+                if (isGlobal) {
+                    List<GitConfigEntry> gEntries = GitConfig.ListEntries(GitPlatform.GlobalGitConfigPath(), "global");
+                    int gi = 0;
+                    while (gi < gEntries.Count) {
+                        Console.WriteLine(gEntries[gi].FullKey() + "=" + gEntries[gi].value);
+                        gi = gi + 1;
+                    }
+                    return 0;
+                }
+                List<GitConfigEntry> all = GitConfig.ListEntries(GitPlatform.GlobalGitConfigPath(), "global");
+                if (repo != null) {
+                    List<GitConfigEntry> loc = GitConfig.ListEntries(repo.LocalConfigPath(), "local");
+                    int li = 0;
+                    while (li < loc.Count) { all.Add(loc[li]); li = li + 1; }
+                }
+                int ai = 0;
+                while (ai < all.Count) {
+                    Console.WriteLine("[" + all[ai].scope + "] " + all[ai].FullKey() + "=" + all[ai].value);
+                    ai = ai + 1;
+                }
+                return 0;
+            }
+
+            string sec = "";
+            string sub = "";
+            string key = "";
+            GitConfig.SplitDotKey(positional[0], out sec, out sub, out key);
+            if (sec == "" || key == "") {
+                Console.WriteLine("fatal: invalid config key: " + positional[0]);
+                return 1;
+            }
+            if (doUnset) {
+                GitConfig.Unset(targetFile, sec, sub, key);
+                return 0;
+            }
+            if (positional.Count == 1) {
+                string val = isGlobal
+                    ? GitConfig.Get(targetFile, sec, sub, key)
+                    : (repo != null ? repo.GetEffectiveConfig(sec, sub, key) : "");
+                if (val == "") { return 1; }
+                Console.WriteLine(val);
+                return 0;
+            }
+            GitConfig.Set(targetFile, sec, sub, key, positional[1]);
+            return 0;
+        }
+
+        private static int CmdRemote(GitRepository repo, string[] args, int argStart) {
+            string sub = args.Length > argStart ? args[argStart] : "list";
+            if (sub == "list" || sub == "-v") {
+                List<GitRemoteInfo> rems = repo.GetRemotes();
+                int i = 0;
+                while (i < rems.Count) {
+                    if (sub == "-v") {
+                        Console.WriteLine(rems[i].name + "\t" + rems[i].url + " (fetch/push)");
+                    } else {
+                        Console.WriteLine(rems[i].name);
+                    }
+                    i = i + 1;
+                }
+                return 0;
+            }
+            if (sub == "add" && args.Length > argStart + 2) {
+                GitOpResult r = repo.AddRemote(args[argStart + 1], args[argStart + 2]);
+                Console.WriteLine(r.message);
+                return r.ok ? 0 : 1;
+            }
+            if (sub == "set-url" && args.Length > argStart + 2) {
+                GitOpResult r = repo.SetRemoteUrl(args[argStart + 1], args[argStart + 2]);
+                Console.WriteLine(r.message);
+                return r.ok ? 0 : 1;
+            }
+            if (sub == "rename" && args.Length > argStart + 2) {
+                GitOpResult r = repo.RenameRemote(args[argStart + 1], args[argStart + 2]);
+                Console.WriteLine(r.message);
+                return r.ok ? 0 : 1;
+            }
+            if ((sub == "remove" || sub == "rm") && args.Length > argStart + 1) {
+                GitOpResult r = repo.RemoveRemote(args[argStart + 1]);
+                Console.WriteLine(r.message);
+                return r.ok ? 0 : 1;
+            }
+            Console.WriteLine("usage: zangit remote [-v | add <name> <url> | set-url <name> <url> | rename <old> <new> | remove <name>]");
+            return 1;
+        }
+
+        private static int CmdIgnore(GitRepository repo, string[] args, int argStart) {
+            string sub = args.Length > argStart ? args[argStart] : "show";
+            if (sub == "show") {
+                Console.Write(repo.ReadGitIgnore());
+                return 0;
+            }
+            if (sub == "add" && args.Length > argStart + 1) {
+                GitOpResult r = repo.AppendGitIgnoreRule(args[argStart + 1]);
+                Console.WriteLine(r.message);
+                return r.ok ? 0 : 1;
+            }
+            Console.WriteLine("usage: zangit ignore [show | add <pattern>]");
+            return 1;
+        }
+
         private static void PrintUsage() {
-            Console.WriteLine("ZanGIT - Pure-Zan High-Performance Git Engine & CLI");
+            Console.WriteLine("ZanGIT - Pure-Zan Cross-Platform High-Performance Git Engine & CLI (" + GitPlatform.OSName() + ")");
             Console.WriteLine("Usage: zangit [-C <repo>] <command> [args]");
-            Console.WriteLine("Commands: init, status, log [-n N] [--grep Q], diff [ref|file], add <path|.>, unstage [path], commit -m <msg> [--amend], branch [name|-d name], checkout <branch>, tag [name], bench");
+            Console.WriteLine("Commands: init, status, log [-n N] [--grep Q], diff [ref|file], add <path|.>, unstage [path], commit -m <msg> [--amend], branch [name|-d name], checkout <branch>, tag [name], config [--global] [key [val]|--list|--unset key], remote [-v|add|set-url|rename|remove], ignore [show|add], batch, bench");
         }
     }
 }

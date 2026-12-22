@@ -112,43 +112,7 @@ namespace ZanGit.Core {
         }
 
         public static List<GitProcessInfo> ScanHostGitProcesses() {
-            List<GitProcessInfo> list = new List<GitProcessInfo>();
-            List<string> args = new List<string>();
-            args.Add("-eo");
-            args.Add("pid,pcpu,rss,comm,args");
-            ProcessResult pr = Process.CaptureSafe("ps", args, 5000);
-            if (!pr.Ok()) { return list; }
-            List<string> lines = pr.Lines();
-            int i = 1;
-            while (i < lines.Count) {
-                string line = lines[i].Trim();
-                if (line.Length > 0 && (line.IndexOf("/git") >= 0 || line.IndexOf(" git") >= 0 || line.IndexOf("git-") >= 0)) {
-                    if (line.IndexOf("ZanGIT") < 0 && line.IndexOf("zangit-cli") < 0) {
-                        GitProcessInfo info = GitResourceGuard.ParsePsLine(line);
-                        if (info != null) { list.Add(info); }
-                    }
-                }
-                i = i + 1;
-            }
-            return list;
-        }
-
-        private static GitProcessInfo ParsePsLine(string line) {
-            List<string> parts = new List<string>();
-            int i = 0;
-            int n = line.Length;
-            while (i < n && parts.Count < 4) {
-                while (i < n && (line[i] & 255) == 32) { i = i + 1; }
-                int start = i;
-                while (i < n && (line[i] & 255) != 32) { i = i + 1; }
-                if (i > start) {
-                    parts.Add(line.Substring(start, i - start));
-                }
-            }
-            if (parts.Count < 4) { return null; }
-            while (i < n && (line[i] & 255) == 32) { i = i + 1; }
-            string cmd = i < n ? line.Substring(i) : parts[3];
-            return new GitProcessInfo(parts[0], parts[1], parts[2], cmd);
+            return GitPlatform.ScanHostGitProcesses();
         }
 
         public static RepoSummary ProbeRepoQuick(string repoPath) {

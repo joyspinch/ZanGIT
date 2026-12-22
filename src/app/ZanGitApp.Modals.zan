@@ -25,13 +25,13 @@ public partial class ZanGitApp : Form {
 
         Flex dirField = Flex.Column();
         dirField.AddClass("zgit-modal-field");
-        Label dirLbl = new Label("本地目录路径（支持 ~/Desktop/...、带引号或末尾斜杠路径）");
+        Label dirLbl = new Label("本地目录路径（跨平台支持 Windows 盘符、~/...、带引号或末尾斜杠路径）");
         dirLbl.AddClass("zgit-sub");
         dirField.Add(dirLbl);
 
         Flex dirRow = Flex.Row();
         dirRow.AddClass("zgit-modal-row");
-        Input dirInp = new Input("输入或浏览本地仓库路径，如 ~/Desktop/ZanGIT");
+        Input dirInp = new Input("输入或浏览本地仓库目录路径");
         dirInp.AddClass("small flex-1");
         dirInp.Grow();
         dirInp.Clearable = true;
@@ -55,10 +55,10 @@ public partial class ZanGitApp : Form {
 
         Flex urlField = Flex.Column();
         urlField.AddClass("zgit-modal-field");
-        Label urlLbl = new Label("远端克隆 URL（打开已有本地仓库时留空即可）");
+        Label urlLbl = new Label("远端克隆地址（打开已有本地仓库时留空即可）");
         urlLbl.AddClass("zgit-sub");
         urlField.Add(urlLbl);
-        Input urlInp = new Input("可选: https://github.com/org/repo.git 或 git@github.com:...");
+        Input urlInp = new Input("可选: 输入远端 Git 仓库地址（支持 HTTPS 或 SSH 格式）");
         urlInp.AddClass("small");
         urlInp.Clearable = true;
         urlField.Add(urlInp);
@@ -307,11 +307,12 @@ public partial class ZanGitApp : Form {
 
     static string BuildGuardReportText(string repoPath) {
         StringBuilder sb = new StringBuilder();
-        sb.Append("=== AI 时代 Git 资源哨兵（杜绝 git-gc / git-repack / git-fsmonitor 拖满 CPU 与硬盘）===\n\n");
+        sb.Append("=== AI 时代 Git 资源哨兵（杜绝 git-gc / git-repack / git-fsmonitor 拖满 CPU 与硬盘）===\n");
+        sb.Append("运行环境: " + GitPlatform.OSName() + " (" + RuntimeInformation.RuntimeIdentifier + ")\n\n");
         sb.Append("[1] ZanGIT 架构保护状态:\n");
-        sb.Append("  - 本地 status / log / diff / stage / commit / reset / branch / checkout: 纯 Zan 单进程执行，零子进程风暴\n");
+        sb.Append("  - 本地 status / log / diff / stage / commit / reset / branch / checkout / config / remote: 纯 Zan 单进程执行，零子进程风暴\n");
         sb.Append("  - 远端同步与多仓批量更新: 强制注入 -c gc.auto=0 -c maintenance.auto=0 并单队列串行执行\n");
-        sb.Append("  - 万级变更文件树渲染: 零子控件分配 TreeView 视口直绘 + 单次索引事务写入\n\n");
+        sb.Append("  - 仓库总表 DataGrid + 万级变更文件 TreeView: 视口虚拟化直绘 + 单次索引事务写入\n\n");
 
         if (repoPath != "") {
             GitRepository repo = GitRepository.Open(repoPath);
@@ -335,7 +336,7 @@ public partial class ZanGitApp : Form {
             int pi = 0;
             while (pi < procs.Count) {
                 GitProcessInfo p = procs[pi];
-                sb.Append("  PID=" + p.pid + "  CPU=" + p.cpu + "%  RSS=" + p.memKb + "KB  " + p.command + "\n");
+                sb.Append("  PID=" + p.pid + "  CPU=" + p.cpu + "  MEM=" + p.memKb + "KB  " + p.command + "\n");
                 pi = pi + 1;
             }
         }
@@ -472,7 +473,7 @@ public partial class ZanGitApp : Form {
         dlg.Show(app);
     }
 
-    // ---- Inspector & External Actions ----
+    // ---- Inspector & Cross-Platform Non-Blocking External Actions ----
 
     static void InspectFileHistory(string target) {
         string repoPath = ZanGitApp.ActiveRepoPath();
@@ -590,21 +591,7 @@ public partial class ZanGitApp : Form {
     }
 
     static void OnShowRemotes() {
-        RepoTabSession sess = ZanGitApp.ActiveSession();
-        if (sess == null) { return; }
-        List<GitDiffLine> lines = new List<GitDiffLine>();
-        lines.Add(new GitDiffLine("M", 0, 0, "远端仓库配置 (" + sess.repoName + ")"));
-        if (sess.snap.remotes.Count == 0) {
-            lines.Add(new GitDiffLine(" ", 0, 1, "(当前仓库未配置远端 remote)"));
-        } else {
-            int i = 0;
-            while (i < sess.snap.remotes.Count) {
-                GitRemoteInfo rem = sess.snap.remotes[i];
-                lines.Add(new GitDiffLine("+", 0, i + 1, rem.name + "  ->  " + rem.url));
-                i = i + 1;
-            }
-        }
-        ZanGitApp.ShowInspectorModal("远端仓库配置", lines);
+        ZanGitApp.ShowRepoConfigModal(ZanGitApp.ActiveRepoPath(), 1);
     }
 
     static void OnShowCommandLog() {
@@ -662,18 +649,21 @@ public partial class ZanGitApp : Form {
 
     static void RevealRepoInFinder(string repoPath) {
         if (repoPath == "") { return; }
-        List<string> args = new List<string>();
-        args.Add(repoPath);
-        Process.CaptureSafe("open", args, 3000);
-        ZanGitApp.SetStatus("已在访达中显示: " + repoPath, "Finder");
+        bool ok = GitPlatform.OpenInFileManager(repoPath);
+        string msg = ok
+            ? ("已在" + GitPlatform.FileManagerLabel() + "打开: " + repoPath)
+            : ("无法启动系统" + GitPlatform.FileManagerLabel() + ": " + repoPath);
+        ZanGitApp.LogCommand("file-manager", msg);
+        ZanGitApp.SetStatus(msg, GitPlatform.FileManagerLabel());
     }
 
     static void OpenRepoInTerminal(string repoPath) {
         if (repoPath == "") { return; }
-        List<string> args = new List<string>();
-        args.Add("-a"); args.Add("Terminal"); args.Add(repoPath);
-        Process.CaptureSafe("open", args, 3000);
-        ZanGitApp.LogCommand("terminal", repoPath);
-        ZanGitApp.SetStatus("已在系统终端打开: " + repoPath, "Terminal");
+        bool ok = GitPlatform.OpenInTerminal(repoPath);
+        string msg = ok
+            ? ("已在系统终端打开: " + repoPath)
+            : ("未找到可用系统终端: " + repoPath);
+        ZanGitApp.LogCommand("terminal", msg);
+        ZanGitApp.SetStatus(msg, "Terminal");
     }
 }

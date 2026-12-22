@@ -8,10 +8,235 @@ using Zan.Gui;
 using Zan.Gui.Widget;
 using Zan.Gui.Widgets;
 using Zan.Gui.Dialogs;
+using Zan.Gui.DataTable;
 using ZanGit.Core;
 
 public partial class ZanGitApp : Form {
-    // ---- Repo Manager Tab & Streaming Multi-Repo Batch Engine ----
+    // ---- Enterprise DataGrid<RepoSummary> Repo Manager Tab & Streaming Multi-Repo Batch Engine ----
+
+    static DataGrid<RepoSummary> BuildRepoManagerDataGrid() {
+        DataGrid<RepoSummary> grid = new DataGrid<RepoSummary>();
+        grid.name = "RepoManagerDataGrid";
+        grid.Class = "zgit-datatable flex-1";
+        grid.Grow();
+        grid.ShowSelection = true;
+        grid.ShowRowNumbers = true;
+        grid.ShowStripes = true;
+        grid.ShowStatusBar = true;
+        grid.ShowSummary = true;
+        grid.RowHeightPx = 34;
+        grid.KeySelector = (RepoSummary r) => RowKey.Of(r.path);
+
+        // Col 0: Quick Open / Switch Tab action button (left-frozen)
+        GridColumn<RepoSummary> openCol = new GridColumn<RepoSummary>(DataColumn.ButtonCol("工作台", 60, "folder", "tiny ghost"));
+        openCol.FieldName = "openAction";
+        openCol.Freeze = 1;
+        openCol.Text = (RepoSummary r) => r.isOpenTab ? "切换" : "打开";
+        grid.gcols.Add(openCol);
+
+        // Col 1: Repository Name (left-frozen + row count summary)
+        GridColumn<RepoSummary> nameCol = new GridColumn<RepoSummary>("仓库名称", 154);
+        nameCol.FieldName = "name";
+        nameCol.Freeze = 1;
+        nameCol.SummaryKind = 5;
+        nameCol.Text = (RepoSummary r) => (r.isOpenTab ? "● " : "") + r.name;
+        grid.gcols.Add(nameCol);
+
+        // Col 2: Current Branch & short HEAD
+        GridColumn<RepoSummary> brCol = new GridColumn<RepoSummary>("当前分支", 136);
+        brCol.FieldName = "branch";
+        brCol.Text = (RepoSummary r) => r.branch + (r.headShort != "" ? (" @ " + r.headShort) : "");
+        grid.gcols.Add(brCol);
+
+        // Col 3: Working Tree Status Tag
+        GridColumn<RepoSummary> stCol = new GridColumn<RepoSummary>(DataColumn.TagCol("状态", 128, 1));
+        stCol.FieldName = "statusTag";
+        stCol.Text = (RepoSummary r) => {
+            if (r.hasLockFile) { return "锁阻塞 .lock"; }
+            if (r.changeCount > 0) {
+                return "已改 " + Convert.ToString(r.changeCount) + " (" + Convert.ToString(r.stagedCount) + "/" + Convert.ToString(r.unstagedCount) + ")";
+            }
+            return "干净";
+        };
+        grid.gcols.Add(stCol);
+
+        // Col 4: Change Count (numeric, highlighted when > 0, sum summary)
+        DataColumn chgDesc = DataColumn.HighlightGreater(DataColumn.Numeric("变更数", 74), 0, 0);
+        DataColumn.CfStyle(chgDesc, 2);
+        GridColumn<RepoSummary> chgCol = new GridColumn<RepoSummary>(chgDesc);
+        chgCol.FieldName = "changeCount";
+        chgCol.SummaryKind = 1;
+        chgCol.Num = (RepoSummary r) => r.changeCount;
+        grid.gcols.Add(chgCol);
+
+        // Col 5: Ahead / Behind remote tracking badge
+        GridColumn<RepoSummary> syncCol = new GridColumn<RepoSummary>("远端同步", 86);
+        syncCol.FieldName = "sync";
+        syncCol.Alignment = 1;
+        syncCol.Text = (RepoSummary r) => ZanGitApp.FormatRepoSyncBadge(r);
+        grid.gcols.Add(syncCol);
+
+        // Col 6: Last Batch Result
+        GridColumn<RepoSummary> batchCol = new GridColumn<RepoSummary>("最近批量结果", 172);
+        batchCol.FieldName = "lastBatchStatus";
+        batchCol.Text = (RepoSummary r) => r.lastBatchStatus != "" ? r.lastBatchStatus : "-";
+        grid.gcols.Add(batchCol);
+
+        // Col 7: Local Path
+        GridColumn<RepoSummary> pathCol = new GridColumn<RepoSummary>("本地路径", 256);
+        pathCol.FieldName = "path";
+        pathCol.Text = (RepoSummary r) => r.path;
+        grid.gcols.Add(pathCol);
+
+        // Col 8: Primary Remote URL
+        GridColumn<RepoSummary> remCol = new GridColumn<RepoSummary>("远端地址", 232);
+        remCol.FieldName = "remoteUrl";
+        remCol.Text = (RepoSummary r) => r.remoteUrl != "" ? r.remoteUrl : "(未配置远端)";
+        grid.gcols.Add(remCol);
+
+        grid.Bind(ZanGitApp.filteredRepoItems);
+
+        grid.CellClick.Add(() => {
+            int rIdx = grid.st.HitRow();
+            int cIdx = grid.st.HitCol();
+            if (cIdx == 0 && rIdx >= 0 && rIdx < ZanGitApp.filteredRepoItems.Count) {
+                ZanGitApp.OpenOrActivateRepoTab(ZanGitApp.filteredRepoItems[rIdx].path);
+            }
+        });
+
+        grid.RowDoubleClick.Add(() => {
+            int rIdx = grid.st.HitRow();
+            if (rIdx >= 0 && rIdx < ZanGitApp.filteredRepoItems.Count) {
+                ZanGitApp.OpenOrActivateRepoTab(ZanGitApp.filteredRepoItems[rIdx].path);
+            }
+        });
+
+        grid.SelectionChanged.Add(() => {
+            ZanGitApp.SyncGridSelectionToModel();
+        });
+
+        grid.ContextMenuProvider = ZanGitApp.BuildRepoGridContextMenu;
+        return grid;
+    }
+
+    static string FormatRepoSyncBadge(RepoSummary r) {
+        if (r == null) { return "-"; }
+        if (r.remoteUrl == "") { return "仅本地"; }
+        if (r.aheadCount == 0 && r.behindCount == 0) { return "已同步"; }
+        string s = "";
+        if (r.aheadCount > 0) { s = "↑" + Convert.ToString(r.aheadCount); }
+        if (r.behindCount > 0) {
+            s = s != "" ? (s + " ↓" + Convert.ToString(r.behindCount)) : ("↓" + Convert.ToString(r.behindCount));
+        }
+        return s;
+    }
+
+    static List<TableContextMenuItem> BuildRepoGridContextMenu(DataTableState st, List<DataColumn> cols, DataSource src, int row, int col) {
+        List<TableContextMenuItem> items = new List<TableContextMenuItem>();
+        if (row < 0 || row >= ZanGitApp.filteredRepoItems.Count) { return items; }
+        RepoSummary rs = ZanGitApp.filteredRepoItems[row];
+        string path = rs.path;
+        string name = rs.name;
+
+        string openLabel = rs.isOpenTab ? ("切换到「" + name + "」标签页") : ("在新标签页打开「" + name + "」");
+        items.Add(TableContextMenuItem.Item(openLabel, "folder", (DataTableState s0, DataSource d0, int r0, int c0) => {
+            ZanGitApp.OpenOrActivateRepoTab(path);
+        }));
+
+        string chkLabel = rs.selected ? "取消勾选此仓库" : "勾选此仓库用于批量操作";
+        items.Add(TableContextMenuItem.Item(chkLabel, "check", (DataTableState s0, DataSource d0, int r0, int c0) => {
+            rs.selected = !rs.selected;
+            ZanGitApp.SyncModelSelectionToGrid();
+            ZanGitApp.UpdateWorkspaceCounters();
+        }));
+
+        items.Add(TableContextMenuItem.Item("仓库与远端配置 (.git/config)...", "settings", (DataTableState s0, DataSource d0, int r0, int c0) => {
+            ZanGitApp.ShowRepoConfigModal(path, 0);
+        }));
+
+        items.Add(TableContextMenuItem.Item("拉取更新 (Pull)", "arrow-down", (DataTableState s0, DataSource d0, int r0, int c0) => {
+            ZanGitApp.RunRemoteForRepoAsync(path, "pull");
+        }));
+
+        items.Add(TableContextMenuItem.Item("推送本地提交 (Push)", "arrow-up", (DataTableState s0, DataSource d0, int r0, int c0) => {
+            ZanGitApp.RunRemoteForRepoAsync(path, "push");
+        }));
+
+        items.Add(TableContextMenuItem.Item("抓取远端引用 (Fetch)", "world", (DataTableState s0, DataSource d0, int r0, int c0) => {
+            ZanGitApp.RunRemoteForRepoAsync(path, "fetch");
+        }));
+
+        items.Add(TableContextMenuItem.Item(GitPlatform.RevealActionLabel(), "folder", (DataTableState s0, DataSource d0, int r0, int c0) => {
+            ZanGitApp.RevealRepoInFinder(path);
+        }));
+
+        items.Add(TableContextMenuItem.Item("在系统终端打开", "list", (DataTableState s0, DataSource d0, int r0, int c0) => {
+            ZanGitApp.OpenRepoInTerminal(path);
+        }));
+
+        items.Add(TableContextMenuItem.Item("清理残留锁 (.lock)", "refresh", (DataTableState s0, DataSource d0, int r0, int c0) => {
+            ZanGitApp.CleanLocksForRepo(path);
+        }));
+
+        items.Add(TableContextMenuItem.Danger("从仓库列表移除（不删本地文件）", "trash", (DataTableState s0, DataSource d0, int r0, int c0) => {
+            ZanGitApp.RemoveRepoCompletelyFromWorkspace(path);
+            ZanGitApp.workspace.Save();
+            ZanGitApp.RefreshRepoManagerListAsync(false);
+            ZanGitApp.SetStatus("已从列表移除: " + name, "Removed");
+        }));
+
+        return items;
+    }
+
+    static void SyncModelSelectionToGrid() {
+        DataGrid<RepoSummary> grid = ZanGitApp.repoManagerGrid;
+        if (grid == null) { return; }
+        ZanGitApp.suppressGridSelectionSync = true;
+        grid.SyncDescs();
+        DataTable.EnsureInit(grid.st, grid.descs, grid.source);
+        SelectionModel sel = DataTable.Selection(grid.st);
+        sel.Clear();
+        int i = 0;
+        while (i < ZanGitApp.filteredRepoItems.Count) {
+            DataTable.SetSelected(grid.st, grid.source, i, ZanGitApp.filteredRepoItems[i].selected);
+            i = i + 1;
+        }
+        ZanGitApp.suppressGridSelectionSync = false;
+        if (ZanGitApp.ui != null) {
+            ZanGitApp.ui.GetApp().RequestRedraw();
+        }
+    }
+
+    static void SyncGridSelectionToModel() {
+        if (ZanGitApp.suppressGridSelectionSync) { return; }
+        DataGrid<RepoSummary> grid = ZanGitApp.repoManagerGrid;
+        if (grid == null) { return; }
+        int i = 0;
+        while (i < ZanGitApp.filteredRepoItems.Count) {
+            ZanGitApp.filteredRepoItems[i].selected = DataTable.IsSelected(grid.st, grid.source, i);
+            i = i + 1;
+        }
+        ZanGitApp.UpdateWorkspaceCounters();
+    }
+
+    static void Impl_OnToggleGridFilterRow() {
+        if (ZanGitApp.repoManagerGrid == null) { return; }
+        bool next = !ZanGitApp.repoManagerGrid.ShowFilterRow;
+        ZanGitApp.repoManagerGrid.ShowFilterRow = next;
+        Button b = (Button)ZanGitApp.ui.Ctl("BtnToggleFilterRow");
+        if (b != null) {
+            b.SwitchClass("ghost", !next);
+            b.SetType(next ? "primary" : "");
+            b.SetText(next ? "列筛选 ✓" : "列筛选");
+        }
+        ZanGitApp.ui.GetApp().RequestRedraw();
+    }
+
+    static void Impl_OnAutoFitRepoGrid() {
+        if (ZanGitApp.repoManagerGrid == null) { return; }
+        ZanGitApp.repoManagerGrid.AutoFitAll(ZanGitApp.ui.GetApp());
+        ZanGitApp.ui.GetApp().RequestRedraw();
+    }
 
     static void RefreshRepoManagerListAsync(bool deepStatus) {
         List<string> pathsCopy = new List<string>();
@@ -57,21 +282,28 @@ public partial class ZanGitApp : Form {
     }
 
     static void RebuildFilteredRepos() {
-        ZanGitApp.filteredRepoItems = new List<RepoSummary>();
+        // Mutate filteredRepoItems in-place so DataGrid<RepoSummary> preserves user column widths, sort, and column filters!
+        ZanGitApp.filteredRepoItems.Clear();
         string q = ZanGitApp.repoFilterText.ToLower();
         int i = 0;
         while (i < ZanGitApp.allRepoItems.Count) {
             RepoSummary s = ZanGitApp.allRepoItems[i];
             s.isOpenTab = (ZanGitApp.FindOpenSession(s.path) != null);
             bool matchDirty = !ZanGitApp.repoDirtyOnly || s.changeCount > 0 || s.hasLockFile || s.aheadCount > 0 || s.behindCount > 0;
-            bool matchQuery = q == "" || s.name.ToLower().IndexOf(q) >= 0 || s.branch.ToLower().IndexOf(q) >= 0 || s.path.ToLower().IndexOf(q) >= 0;
+            bool matchQuery = q == ""
+                || s.name.ToLower().IndexOf(q) >= 0
+                || s.branch.ToLower().IndexOf(q) >= 0
+                || s.path.ToLower().IndexOf(q) >= 0
+                || s.remoteUrl.ToLower().IndexOf(q) >= 0;
             if (matchDirty && matchQuery) {
                 ZanGitApp.filteredRepoItems.Add(s);
             }
             i = i + 1;
         }
-        if (ZanGitApp.repoManagerListView != null) {
-            ZanGitApp.repoManagerListView.Bind(ZanGitApp.filteredRepoItems);
+        if (ZanGitApp.repoManagerGrid != null) {
+            ZanGitApp.repoManagerGrid.Bind(ZanGitApp.filteredRepoItems);
+            ZanGitApp.repoManagerGrid.Refresh();
+            ZanGitApp.SyncModelSelectionToGrid();
         }
         ZanGitApp.UpdateWorkspaceCounters();
     }
@@ -98,37 +330,6 @@ public partial class ZanGitApp : Form {
         }
     }
 
-    static void SetRepoCheckedByPath(string repoPath, bool selected) {
-        RepoSummary rs = ZanGitApp.FindRepoSummary(repoPath);
-        if (rs != null) {
-            rs.selected = selected;
-            ZanGitApp.RebuildFilteredRepos();
-        }
-    }
-
-    static void OnSelectRepoManagerRow() {
-        if (ZanGitApp.repoManagerListView == null) { return; }
-        int idx = ZanGitApp.repoManagerListView.SelectedIndex();
-        if (idx < 0 || idx >= ZanGitApp.filteredRepoItems.Count) { return; }
-        ZanGitApp.lastRepoRowClickIdx = idx;
-        ZanGitApp.lastRepoRowClickMs = Stopwatch.GetMilliseconds();
-    }
-
-    static void OnActivateRepoManagerRow() {
-        if (ZanGitApp.repoManagerListView == null) { return; }
-        int idx = ZanGitApp.repoManagerListView.SelectedIndex();
-        if (idx < 0 || idx >= ZanGitApp.filteredRepoItems.Count) { return; }
-        long now = Stopwatch.GetMilliseconds();
-        bool isDouble = (ZanGitApp.lastRepoRowClickIdx == idx) && ((now - ZanGitApp.lastRepoRowClickMs) <= 550L);
-        if (!isDouble) {
-            ZanGitApp.lastRepoRowClickIdx = idx;
-            ZanGitApp.lastRepoRowClickMs = now;
-            return;
-        }
-        ZanGitApp.lastRepoRowClickMs = 0L;
-        ZanGitApp.OpenOrActivateRepoTab(ZanGitApp.filteredRepoItems[idx].path);
-    }
-
     static void Impl_OnToggleDirtyOnly() {
         ZanGitApp.repoDirtyOnly = !ZanGitApp.repoDirtyOnly;
         Button b = (Button)ZanGitApp.ui.Ctl("BtnToggleDirtyOnly");
@@ -146,7 +347,8 @@ public partial class ZanGitApp : Form {
             ZanGitApp.filteredRepoItems[i].selected = true;
             i = i + 1;
         }
-        ZanGitApp.RebuildFilteredRepos();
+        ZanGitApp.SyncModelSelectionToGrid();
+        ZanGitApp.UpdateWorkspaceCounters();
     }
 
     static void Impl_OnBatchSelectDirty() {
@@ -156,7 +358,8 @@ public partial class ZanGitApp : Form {
             s.selected = (s.changeCount > 0 || s.hasLockFile || s.aheadCount > 0 || s.behindCount > 0);
             i = i + 1;
         }
-        ZanGitApp.RebuildFilteredRepos();
+        ZanGitApp.SyncModelSelectionToGrid();
+        ZanGitApp.UpdateWorkspaceCounters();
     }
 
     static void Impl_OnBatchSelectNone() {
@@ -165,7 +368,8 @@ public partial class ZanGitApp : Form {
             ZanGitApp.allRepoItems[i].selected = false;
             i = i + 1;
         }
-        ZanGitApp.RebuildFilteredRepos();
+        ZanGitApp.SyncModelSelectionToGrid();
+        ZanGitApp.UpdateWorkspaceCounters();
     }
 
     static void Impl_OnBatchPull() { ZanGitApp.StartStreamingBatch("pull", ""); }
@@ -292,7 +496,7 @@ public partial class ZanGitApp : Form {
         });
     }
 
-    // ---- Shared Helpers & HTML @click Forwarders ----
+    // ---- Shared Helpers & Folder Pickers ----
 
     static void Impl_OnPickFolder() {
         FileDialogOptions opts = new FileDialogOptions();
@@ -455,5 +659,4 @@ public partial class ZanGitApp : Form {
             ZanGitApp.ShowInspectorModal("操作输出 — " + opName, errLines);
         }
     }
-
 }

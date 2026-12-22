@@ -1,0 +1,396 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+
+namespace ZanGit.Core {
+    public class GitConfigEntry {
+        public string scope;      // "local" or "global"
+        public string section;    // lowercase, e.g. "user", "core", "remote", "branch"
+        public string subSection; // case-preserved, e.g. "origin", "main", or ""
+        public string key;        // lowercase, e.g. "name", "email", "url"
+        public string value;
+
+        public GitConfigEntry(string sc, string sec, string sub, string k, string v) {
+            this.scope = sc;
+            this.section = sec;
+            this.subSection = sub;
+            this.key = k;
+            this.value = v;
+        }
+
+        public string FullKey() {
+            if (this.subSection != "") {
+                return this.section + "." + this.subSection + "." + this.key;
+            }
+            return this.section + "." + this.key;
+        }
+    }
+
+    // Pure-Zan Git Configuration (.git/config & ~/.gitconfig) parser and lossless section/key mutator.
+    // Preserves comments (# / ;), unrelated sections, and multi-value lines (such as remote fetch refspecs)
+    // with zero external git child processes.
+    public class GitConfig {
+        public static bool ParseSectionHeader(string trimmedLine, out string outSection, out string outSub) {
+            outSection = "";
+            outSub = "";
+            if (trimmedLine == null || !trimmedLine.StartsWith("[") || !trimmedLine.EndsWith("]")) {
+                return false;
+            }
+            string inner = trimmedLine.Substring(1, trimmedLine.Length - 2).Trim();
+            if (inner == "") { return false; }
+
+            int q1 = inner.IndexOf("\"");
+            if (q1 > 0 && inner.EndsWith("\"")) {
+                outSection = inner.Substring(0, q1).Trim().ToLower();
+                outSub = inner.Substring(q1 + 1, inner.Length - q1 - 2);
+                return outSection != "";
+            }
+            int dot = inner.IndexOf(".");
+            if (dot > 0) {
+                outSection = inner.Substring(0, dot).Trim().ToLower();
+                outSub = inner.Substring(dot + 1).Trim();
+                return outSection != "";
+            }
+            outSection = inner.ToLower();
+            return true;
+        }
+
+        public static string FormatSectionHeader(string section, string subSection) {
+            string sec = section.Trim().ToLower();
+            if (subSection != null && subSection != "") {
+                return "[" + sec + " \"" + subSection + "\"]";
+            }
+            return "[" + sec + "]";
+        }
+
+        public static bool ParseKeyValueLine(string trimmedLine, out string outKey, out string outVal) {
+            outKey = "";
+            outVal = "";
+            if (trimmedLine == null || trimmedLine == "" || trimmedLine.StartsWith("#") || trimmedLine.StartsWith(";") || trimmedLine.StartsWith("[")) {
+                return false;
+            }
+            int eq = trimmedLine.IndexOf("=");
+            if (eq <= 0) { return false; }
+            outKey = trimmedLine.Substring(0, eq).Trim().ToLower();
+            string v = trimmedLine.Substring(eq + 1).Trim();
+            if (v.Length >= 2 && (v[0] & 255) == 34 && (v[v.Length - 1] & 255) == 34) {
+                v = v.Substring(1, v.Length - 2);
+            }
+            outVal = v;
+            return outKey != "";
+        }
+
+        public static void SplitDotKey(string dotKey, out string section, out string subSection, out string key) {
+            section = "";
+            subSection = "";
+            key = "";
+            if (dotKey == null) { return; }
+            string clean = dotKey.Trim();
+            int firstDot = clean.IndexOf(".");
+            int lastDot = clean.LastIndexOf(".");
+            if (firstDot <= 0 || lastDot >= clean.Length - 1) { return; }
+            section = clean.Substring(0, firstDot).ToLower();
+            key = clean.Substring(lastDot + 1).ToLower();
+            if (lastDot > firstDot) {
+                subSection = clean.Substring(firstDot + 1, lastDot - firstDot - 1);
+            }
+        }
+
+        public static string Get(string filePath, string section, string subSection, string key) {
+            if (filePath == null || filePath == "" || !File.Exists(filePath)) { return ""; }
+            string content = File.ReadAllText(filePath);
+            if (content == null || content == "") { return ""; }
+            string wantSec = section.Trim().ToLower();
+            string wantSub = subSection != null ? subSection : "";
+            string wantKey = key.Trim().ToLower();
+
+            List<string> lines = GitDiffEngine.SplitLines(content);
+            bool inTarget = false;
+            string found = "";
+            int i = 0;
+            while (i < lines.Count) {
+                string t = lines[i].Trim();
+                string sec = "";
+                string sub = "";
+                if (GitConfig.ParseSectionHeader(t, out sec, out sub)) {
+                    inTarget = (sec == wantSec && sub == wantSub);
+                } else if (inTarget) {
+                    string k = "";
+                    string v = "";
+                    if (GitConfig.ParseKeyValueLine(t, out k, out v) && k == wantKey) {
+                        found = v;
+                    }
+                }
+                i = i + 1;
+            }
+            return found;
+        }
+
+        public static List<GitConfigEntry> ListEntries(string filePath, string scopeLabel) {
+            List<GitConfigEntry> list = new List<GitConfigEntry>();
+            if (filePath == null || filePath == "" || !File.Exists(filePath)) { return list; }
+            string content = File.ReadAllText(filePath);
+            if (content == null || content == "") { return list; }
+            List<string> lines = GitDiffEngine.SplitLines(content);
+            string curSec = "";
+            string curSub = "";
+            int i = 0;
+            while (i < lines.Count) {
+                string t = lines[i].Trim();
+                string sec = "";
+                string sub = "";
+                if (GitConfig.ParseSectionHeader(t, out sec, out sub)) {
+                    curSec = sec;
+                    curSub = sub;
+                } else if (curSec != "") {
+                    string k = "";
+                    string v = "";
+                    if (GitConfig.ParseKeyValueLine(t, out k, out v)) {
+                        list.Add(new GitConfigEntry(scopeLabel, curSec, curSub, k, v));
+                    }
+                }
+                i = i + 1;
+            }
+            return list;
+        }
+
+        // Sets or updates a key inside [section] or [section "subSection"]. Passing value == "" unsets the key.
+        public static void Set(string filePath, string section, string subSection, string key, string value) {
+            if (filePath == null || filePath == "" || section == null || key == null) { return; }
+            string val = value != null ? value.Trim() : "";
+            if (val == "") {
+                GitConfig.Unset(filePath, section, subSection, key);
+                return;
+            }
+            string wantSec = section.Trim().ToLower();
+            string wantSub = subSection != null ? subSection : "";
+            string wantKey = key.Trim().ToLower();
+            if (wantSec == "" || wantKey == "") { return; }
+
+            List<string> lines = new List<string>();
+            if (File.Exists(filePath)) {
+                string raw = File.ReadAllText(filePath);
+                if (raw != null && raw != "") {
+                    lines = GitDiffEngine.SplitLines(raw);
+                }
+            } else {
+                string parent = Path.GetDirectoryName(filePath);
+                if (parent != null && parent != "") { Directory.CreateDirectoryRecursive(parent); }
+            }
+
+            int targetSecStart = -1;
+            int targetSecEnd = lines.Count;
+            int keyLineIdx = -1;
+            bool inTarget = false;
+            int i = 0;
+            while (i < lines.Count) {
+                string t = lines[i].Trim();
+                string sec = "";
+                string sub = "";
+                if (GitConfig.ParseSectionHeader(t, out sec, out sub)) {
+                    if (inTarget) {
+                        targetSecEnd = i;
+                        inTarget = false;
+                    }
+                    if (sec == wantSec && sub == wantSub) {
+                        inTarget = true;
+                        targetSecStart = i;
+                        targetSecEnd = lines.Count;
+                    }
+                } else if (inTarget) {
+                    string k = "";
+                    string v = "";
+                    if (GitConfig.ParseKeyValueLine(t, out k, out v) && k == wantKey) {
+                        keyLineIdx = i;
+                    }
+                }
+                i = i + 1;
+            }
+
+            string formattedVal = GitConfig.NeedsQuotes(val) ? ("\"" + val.Replace("\"", "\\\"") + "\"") : val;
+            string kvLine = "\t" + key.Trim() + " = " + formattedVal;
+
+            if (keyLineIdx >= 0) {
+                lines[keyLineIdx] = kvLine;
+            } else if (targetSecStart >= 0) {
+                int insertAt = targetSecEnd;
+                while (insertAt > targetSecStart + 1 && lines[insertAt - 1].Trim() == "") {
+                    insertAt = insertAt - 1;
+                }
+                lines.Insert(insertAt, kvLine);
+            } else {
+                if (lines.Count > 0 && lines[lines.Count - 1].Trim() != "") {
+                    // keep compact INI structure without extra blank spam
+                }
+                lines.Add(GitConfig.FormatSectionHeader(wantSec, wantSub));
+                lines.Add(kvLine);
+            }
+
+            GitConfig.WriteLinesLf(filePath, lines);
+        }
+
+        public static bool Unset(string filePath, string section, string subSection, string key) {
+            if (filePath == null || filePath == "" || !File.Exists(filePath)) { return false; }
+            string raw = File.ReadAllText(filePath);
+            if (raw == null || raw == "") { return false; }
+            string wantSec = section.Trim().ToLower();
+            string wantSub = subSection != null ? subSection : "";
+            string wantKey = key.Trim().ToLower();
+
+            List<string> lines = GitDiffEngine.SplitLines(raw);
+            List<string> outLines = new List<string>();
+            bool inTarget = false;
+            bool removed = false;
+            int i = 0;
+            while (i < lines.Count) {
+                string t = lines[i].Trim();
+                string sec = "";
+                string sub = "";
+                if (GitConfig.ParseSectionHeader(t, out sec, out sub)) {
+                    inTarget = (sec == wantSec && sub == wantSub);
+                    outLines.Add(lines[i]);
+                } else if (inTarget) {
+                    string k = "";
+                    string v = "";
+                    if (GitConfig.ParseKeyValueLine(t, out k, out v) && k == wantKey) {
+                        removed = true;
+                    } else {
+                        outLines.Add(lines[i]);
+                    }
+                } else {
+                    outLines.Add(lines[i]);
+                }
+                i = i + 1;
+            }
+            if (removed) {
+                GitConfig.PruneEmptySection(outLines, wantSec, wantSub);
+                GitConfig.WriteLinesLf(filePath, outLines);
+            }
+            return removed;
+        }
+
+        public static bool RemoveSection(string filePath, string section, string subSection) {
+            if (filePath == null || filePath == "" || !File.Exists(filePath)) { return false; }
+            string raw = File.ReadAllText(filePath);
+            if (raw == null || raw == "") { return false; }
+            string wantSec = section.Trim().ToLower();
+            string wantSub = subSection != null ? subSection : "";
+
+            List<string> lines = GitDiffEngine.SplitLines(raw);
+            List<string> outLines = new List<string>();
+            bool skipping = false;
+            bool removed = false;
+            int i = 0;
+            while (i < lines.Count) {
+                string t = lines[i].Trim();
+                string sec = "";
+                string sub = "";
+                if (GitConfig.ParseSectionHeader(t, out sec, out sub)) {
+                    if (sec == wantSec && sub == wantSub) {
+                        skipping = true;
+                        removed = true;
+                    } else {
+                        skipping = false;
+                        outLines.Add(lines[i]);
+                    }
+                } else if (!skipping) {
+                    outLines.Add(lines[i]);
+                }
+                i = i + 1;
+            }
+            if (removed) {
+                GitConfig.WriteLinesLf(filePath, outLines);
+            }
+            return removed;
+        }
+
+        public static bool RenameSection(string filePath, string section, string oldSub, string newSub) {
+            if (filePath == null || filePath == "" || !File.Exists(filePath)) { return false; }
+            string raw = File.ReadAllText(filePath);
+            if (raw == null || raw == "") { return false; }
+            string wantSec = section.Trim().ToLower();
+
+            List<string> lines = GitDiffEngine.SplitLines(raw);
+            bool changed = false;
+            bool inRenamedRemote = false;
+            int i = 0;
+            while (i < lines.Count) {
+                string t = lines[i].Trim();
+                string sec = "";
+                string sub = "";
+                if (GitConfig.ParseSectionHeader(t, out sec, out sub)) {
+                    inRenamedRemote = false;
+                    if (sec == wantSec && sub == oldSub) {
+                        lines[i] = GitConfig.FormatSectionHeader(wantSec, newSub);
+                        changed = true;
+                        inRenamedRemote = (wantSec == "remote");
+                    }
+                } else if (inRenamedRemote) {
+                    string k = "";
+                    string v = "";
+                    if (GitConfig.ParseKeyValueLine(t, out k, out v) && k == "fetch") {
+                        string oldRefPrefix = ":refs/remotes/" + oldSub + "/";
+                        string newRefPrefix = ":refs/remotes/" + newSub + "/";
+                        if (v.IndexOf(oldRefPrefix) >= 0) {
+                            lines[i] = "\tfetch = " + v.Replace(oldRefPrefix, newRefPrefix);
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+            if (changed) {
+                GitConfig.WriteLinesLf(filePath, lines);
+            }
+            return changed;
+        }
+
+        private static void PruneEmptySection(List<string> lines, string wantSec, string wantSub) {
+            int start = -1;
+            int end = lines.Count;
+            bool hasKeys = false;
+            int i = 0;
+            while (i < lines.Count) {
+                string t = lines[i].Trim();
+                string sec = "";
+                string sub = "";
+                if (GitConfig.ParseSectionHeader(t, out sec, out sub)) {
+                    if (start >= 0) {
+                        end = i;
+                        break;
+                    }
+                    if (sec == wantSec && sub == wantSub) {
+                        start = i;
+                    }
+                } else if (start >= 0 && t != "" && !t.StartsWith("#") && !t.StartsWith(";")) {
+                    hasKeys = true;
+                }
+                i = i + 1;
+            }
+            if (start >= 0 && !hasKeys) {
+                int k = end - 1;
+                while (k >= start) {
+                    lines.RemoveAt(k);
+                    k = k - 1;
+                }
+            }
+        }
+
+        private static bool NeedsQuotes(string v) {
+            if (v.Length == 0) { return false; }
+            if (v.StartsWith(" ") || v.EndsWith(" ")) { return true; }
+            return v.IndexOf("#") >= 0 || v.IndexOf(";") >= 0;
+        }
+
+        private static void WriteLinesLf(string filePath, List<string> lines) {
+            StringBuilder sb = new StringBuilder();
+            int i = 0;
+            while (i < lines.Count) {
+                sb.Append(lines[i]);
+                sb.Append("\n");
+                i = i + 1;
+            }
+            File.WriteAllText(filePath, sb.ToString());
+        }
+    }
+}

@@ -25,6 +25,7 @@ fi
 mkdir -p "$ROOT/build"
 
 CORE_SRCS=(
+  "$ROOT/src/core/GitPlatform.zan"
   "$ROOT/src/core/GitOid.zan"
   "$ROOT/src/core/GitModels.zan"
   "$ROOT/src/core/GitZlib.zan"
@@ -33,6 +34,7 @@ CORE_SRCS=(
   "$ROOT/src/core/GitIndex.zan"
   "$ROOT/src/core/GitIgnore.zan"
   "$ROOT/src/core/GitDiffEngine.zan"
+  "$ROOT/src/core/GitConfig.zan"
   "$ROOT/src/core/GitGraph.zan"
   "$ROOT/src/core/GitRepository.zan"
   "$ROOT/src/core/GitRepository.Ops.zan"
@@ -68,6 +70,7 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
       "$ROOT/src/app/ZanGitApp.Batch.zan" \
       "$ROOT/src/app/ZanGitApp.Menus.zan" \
       "$ROOT/src/app/ZanGitApp.Modals.zan" \
+      "$ROOT/src/app/ZanGitApp.ConfigModal.zan" \
       --entry "$ROOT/src/app/ZanGitApp.zan" \
       --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
       --auto-stdlib \

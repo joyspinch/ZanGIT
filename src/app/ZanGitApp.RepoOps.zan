@@ -203,16 +203,24 @@ public partial class ZanGitApp : Form {
     static void Impl_OnOpenTerminal() { ZanGitApp.OpenRepoInTerminal(ZanGitApp.ActiveRepoPath()); }
 
     static void RunRemoteForRepoAsync(string repoPath, string action) {
+        ZanGitApp.RunRemoteTargetForRepoAsync(repoPath, action, "");
+    }
+
+    static void RunRemoteTargetForRepoAsync(string repoPath, string action, string remoteName) {
         if (repoPath == "" || ZanGitApp.busy) { return; }
+        GitRepository preCheck = GitRepository.Open(repoPath);
+        if (preCheck != null && preCheck.GetRemotes().Count == 0) {
+            ZanGitApp.SetStatus("当前仓库尚未配置远端地址，请在弹出的配置窗口中添加 origin", "No Remote");
+            ZanGitApp.ShowRepoConfigModal(repoPath, 1);
+            return;
+        }
         ZanGitApp.busy = true;
-        ZanGitApp.SetStatus("正在对 " + Path.GetFileName(repoPath) + " 执行 " + action + " ...", "Network Sync...");
+        string remSuffix = (remoteName != null && remoteName != "") ? (" (" + remoteName + ")") : "";
+        ZanGitApp.SetStatus("正在对 " + Path.GetFileName(repoPath) + " 执行 " + action + remSuffix + " ...", "Network Sync...");
         ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
-            if (repo.GetRemotes().Count == 0) {
-                return new GitOpResult(false, "当前仓库尚未配置远端仓库 (remote)", "");
-            }
-            return repo.RemoteSync(action);
+            return repo.RemoteSyncTarget(action, remoteName);
         }, (GitOpResult r) => {
             ZanGitApp.busy = false;
             ZanGitApp.RecordOpResult("remote-" + action, r);
@@ -233,6 +241,8 @@ public partial class ZanGitApp : Form {
             ZanGitApp.DoCheckoutBranchName(sess, n.path, false);
         } else if (n.payload == "ref:remote") {
             ZanGitApp.DoCheckoutBranchName(sess, n.path, true);
+        } else if (n.payload == "submodule" && n.path != "") {
+            ZanGitApp.OpenOrActivateRepoTab(GitPlatform.ToNativePath(sess.repoPath, n.path));
         } else if (n.payload == "worktree" && n.path != "") {
             ZanGitApp.OpenOrActivateRepoTab(n.path);
         }
@@ -368,5 +378,4 @@ public partial class ZanGitApp : Form {
             ZanGitApp.DoStashOp(sess, "pop", sess.snap.stashes[idx].index);
         }
     }
-
 }

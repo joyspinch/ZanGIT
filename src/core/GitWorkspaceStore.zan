@@ -21,12 +21,7 @@ namespace ZanGit.Core {
         }
 
         public static string ConfigPath() {
-            string home = Environment.GetEnvironmentVariable("HOME");
-            if (home == null || home == "") {
-                home = Environment.GetEnvironmentVariable("USERPROFILE");
-            }
-            if (home == null || home == "") { home = "."; }
-            return Path.Combine(Path.Combine(home, ".zangit"), "workspace.json");
+            return Path.Combine(Path.Combine(GitPlatform.HomeDir(), ".zangit"), "workspace.json");
         }
 
         public static GitWorkspaceStore Load() {

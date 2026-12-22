@@ -14,7 +14,7 @@ namespace ZanGit.Core {
             }
             string clean = GitRepository.NormalizeRelPath(relPath);
             this.index.Load();
-            string fullPath = Path.Combine(this.workDir, clean);
+            string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
             if (!File.Exists(fullPath)) {
                 bool removed = this.index.RemovePath(clean);
                 if (removed) {
@@ -48,7 +48,7 @@ namespace ZanGit.Core {
             while (i < items.Count) {
                 GitStatusItem st = items[i];
                 if (st.IsUnstaged()) {
-                    string fullPath = Path.Combine(this.workDir, st.path);
+                    string fullPath = GitPlatform.ToNativePath(this.workDir, st.path);
                     if (!File.Exists(fullPath)) {
                         if (this.index.RemovePath(st.path)) {
                             stagedCount = stagedCount + 1;
@@ -114,7 +114,7 @@ namespace ZanGit.Core {
                 e.mode = he.mode == "100755" ? 33261 : 33188;
                 byte[] blob = this.store.ReadBlobBytes(he.oid);
                 e.fileSize = blob.Length;
-                string fullPath = Path.Combine(this.workDir, he.name);
+                string fullPath = GitPlatform.ToNativePath(this.workDir, he.name);
                 if (File.Exists(fullPath)) {
                     e.mtimeSec = FileInfo.GetLastWriteTime(fullPath);
                     e.ctimeSec = FileInfo.GetCreationTime(fullPath);
@@ -129,7 +129,7 @@ namespace ZanGit.Core {
             string clean = GitRepository.NormalizeRelPath(relPath);
             this.index.Load();
             GitIndexEntry ie = null;
-            string fullPath = Path.Combine(this.workDir, clean);
+            string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
             if (this.index.byPath.TryGetValue(clean, out ie) && ie != null) {
                 byte[] blob = this.store.ReadBlobBytes(ie.oid);
                 string parentDir = Path.GetDirectoryName(fullPath);
@@ -250,7 +250,7 @@ namespace ZanGit.Core {
             if (mode == "hard") {
                 foreach (string oldPath in oldMap.Keys) {
                     if (!newMap.ContainsKey(oldPath)) {
-                        string full = Path.Combine(this.workDir, oldPath);
+                        string full = GitPlatform.ToNativePath(this.workDir, oldPath);
                         if (File.Exists(full)) { File.Delete(full); }
                     }
                 }
@@ -260,7 +260,7 @@ namespace ZanGit.Core {
                 this.index.entries.Clear();
                 this.index.byPath.Clear();
                 foreach (GitTreeEntry ne in newMap.Values) {
-                    string full = Path.Combine(this.workDir, ne.name);
+                    string full = GitPlatform.ToNativePath(this.workDir, ne.name);
                     byte[] blob = this.store.ReadBlobBytes(ne.oid);
                     if (mode == "hard") {
                         string dir = Path.GetDirectoryName(full);
@@ -354,20 +354,44 @@ namespace ZanGit.Core {
             string clean = branchName.Trim();
             string targetOid = this.ResolveRef("refs/heads/" + clean);
             if (targetOid == "") {
-                return new GitOpResult(false, "Local branch not found: " + clean, "");
+                return new GitOpResult(false, "本地分支不存在: " + clean, "");
             }
             GitCommit targetCommit = this.store.ParseCommit(targetOid);
             if (targetCommit == null) {
-                return new GitOpResult(false, "Target commit unreadable: " + targetOid, "");
+                return new GitOpResult(false, "无法解析目标提交: " + targetOid, "");
             }
 
             Dictionary<string, GitTreeEntry> oldMap = this.GetHeadTreeMap();
             Dictionary<string, GitTreeEntry> newMap = new Dictionary<string, GitTreeEntry>();
             this.store.FlattenTree(targetCommit.treeOid, "", newMap);
 
+            // Safety gate: protect dirty worktree/index files that conflict with target branch tree
+            List<GitStatusItem> dirtyItems = this.GetStatus();
+            Dictionary<string, GitStatusItem> dirtyByPath = new Dictionary<string, GitStatusItem>();
+            Dictionary<string, GitIndexEntry> prevIndexByPath = new Dictionary<string, GitIndexEntry>();
+            int di = 0;
+            while (di < dirtyItems.Count) {
+                GitStatusItem st = dirtyItems[di];
+                dirtyByPath[st.path] = st;
+                GitTreeEntry oeChk = null;
+                GitTreeEntry neChk = null;
+                oldMap.TryGetValue(st.path, out oeChk);
+                newMap.TryGetValue(st.path, out neChk);
+                string oSha = oeChk != null ? oeChk.oid : "";
+                string nSha = neChk != null ? neChk.oid : "";
+                if (oSha != nSha) {
+                    return new GitOpResult(false, "切换分支被阻止：本地未提交更改将被覆盖 (" + st.path + ")，请先提交或贮藏 Stash", st.path);
+                }
+                GitIndexEntry prevIe = null;
+                if (this.index.byPath.TryGetValue(st.path, out prevIe) && prevIe != null) {
+                    prevIndexByPath[st.path] = prevIe;
+                }
+                di = di + 1;
+            }
+
             foreach (string oldPath in oldMap.Keys) {
-                if (!newMap.ContainsKey(oldPath)) {
-                    string full = Path.Combine(this.workDir, oldPath);
+                if (!newMap.ContainsKey(oldPath) && !dirtyByPath.ContainsKey(oldPath)) {
+                    string full = GitPlatform.ToNativePath(this.workDir, oldPath);
                     if (File.Exists(full)) { File.Delete(full); }
                 }
             }
@@ -375,24 +399,40 @@ namespace ZanGit.Core {
             this.index.entries.Clear();
             this.index.byPath.Clear();
             foreach (GitTreeEntry ne in newMap.Values) {
-                GitTreeEntry oe = null;
-                bool same = oldMap.TryGetValue(ne.name, out oe) && oe != null && oe.oid == ne.oid;
-                string full = Path.Combine(this.workDir, ne.name);
-                byte[] blob = this.store.ReadBlobBytes(ne.oid);
-                if (!same || !File.Exists(full)) {
-                    string dir = Path.GetDirectoryName(full);
-                    if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
-                    File.WriteAllBytes(full, blob);
-                    if (ne.mode == "100755") { File.SetExecutable(full, true); }
+                if (dirtyByPath.ContainsKey(ne.name)) {
+                    GitIndexEntry carried = null;
+                    if (prevIndexByPath.TryGetValue(ne.name, out carried) && carried != null) {
+                        this.index.SetEntry(carried);
+                    }
+                } else {
+                    GitTreeEntry oe = null;
+                    bool same = oldMap.TryGetValue(ne.name, out oe) && oe != null && oe.oid == ne.oid;
+                    string full = GitPlatform.ToNativePath(this.workDir, ne.name);
+                    byte[] blob = this.store.ReadBlobBytes(ne.oid);
+                    if (!same || !File.Exists(full)) {
+                        string dir = Path.GetDirectoryName(full);
+                        if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
+                        File.WriteAllBytes(full, blob);
+                        if (ne.mode == "100755") { File.SetExecutable(full, true); }
+                    }
+                    GitIndexEntry ie = new GitIndexEntry();
+                    ie.path = ne.name;
+                    ie.oid = ne.oid;
+                    ie.mode = ne.mode == "100755" ? 33261 : 33188;
+                    ie.fileSize = blob.Length;
+                    ie.mtimeSec = FileInfo.GetLastWriteTime(full);
+                    ie.ctimeSec = FileInfo.GetCreationTime(full);
+                    this.index.SetEntry(ie);
                 }
-                GitIndexEntry ie = new GitIndexEntry();
-                ie.path = ne.name;
-                ie.oid = ne.oid;
-                ie.mode = ne.mode == "100755" ? 33261 : 33188;
-                ie.fileSize = blob.Length;
-                ie.mtimeSec = FileInfo.GetLastWriteTime(full);
-                ie.ctimeSec = FileInfo.GetCreationTime(full);
-                this.index.SetEntry(ie);
+            }
+            // Carry over staged additions (index-only files not in HEAD or newMap)
+            foreach (string dp in prevIndexByPath.Keys) {
+                if (!this.index.byPath.ContainsKey(dp) && !oldMap.ContainsKey(dp) && !newMap.ContainsKey(dp)) {
+                    GitIndexEntry addIe = null;
+                    if (prevIndexByPath.TryGetValue(dp, out addIe) && addIe != null) {
+                        this.index.SetEntry(addIe);
+                    }
+                }
             }
             this.index.Save();
 
@@ -405,17 +445,20 @@ namespace ZanGit.Core {
             string clean = remoteShortName.Trim();
             int slash = clean.IndexOf("/");
             if (slash <= 0 || slash >= clean.Length - 1) {
-                return new GitOpResult(false, "Invalid remote branch: " + clean, "");
+                return new GitOpResult(false, "无效的远端分支: " + clean, "");
             }
+            string remName = clean.Substring(0, slash);
             string localName = clean.Substring(slash + 1);
             string oid = this.ResolveRef("refs/remotes/" + clean);
             if (oid == "") {
-                return new GitOpResult(false, "Remote ref not found: " + clean, "");
+                return new GitOpResult(false, "未找到远端引用: " + clean, "");
             }
             string localRefPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "heads"), localName);
             if (!File.Exists(localRefPath)) {
                 GitOpResult cr = this.CreateBranch(localName, oid);
                 if (!cr.ok) { return cr; }
+                this.SetLocalConfig("branch", localName, "remote", remName);
+                this.SetLocalConfig("branch", localName, "merge", "refs/heads/" + localName);
             }
             return this.CheckoutBranch(localName);
         }
@@ -495,18 +538,231 @@ namespace ZanGit.Core {
             return list;
         }
 
+        // Pure-Zan Remotes CRUD (zero external git subprocess required) + .gitignore management.
+        private static bool IsValidRemoteName(string name) {
+            if (name == null || name == "" || name.StartsWith("-") || name.StartsWith(".") || name.EndsWith(".") || name.EndsWith(".lock")) {
+                return false;
+            }
+            if (name.IndexOf("..") >= 0) { return false; }
+            int i = 0;
+            while (i < name.Length) {
+                int c = name[i] & 255;
+                if (c <= 32 || c == 47 || c == 92 || c == 58 || c == 63 || c == 42 || c == 91 || c == 126 || c == 94) {
+                    return false;
+                }
+                i = i + 1;
+            }
+            return true;
+        }
+
+        public bool HasRemote(string name) {
+            List<GitRemoteInfo> rems = this.GetRemotes();
+            int i = 0;
+            while (i < rems.Count) {
+                if (rems[i].name == name) { return true; }
+                i = i + 1;
+            }
+            return false;
+        }
+
         public GitOpResult AddRemote(string name, string url) {
-            List<string> args = new List<string>();
-            args.Add("-C"); args.Add(this.workDir);
-            args.Add("remote"); args.Add("add"); args.Add(name.Trim()); args.Add(url.Trim());
-            return this.RunGitHelper(args, "Added remote " + name.Trim(), "Add remote failed");
+            string nm = name != null ? name.Trim() : "";
+            string u = url != null ? url.Trim() : "";
+            if (!GitRepository.IsValidRemoteName(nm)) {
+                return new GitOpResult(false, "远端名称不合法: " + nm, "");
+            }
+            if (u == "") {
+                return new GitOpResult(false, "远端 URL 不能为空", "");
+            }
+            if (this.HasRemote(nm)) {
+                return new GitOpResult(false, "远端已存在: " + nm, "");
+            }
+            string cfg = this.LocalConfigPath();
+            GitConfig.Set(cfg, "remote", nm, "url", u);
+            GitConfig.Set(cfg, "remote", nm, "fetch", "+refs/heads/*:refs/remotes/" + nm + "/*");
+            this.RefreshMetadata();
+            return new GitOpResult(true, "已新增远端 " + nm + " -> " + u, u);
+        }
+
+        public GitOpResult SetRemoteUrl(string name, string newUrl) {
+            string nm = name != null ? name.Trim() : "";
+            string u = newUrl != null ? newUrl.Trim() : "";
+            if (nm == "" || !this.HasRemote(nm)) {
+                return new GitOpResult(false, "未找到远端: " + nm, "");
+            }
+            if (u == "") {
+                return new GitOpResult(false, "远端 URL 不能为空", "");
+            }
+            GitConfig.Set(this.LocalConfigPath(), "remote", nm, "url", u);
+            this.RefreshMetadata();
+            return new GitOpResult(true, "已更新远端 " + nm + " URL -> " + u, u);
+        }
+
+        public GitOpResult RenameRemote(string oldName, string newName) {
+            string oldNm = oldName != null ? oldName.Trim() : "";
+            string newNm = newName != null ? newName.Trim() : "";
+            if (oldNm == "" || !this.HasRemote(oldNm)) {
+                return new GitOpResult(false, "未找到远端: " + oldNm, "");
+            }
+            if (!GitRepository.IsValidRemoteName(newNm)) {
+                return new GitOpResult(false, "新远端名称不合法: " + newNm, "");
+            }
+            if (oldNm == newNm) {
+                return new GitOpResult(true, "远端名称未变化", "");
+            }
+            if (this.HasRemote(newNm)) {
+                return new GitOpResult(false, "远端已存在: " + newNm, "");
+            }
+            string cfg = this.LocalConfigPath();
+            GitConfig.RenameSection(cfg, "remote", oldNm, newNm);
+            List<GitConfigEntry> entries = GitConfig.ListEntries(cfg, "local");
+            int i = 0;
+            while (i < entries.Count) {
+                GitConfigEntry e = entries[i];
+                if (e.section == "branch" && e.key == "remote" && e.value == oldNm) {
+                    GitConfig.Set(cfg, "branch", e.subSection, "remote", newNm);
+                }
+                i = i + 1;
+            }
+            string oldRefsDir = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "remotes"), oldNm);
+            string newRefsDir = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "remotes"), newNm);
+            if (Directory.Exists(oldRefsDir)) {
+                GitRepository.CopyDirRecursive(oldRefsDir, newRefsDir);
+                GitRepository.DeleteDirRecursive(oldRefsDir);
+            }
+            this.RewritePackedRemoteRefs(oldNm, newNm, false);
+            this.RefreshMetadata();
+            return new GitOpResult(true, "已将远端 " + oldNm + " 重命名为 " + newNm, newNm);
         }
 
         public GitOpResult RemoveRemote(string name) {
-            List<string> args = new List<string>();
-            args.Add("-C"); args.Add(this.workDir);
-            args.Add("remote"); args.Add("remove"); args.Add(name.Trim());
-            return this.RunGitHelper(args, "Removed remote " + name.Trim(), "Remove remote failed");
+            string nm = name != null ? name.Trim() : "";
+            if (nm == "" || !this.HasRemote(nm)) {
+                return new GitOpResult(false, "未找到远端: " + nm, "");
+            }
+            string cfg = this.LocalConfigPath();
+            GitConfig.RemoveSection(cfg, "remote", nm);
+            List<GitConfigEntry> entries = GitConfig.ListEntries(cfg, "local");
+            int i = 0;
+            while (i < entries.Count) {
+                GitConfigEntry e = entries[i];
+                if (e.section == "branch" && e.key == "remote" && e.value == nm) {
+                    GitConfig.Unset(cfg, "branch", e.subSection, "remote");
+                    GitConfig.Unset(cfg, "branch", e.subSection, "merge");
+                }
+                i = i + 1;
+            }
+            string refsDir = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "remotes"), nm);
+            if (Directory.Exists(refsDir)) {
+                GitRepository.DeleteDirRecursive(refsDir);
+            }
+            this.RewritePackedRemoteRefs(nm, "", true);
+            this.RefreshMetadata();
+            return new GitOpResult(true, "已删除远端: " + nm, "");
+        }
+
+        private static void CopyDirRecursive(string srcDir, string dstDir) {
+            Directory.CreateDirectoryRecursive(dstDir);
+            List<string> files = Directory.GetFiles(srcDir);
+            int i = 0;
+            while (i < files.Count) {
+                string fn = Path.GetFileName(files[i]);
+                File.WriteAllBytes(Path.Combine(dstDir, fn), File.ReadAllBytes(files[i]));
+                i = i + 1;
+            }
+            List<string> subs = Directory.GetDirectoryPaths(srcDir);
+            i = 0;
+            while (i < subs.Count) {
+                string dn = Path.GetFileName(subs[i]);
+                GitRepository.CopyDirRecursive(subs[i], Path.Combine(dstDir, dn));
+                i = i + 1;
+            }
+        }
+
+        private static void DeleteDirRecursive(string dir) {
+            if (!Directory.Exists(dir)) { return; }
+            List<string> files = Directory.GetFiles(dir);
+            int i = 0;
+            while (i < files.Count) {
+                if (File.Exists(files[i])) { File.Delete(files[i]); }
+                i = i + 1;
+            }
+            List<string> subs = Directory.GetDirectoryPaths(dir);
+            i = 0;
+            while (i < subs.Count) {
+                GitRepository.DeleteDirRecursive(subs[i]);
+                i = i + 1;
+            }
+            try { Directory.Delete(dir); } catch (Exception) { }
+        }
+
+        private void RewritePackedRemoteRefs(string oldRemote, string newRemote, bool deleteMode) {
+            string packedPath = Path.Combine(this.gitDir, "packed-refs");
+            if (!File.Exists(packedPath)) { return; }
+            string raw = File.ReadAllText(packedPath);
+            if (raw == null || raw == "") { return; }
+            string needle = " refs/remotes/" + oldRemote + "/";
+            if (raw.IndexOf(needle) < 0) { return; }
+            List<string> lines = GitDiffEngine.SplitLines(raw);
+            StringBuilder sb = new StringBuilder();
+            int i = 0;
+            while (i < lines.Count) {
+                string ln = lines[i];
+                if (ln.IndexOf(needle) >= 0) {
+                    if (!deleteMode) {
+                        sb.Append(ln.Replace(needle, " refs/remotes/" + newRemote + "/"));
+                        sb.Append("\n");
+                    }
+                } else {
+                    sb.Append(ln);
+                    sb.Append("\n");
+                }
+                i = i + 1;
+            }
+            File.WriteAllText(packedPath, sb.ToString());
+        }
+
+        public string GitIgnorePath() {
+            return Path.Combine(this.workDir, ".gitignore");
+        }
+
+        public string ReadGitIgnore() {
+            string p = this.GitIgnorePath();
+            if (!File.Exists(p)) { return ""; }
+            string raw = File.ReadAllText(p);
+            return raw != null ? raw.Replace("\r\n", "\n") : "";
+        }
+
+        public GitOpResult WriteGitIgnore(string content) {
+            string norm = content != null ? content.Replace("\r\n", "\n") : "";
+            if (norm != "" && !norm.EndsWith("\n")) { norm = norm + "\n"; }
+            File.WriteAllText(this.GitIgnorePath(), norm);
+            return new GitOpResult(true, "已保存 .gitignore 忽略规则", this.GitIgnorePath());
+        }
+
+        public GitOpResult AppendGitIgnoreRule(string rule) {
+            if (rule == null || rule.Trim() == "") {
+                return new GitOpResult(false, "忽略规则不能为空", "");
+            }
+            string clean = rule.Trim().Replace("\\", "/");
+            string existing = this.ReadGitIgnore();
+            List<string> lines = GitDiffEngine.SplitLines(existing);
+            int i = 0;
+            while (i < lines.Count) {
+                if (lines[i].Trim() == clean) {
+                    return new GitOpResult(true, "规则已存在于 .gitignore: " + clean, clean);
+                }
+                i = i + 1;
+            }
+            StringBuilder sb = new StringBuilder();
+            if (existing != "") {
+                sb.Append(existing);
+                if (!existing.EndsWith("\n")) { sb.Append("\n"); }
+            }
+            sb.Append(clean);
+            sb.Append("\n");
+            File.WriteAllText(this.GitIgnorePath(), sb.ToString());
+            return new GitOpResult(true, "已加入 .gitignore: " + clean, clean);
         }
 
         // Single-transaction batch path Stage / Unstage / Discard (stages 1,000+ files or folders with 1 index write).
@@ -520,7 +776,7 @@ namespace ZanGit.Core {
             while (i < relPaths.Count) {
                 string clean = GitRepository.NormalizeRelPath(relPaths[i]);
                 if (clean != "") {
-                    string fullPath = Path.Combine(this.workDir, clean);
+                    string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
                     if (!File.Exists(fullPath)) {
                         if (this.index.RemovePath(clean)) { count = count + 1; }
                     } else {
@@ -565,7 +821,7 @@ namespace ZanGit.Core {
                         e.mode = headEntry.mode == "100755" ? 33261 : 33188;
                         byte[] blob = this.store.ReadBlobBytes(headEntry.oid);
                         e.fileSize = blob.Length;
-                        string fullPath = Path.Combine(this.workDir, clean);
+                        string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
                         if (File.Exists(fullPath)) {
                             e.mtimeSec = FileInfo.GetLastWriteTime(fullPath);
                             e.ctimeSec = FileInfo.GetCreationTime(fullPath);
@@ -720,25 +976,58 @@ namespace ZanGit.Core {
             return this.GetCommitDiff(stashOid);
         }
 
-        // Remote network sync (fetch/pull/push) with gc.auto=0 & maintenance.auto=0 so official git never spawns background CPU/disk storms.
+        public string PreferredRemoteName(string explicitRemote) {
+            if (explicitRemote != null && explicitRemote.Trim() != "") { return explicitRemote.Trim(); }
+            if (this.currentBranch != "" && !this.currentBranch.StartsWith("(")) {
+                string cfgRem = this.GetLocalConfig("branch", this.currentBranch, "remote");
+                if (cfgRem != "") { return cfgRem; }
+            }
+            if (this.HasRemote("origin")) { return "origin"; }
+            List<GitRemoteInfo> rems = this.GetRemotes();
+            return rems.Count > 0 ? rems[0].name : "";
+        }
+
+        // Remote network sync (fetch/pull/push) with gc.auto=0 & maintenance.auto=0 and automatic upstream setup on new-branch push.
         public GitOpResult RemoteSync(string action) {
+            return this.RemoteSyncTarget(action, "");
+        }
+
+        public GitOpResult RemoteSyncTarget(string action, string targetRemote) {
             List<string> args = new List<string>();
             args.Add("-c"); args.Add("gc.auto=0");
             args.Add("-c"); args.Add("maintenance.auto=0");
             args.Add("-C");
             args.Add(this.workDir);
             string cnName = action;
+            string rem = this.PreferredRemoteName(targetRemote);
+            bool hasBranch = this.currentBranch != "" && !this.currentBranch.StartsWith("(");
+            string trackedRem = hasBranch ? this.GetLocalConfig("branch", this.currentBranch, "remote") : "";
+
             if (action == "fetch") {
                 args.Add("fetch");
-                args.Add("--all");
                 args.Add("--prune");
                 args.Add("--no-auto-gc");
-                cnName = "抓取 Fetch";
+                if (targetRemote != null && targetRemote.Trim() != "") {
+                    args.Add(targetRemote.Trim());
+                    cnName = "抓取远端 " + targetRemote.Trim();
+                } else {
+                    args.Add("--all");
+                    cnName = "抓取 Fetch";
+                }
             } else if (action == "pull") {
                 args.Add("pull");
+                if (trackedRem == "" && rem != "" && hasBranch) {
+                    args.Add(rem);
+                    args.Add(this.currentBranch);
+                }
                 cnName = "拉取更新 Pull";
             } else if (action == "push") {
                 args.Add("push");
+                if ((trackedRem == "" || (targetRemote != null && targetRemote.Trim() != "")) && rem != "" && hasBranch) {
+                    args.Add("-u");
+                    args.Add(rem);
+                    args.Add(this.currentBranch);
+                }
                 cnName = "推送 Push";
             } else {
                 return new GitOpResult(false, "不支持的远端操作: " + action, "");

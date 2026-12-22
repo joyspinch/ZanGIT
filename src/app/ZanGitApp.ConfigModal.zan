@@ -1,0 +1,691 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Threading;
+using Zan.Gui;
+using Zan.Gui.Widget;
+using Zan.Gui.Widgets;
+using Zan.Gui.Dialogs;
+using ZanGit.Core;
+
+public partial class ZanGitApp : Form {
+    // ---- Commercial-Grade Repository & Global Git Configuration Center ----
+    // Supports:
+    //   Pane 0: 仓库配置 (.git/config: user.name/email, branch upstream, pull.rebase, fetch.prune, core.autocrlf/quotepath/filemode, http.proxy)
+    //   Pane 1: 远端管理 (Pure-Zan Remotes CRUD: Add / Edit URL / Rename / Delete / Fetch)
+    //   Pane 2: 忽略规则 (.gitignore live multiline editor + cross-platform ignore presets)
+    //   Pane 3: 全局配置 (~/.gitconfig: global identity, init.defaultBranch, pull.rebase, core.autocrlf, quotepath, proxy)
+
+    static void ShowRepoConfigModal(string targetRepoPath, int initialPane) {
+        App app = ZanGitApp.ui.GetApp();
+        GitRepository repo = (targetRepoPath != null && targetRepoPath != "")
+            ? GitRepository.Open(targetRepoPath)
+            : null;
+        bool hasRepo = repo != null;
+        string canonicalPath = hasRepo ? repo.workDir : "";
+        string repoName = hasRepo ? Path.GetFileName(canonicalPath) : "";
+        string currBranch = (hasRepo && repo.currentBranch != "" && !repo.currentBranch.StartsWith("("))
+            ? repo.currentBranch
+            : "";
+
+        string dlgTitle = hasRepo
+            ? ("仓库与全局配置 — " + repoName + (currBranch != "" ? (" [" + currBranch + "]") : ""))
+            : ("全局 Git 配置 — " + GitPlatform.OSName());
+
+        Modal dlg = new Modal(dlgTitle);
+        dlg.Width(680);
+        dlg.Height(536);
+
+        Flex root = Flex.Column();
+        root.AddClass("zgit-modal-col flex-1");
+        root.Grow();
+
+        Segmented nav = new Segmented(hasRepo
+            ? "仓库配置|远端管理|忽略规则 .gitignore|全局配置"
+            : "全局配置 (~/.gitconfig)");
+        nav.name = "SegConfigPane";
+        nav.Size.Set("small");
+        nav.Block = true;
+        root.Add(nav);
+
+        // ---- Global Config current snapshot ----
+        string gCfgPath = GitPlatform.GlobalGitConfigPath();
+        string gUserName = GitConfig.Get(gCfgPath, "user", "", "name");
+        string gUserEmail = GitConfig.Get(gCfgPath, "user", "", "email");
+        string gDefBranch = GitConfig.Get(gCfgPath, "init", "", "defaultbranch");
+        string gPullRebase = GitConfig.Get(gCfgPath, "pull", "", "rebase").ToLower();
+        string gAutoCrlf = GitConfig.Get(gCfgPath, "core", "", "autocrlf").ToLower();
+        string gQuotePath = GitConfig.Get(gCfgPath, "core", "", "quotepath").ToLower();
+        string gHttpProxy = GitConfig.Get(gCfgPath, "http", "", "proxy");
+
+        // =========================================================================
+        // PANE 0: Repository Config (.git/config)
+        // =========================================================================
+        Flex repoPane = Flex.Column();
+        repoPane.AddClass("zgit-modal-col flex-1");
+        repoPane.Grow();
+
+        Input locNameInp = null;
+        Input locEmailInp = null;
+        Input locUpRemoteInp = null;
+        Input locUpMergeInp = null;
+        Segmented locRebaseSeg = null;
+        Segmented locCrlfSeg = null;
+        Checkbox locPruneChk = null;
+        Checkbox locUtf8PathChk = null;
+        Checkbox locFileModeChk = null;
+        Input locProxyInp = null;
+
+        if (hasRepo) {
+            Label idHdr = new Label("仓库独立身份（留空则自动继承全局 Git 用户名与邮箱）  ·  " + repo.LocalConfigPath());
+            idHdr.AddClass("zgit-sub strong");
+            repoPane.Add(idHdr);
+
+            Flex idGrid = Flex.Row();
+            idGrid.AddClass("zgit-modal-row");
+
+            Flex fName = Flex.Column();
+            fName.AddClass("zgit-modal-field flex-1");
+            fName.Grow();
+            Label lName = new Label("用户名 (user.name)");
+            lName.AddClass("zgit-sub");
+            fName.Add(lName);
+            string phName = gUserName != "" ? ("继承全局: " + gUserName) : "未设全局用户名，建议填写...";
+            locNameInp = new Input(phName);
+            locNameInp.name = "InpRepoUserName";
+            locNameInp.AddClass("small");
+            locNameInp.Clearable = true;
+            locNameInp.SetText(repo.GetLocalConfig("user", "", "name"));
+            fName.Add(locNameInp);
+            idGrid.Add(fName);
+
+            Flex fMail = Flex.Column();
+            fMail.AddClass("zgit-modal-field flex-1");
+            fMail.Grow();
+            Label lMail = new Label("邮箱 (user.email)");
+            lMail.AddClass("zgit-sub");
+            fMail.Add(lMail);
+            string phMail = gUserEmail != "" ? ("继承全局: " + gUserEmail) : "未设全局邮箱，请输入提交邮箱...";
+            locEmailInp = new Input(phMail);
+            locEmailInp.name = "InpRepoUserEmail";
+            locEmailInp.AddClass("small");
+            locEmailInp.Clearable = true;
+            locEmailInp.SetText(repo.GetLocalConfig("user", "", "email"));
+            fMail.Add(locEmailInp);
+            idGrid.Add(fMail);
+            repoPane.Add(idGrid);
+
+            // Branch tracking
+            Flex brGrid = Flex.Row();
+            brGrid.AddClass("zgit-modal-row");
+
+            Flex fUpRem = Flex.Column();
+            fUpRem.AddClass("zgit-modal-field flex-1");
+            fUpRem.Grow();
+            string brTitle = currBranch != "" ? ("分支「" + currBranch + "」上游远端 (remote)") : "当前为游离 HEAD（无法绑定分支上游）";
+            Label lUpRem = new Label(brTitle);
+            lUpRem.AddClass("zgit-sub");
+            fUpRem.Add(lUpRem);
+            locUpRemoteInp = new Input("如 origin（留空不绑定）");
+            locUpRemoteInp.AddClass("small");
+            locUpRemoteInp.Clearable = true;
+            if (currBranch != "") {
+                locUpRemoteInp.SetText(repo.GetLocalConfig("branch", currBranch, "remote"));
+            } else {
+                locUpRemoteInp.Disabled.Set(true);
+            }
+            fUpRem.Add(locUpRemoteInp);
+            brGrid.Add(fUpRem);
+
+            Flex fUpMrg = Flex.Column();
+            fUpMrg.AddClass("zgit-modal-field flex-1");
+            fUpMrg.Grow();
+            Label lUpMrg = new Label("上游目标引用 (merge)");
+            lUpMrg.AddClass("zgit-sub");
+            fUpMrg.Add(lUpMrg);
+            locUpMergeInp = new Input(currBranch != "" ? ("如 refs/heads/" + currBranch) : "refs/heads/main");
+            locUpMergeInp.AddClass("small");
+            locUpMergeInp.Clearable = true;
+            if (currBranch != "") {
+                locUpMergeInp.SetText(repo.GetLocalConfig("branch", currBranch, "merge"));
+            } else {
+                locUpMergeInp.Disabled.Set(true);
+            }
+            fUpMrg.Add(locUpMergeInp);
+            brGrid.Add(fUpMrg);
+            repoPane.Add(brGrid);
+
+            // Pull strategy & Cross-platform line endings
+            Flex fRebase = Flex.Column();
+            fRebase.AddClass("zgit-modal-field");
+            Label lRebase = new Label("拉取策略 (pull.rebase)");
+            lRebase.AddClass("zgit-sub");
+            fRebase.Add(lRebase);
+            locRebaseSeg = new Segmented("继承全局|Merge 合并 (false)|Rebase 变基 (true)");
+            locRebaseSeg.Size.Set("small");
+            locRebaseSeg.Block = true;
+            string curLocReb = repo.GetLocalConfig("pull", "", "rebase").ToLower();
+            if (curLocReb == "false") { locRebaseSeg.Select(1); }
+            else if (curLocReb == "true") { locRebaseSeg.Select(2); }
+            else { locRebaseSeg.Select(0); }
+            fRebase.Add(locRebaseSeg);
+            repoPane.Add(fRebase);
+
+            Flex fCrlf = Flex.Column();
+            fCrlf.AddClass("zgit-modal-field");
+            Label lCrlf = new Label("跨平台换行符策略 (core.autocrlf · 当前平台推荐 " + GitPlatform.RecommendedAutoCrlf() + ")");
+            lCrlf.AddClass("zgit-sub");
+            fCrlf.Add(lCrlf);
+            locCrlfSeg = new Segmented("继承全局|input (提交转 LF)|true (检出 CRLF)|false (原样)");
+            locCrlfSeg.Size.Set("small");
+            locCrlfSeg.Block = true;
+            string curLocCrlf = repo.GetLocalConfig("core", "", "autocrlf").ToLower();
+            if (curLocCrlf == "input") { locCrlfSeg.Select(1); }
+            else if (curLocCrlf == "true") { locCrlfSeg.Select(2); }
+            else if (curLocCrlf == "false") { locCrlfSeg.Select(3); }
+            else { locCrlfSeg.Select(0); }
+            fCrlf.Add(locCrlfSeg);
+            repoPane.Add(fCrlf);
+
+            // Checkboxes
+            string curPrune = repo.GetEffectiveConfig("fetch", "", "prune").ToLower();
+            locPruneChk = new Checkbox("抓取时自动清理已删除的远端跟踪分支 (fetch.prune = true)", curPrune == "true");
+            locPruneChk.AddClass("small");
+            repoPane.Add(locPruneChk);
+
+            string curQp = repo.GetEffectiveConfig("core", "", "quotepath").ToLower();
+            locUtf8PathChk = new Checkbox("直接显示 UTF-8 中文与非 ASCII 路径不转八进制 (core.quotepath = false)", curQp == "false");
+            locUtf8PathChk.AddClass("small");
+            repoPane.Add(locUtf8PathChk);
+
+            string curFm = repo.GetLocalConfig("core", "", "filemode").ToLower();
+            bool fmChecked = curFm == "" ? !GitPlatform.IsWindows() : (curFm == "true");
+            locFileModeChk = new Checkbox("跟踪 POSIX 可执行权限位 (core.filemode，Windows 跨平台协作建议关闭)", fmChecked);
+            locFileModeChk.AddClass("small");
+            repoPane.Add(locFileModeChk);
+
+            Flex fProxy = Flex.Column();
+            fProxy.AddClass("zgit-modal-field");
+            Label lProxy = new Label("仓库网络代理 (http.proxy)");
+            lProxy.AddClass("zgit-sub");
+            fProxy.Add(lProxy);
+            string phProxy = gHttpProxy != "" ? ("继承全局: " + gHttpProxy) : "可选: 输入 HTTP 或 SOCKS5 代理地址（留空不设仓库级代理）";
+            locProxyInp = new Input(phProxy);
+            locProxyInp.AddClass("small");
+            locProxyInp.Clearable = true;
+            locProxyInp.SetText(repo.GetLocalConfig("http", "", "proxy"));
+            fProxy.Add(locProxyInp);
+            repoPane.Add(fProxy);
+        }
+
+        // =========================================================================
+        // PANE 1: Remotes Manager (Pure-Zan Remotes CRUD)
+        // =========================================================================
+        Flex remPane = Flex.Column();
+        remPane.AddClass("zgit-modal-col flex-1");
+        remPane.Grow();
+
+        List<GitRemoteInfo> remItems = hasRepo ? repo.GetRemotes() : new List<GitRemoteInfo>();
+        ListView<GitRemoteInfo> remLv = null;
+        Input remNameInp = null;
+        Input remUrlInp = null;
+        Label remStatusLbl = null;
+
+        if (hasRepo) {
+            Label remTip = new Label("纯 Zan 零子进程管理 .git/config 远端配置（点击列表项可自动填入下方编辑框）");
+            remTip.AddClass("zgit-sub");
+            remPane.Add(remTip);
+
+            Panel remBox = Panel.Column();
+            remBox.AddClass("zgit-modal-list-box flex-1");
+            remBox.Grow();
+
+            remLv = new ListView<GitRemoteInfo>(RemoteConfigRow.Of);
+            remLv.Class = "zgit-list flex-1 flat";
+            remLv.Grow();
+            remLv.WithFixedRowHeight(34);
+            remLv.EmptyText("当前仓库尚未配置任何远端（在下方输入 origin 与远端地址后点击「新增远端」）");
+            remLv.Bind(remItems);
+            remBox.Add(remLv);
+            remPane.Add(remBox);
+
+            Flex editRow = Flex.Row();
+            editRow.AddClass("zgit-modal-row");
+            remNameInp = new Input("远端名，如 origin");
+            remNameInp.name = "InpRemoteName";
+            remNameInp.AddClass("small shrink-0");
+            remNameInp.Prefer(140, 0);
+            remNameInp.Clearable = true;
+
+            remUrlInp = new Input("输入远端 Git 仓库地址（HTTPS 或 SSH 格式）");
+            remUrlInp.name = "InpRemoteUrl";
+            remUrlInp.AddClass("small flex-1");
+            remUrlInp.Grow();
+            remUrlInp.Clearable = true;
+
+            if (remItems.Count > 0) {
+                remNameInp.SetText(remItems[0].name);
+                remUrlInp.SetText(remItems[0].url);
+                remLv.SetSelectedProp(0);
+            }
+
+            editRow.Add(remNameInp);
+            editRow.Add(remUrlInp);
+            remPane.Add(editRow);
+
+            remLv.OnSelect(() => {
+                int idx = remLv.SelectedIndex();
+                if (idx >= 0 && idx < remItems.Count) {
+                    remNameInp.SetText(remItems[idx].name);
+                    remUrlInp.SetText(remItems[idx].url);
+                }
+            });
+
+            remStatusLbl = new Label("共 " + Convert.ToString(remItems.Count) + " 个远端仓库");
+            remStatusLbl.AddClass("zgit-sub");
+
+            Action reloadRemotesInModal = () => {
+                GitRepository fresh = GitRepository.Open(canonicalPath);
+                if (fresh != null) {
+                    remItems = fresh.GetRemotes();
+                    remLv.Bind(remItems);
+                    if (remItems.Count > 0) { remLv.SetSelectedProp(0); }
+                }
+                RepoTabSession openSess = ZanGitApp.FindOpenSession(canonicalPath);
+                if (openSess != null) { ZanGitApp.ReloadSessionAsync(openSess); }
+                ZanGitApp.RefreshRepoManagerListAsync(false);
+            };
+
+            Flex actRow = Flex.Row();
+            actRow.AddClass("zgit-modal-row");
+
+            Button btnAddRem = new Button("新增远端");
+            btnAddRem.name = "BtnRemoteAdd";
+            btnAddRem.AddClass("small primary shrink-0");
+            btnAddRem.Click.Add(() => {
+                GitRepository r0 = GitRepository.Open(canonicalPath);
+                if (r0 == null) { return; }
+                string nm = remNameInp.GetText().Trim();
+                if (nm == "") { nm = "origin"; remNameInp.SetText(nm); }
+                GitOpResult res = r0.AddRemote(nm, remUrlInp.GetText().Trim());
+                remStatusLbl.Text = res.message;
+                if (res.ok) { reloadRemotesInModal(); }
+                app.RequestRedraw();
+            });
+            actRow.Add(btnAddRem);
+
+            Button btnSaveUrl = new Button("更新 URL");
+            btnSaveUrl.name = "BtnRemoteSaveUrl";
+            btnSaveUrl.AddClass("small shrink-0");
+            btnSaveUrl.Click.Add(() => {
+                GitRepository r0 = GitRepository.Open(canonicalPath);
+                if (r0 == null) { return; }
+                string targetNm = remNameInp.GetText().Trim();
+                int selIdx = remLv.SelectedIndex();
+                if (targetNm == "" && selIdx >= 0 && selIdx < remItems.Count) {
+                    targetNm = remItems[selIdx].name;
+                }
+                GitOpResult res = r0.SetRemoteUrl(targetNm, remUrlInp.GetText().Trim());
+                remStatusLbl.Text = res.message;
+                if (res.ok) { reloadRemotesInModal(); }
+                app.RequestRedraw();
+            });
+            actRow.Add(btnSaveUrl);
+
+            Button btnRenRem = new Button("重命名选中");
+            btnRenRem.name = "BtnRemoteRename";
+            btnRenRem.AddClass("small ghost shrink-0");
+            btnRenRem.Click.Add(() => {
+                int selIdx = remLv.SelectedIndex();
+                if (selIdx < 0 || selIdx >= remItems.Count) {
+                    remStatusLbl.Text = "请先在列表中点击选中要重命名的远端";
+                    app.RequestRedraw();
+                    return;
+                }
+                string oldNm = remItems[selIdx].name;
+                string newNm = remNameInp.GetText().Trim();
+                GitRepository r0 = GitRepository.Open(canonicalPath);
+                if (r0 == null) { return; }
+                GitOpResult res = r0.RenameRemote(oldNm, newNm);
+                remStatusLbl.Text = res.message;
+                if (res.ok) { reloadRemotesInModal(); }
+                app.RequestRedraw();
+            });
+            actRow.Add(btnRenRem);
+
+            Button btnDelRem = new Button("删除选中");
+            btnDelRem.name = "BtnRemoteDelete";
+            btnDelRem.AddClass("small ghost shrink-0");
+            btnDelRem.Click.Add(() => {
+                int selIdx = remLv.SelectedIndex();
+                string targetNm = (selIdx >= 0 && selIdx < remItems.Count) ? remItems[selIdx].name : remNameInp.GetText().Trim();
+                if (targetNm == "") {
+                    remStatusLbl.Text = "请先选择要删除的远端";
+                    app.RequestRedraw();
+                    return;
+                }
+                GitRepository r0 = GitRepository.Open(canonicalPath);
+                if (r0 == null) { return; }
+                GitOpResult res = r0.RemoveRemote(targetNm);
+                remStatusLbl.Text = res.message;
+                if (res.ok) {
+                    remNameInp.SetText("");
+                    remUrlInp.SetText("");
+                    reloadRemotesInModal();
+                }
+                app.RequestRedraw();
+            });
+            actRow.Add(btnDelRem);
+
+            Button btnFetchRem = new Button("立即抓取");
+            btnFetchRem.AddClass("small ghost shrink-0");
+            btnFetchRem.Click.Add(() => {
+                int selIdx = remLv.SelectedIndex();
+                string targetNm = (selIdx >= 0 && selIdx < remItems.Count) ? remItems[selIdx].name : remNameInp.GetText().Trim();
+                if (targetNm != "") {
+                    dlg.Hide();
+                    ZanGitApp.RunRemoteTargetForRepoAsync(canonicalPath, "fetch", targetNm);
+                }
+            });
+            actRow.Add(btnFetchRem);
+
+            remPane.Add(actRow);
+            remPane.Add(remStatusLbl);
+        }
+
+        // =========================================================================
+        // PANE 2: .gitignore Rules Editor
+        // =========================================================================
+        Flex ignPane = Flex.Column();
+        ignPane.AddClass("zgit-modal-col flex-1");
+        ignPane.Grow();
+
+        TextArea ignArea = null;
+        string origIgnoreText = "";
+
+        if (hasRepo) {
+            origIgnoreText = repo.ReadGitIgnore();
+            Flex presetRow = Flex.Row();
+            presetRow.AddClass("zgit-modal-row");
+            Label ignLbl = new Label("快捷追加常用跨平台忽略模板:");
+            ignLbl.AddClass("zgit-sub flex-1");
+            ignLbl.Grow();
+            presetRow.Add(ignLbl);
+
+            ignArea = new TextArea("每行一条 Git 忽略规则，如:\nbuild/\n*.log\n.DS_Store\nThumbs.db");
+            ignArea.name = "AreaGitIgnore";
+            ignArea.Class = "zgit-textarea flex-1 small";
+            ignArea.Grow();
+            ignArea.SetText(origIgnoreText);
+
+            Action<string> appendPreset = (string block) => {
+                string cur = ignArea.GetText();
+                if (cur != "" && !cur.EndsWith("\n")) { cur = cur + "\n"; }
+                ignArea.SetText(cur + block);
+                app.RequestRedraw();
+            };
+
+            Button pZan = new Button("+ Zan / 编译产物");
+            pZan.AddClass("tiny ghost shrink-0");
+            pZan.Click.Add(() => { appendPreset("# Build outputs\nbuild/\ndist/\nout/\n*.o\n*.obj\n*.exe\n*.dll\n*.so\n*.dylib\n"); });
+            presetRow.Add(pZan);
+
+            Button pOs = new Button("+ 跨平台系统文件");
+            pOs.AddClass("tiny ghost shrink-0");
+            pOs.Click.Add(() => { appendPreset("# OS metadata (macOS / Windows / Linux)\n.DS_Store\nThumbs.db\nDesktop.ini\n._*\n"); });
+            presetRow.Add(pOs);
+
+            Button pIde = new Button("+ IDE 与日志");
+            pIde.AddClass("tiny ghost shrink-0");
+            pIde.Click.Add(() => { appendPreset("# Editor & logs\n.vscode/\n.idea/\n*.log\n*.swp\n*.tmp\n"); });
+            presetRow.Add(pIde);
+
+            ignPane.Add(presetRow);
+
+            Panel ignBox = Panel.Column();
+            ignBox.AddClass("zgit-modal-list-box flex-1");
+            ignBox.Grow();
+            ignBox.Add(ignArea);
+            ignPane.Add(ignBox);
+        }
+
+        // =========================================================================
+        // PANE 3: Global Git Config (~/.gitconfig)
+        // =========================================================================
+        Flex globPane = Flex.Column();
+        globPane.AddClass("zgit-modal-col flex-1");
+        globPane.Grow();
+
+        Label globHdr = new Label("运行平台: " + GitPlatform.OSName() + " (" + RuntimeInformation.RuntimeIdentifier + ")  ·  全局配置: " + gCfgPath);
+        globHdr.AddClass("zgit-sub strong");
+        globPane.Add(globHdr);
+
+        Flex gIdGrid = Flex.Row();
+        gIdGrid.AddClass("zgit-modal-row");
+
+        Flex gfName = Flex.Column();
+        gfName.AddClass("zgit-modal-field flex-1");
+        gfName.Grow();
+        Label glName = new Label("全局用户名 (user.name)");
+        glName.AddClass("zgit-sub");
+        gfName.Add(glName);
+        Input globNameInp = new Input("所有仓库默认提交者姓名");
+        globNameInp.name = "InpGlobalUserName";
+        globNameInp.AddClass("small");
+        globNameInp.Clearable = true;
+        globNameInp.SetText(gUserName);
+        gfName.Add(globNameInp);
+        gIdGrid.Add(gfName);
+
+        Flex gfMail = Flex.Column();
+        gfMail.AddClass("zgit-modal-field flex-1");
+        gfMail.Grow();
+        Label glMail = new Label("全局邮箱 (user.email)");
+        glMail.AddClass("zgit-sub");
+        gfMail.Add(glMail);
+        Input globEmailInp = new Input("所有仓库默认提交者邮箱");
+        globEmailInp.name = "InpGlobalUserEmail";
+        globEmailInp.AddClass("small");
+        globEmailInp.Clearable = true;
+        globEmailInp.SetText(gUserEmail);
+        gfMail.Add(globEmailInp);
+        gIdGrid.Add(gfMail);
+        globPane.Add(gIdGrid);
+
+        Flex gfDefBr = Flex.Column();
+        gfDefBr.AddClass("zgit-modal-field");
+        Label glDefBr = new Label("初始化新仓库默认分支名 (init.defaultBranch)");
+        glDefBr.AddClass("zgit-sub");
+        gfDefBr.Add(glDefBr);
+        Input globDefBrInp = new Input("默认 main");
+        globDefBrInp.AddClass("small");
+        globDefBrInp.Clearable = true;
+        globDefBrInp.SetText(gDefBranch != "" ? gDefBranch : "main");
+        gfDefBr.Add(globDefBrInp);
+        globPane.Add(gfDefBr);
+
+        Flex gfReb = Flex.Column();
+        gfReb.AddClass("zgit-modal-field");
+        Label glReb = new Label("全局默认拉取模式 (pull.rebase)");
+        glReb.AddClass("zgit-sub");
+        gfReb.Add(glReb);
+        Segmented globRebaseSeg = new Segmented("未设 (默认 Merge)|Merge 合并 (false)|Rebase 变基 (true)");
+        globRebaseSeg.Size.Set("small");
+        globRebaseSeg.Block = true;
+        if (gPullRebase == "false") { globRebaseSeg.Select(1); }
+        else if (gPullRebase == "true") { globRebaseSeg.Select(2); }
+        else { globRebaseSeg.Select(0); }
+        gfReb.Add(globRebaseSeg);
+        globPane.Add(gfReb);
+
+        Flex gfCrlf = Flex.Column();
+        gfCrlf.AddClass("zgit-modal-field");
+        Label glCrlf = new Label("全局跨平台换行符策略 (core.autocrlf)");
+        glCrlf.AddClass("zgit-sub");
+        gfCrlf.Add(glCrlf);
+        Segmented globCrlfSeg = new Segmented("未设|input (macOS/Linux 推荐)|true (Windows 推荐)|false (不转换)");
+        globCrlfSeg.Size.Set("small");
+        globCrlfSeg.Block = true;
+        if (gAutoCrlf == "input") { globCrlfSeg.Select(1); }
+        else if (gAutoCrlf == "true") { globCrlfSeg.Select(2); }
+        else if (gAutoCrlf == "false") { globCrlfSeg.Select(3); }
+        else { globCrlfSeg.Select(0); }
+        gfCrlf.Add(globCrlfSeg);
+        globPane.Add(gfCrlf);
+
+        Checkbox globUtf8Chk = new Checkbox("全局直接显示 UTF-8 中文路径不转义 (core.quotepath = false)", gQuotePath == "false");
+        globUtf8Chk.AddClass("small");
+        globPane.Add(globUtf8Chk);
+
+        Flex gfProxy = Flex.Column();
+        gfProxy.AddClass("zgit-modal-field");
+        Label glProxy = new Label("全局网络代理 (同时写入 http.proxy 与 https.proxy，留空清除)");
+        glProxy.AddClass("zgit-sub");
+        gfProxy.Add(glProxy);
+        Input globProxyInp = new Input("可选: 输入本地 HTTP 或 SOCKS5 代理地址");
+        globProxyInp.AddClass("small");
+        globProxyInp.Clearable = true;
+        globProxyInp.SetText(gHttpProxy);
+        gfProxy.Add(globProxyInp);
+        globPane.Add(gfProxy);
+
+        if (hasRepo) {
+            root.Add(repoPane);
+            root.Add(remPane);
+            root.Add(ignPane);
+        }
+        root.Add(globPane);
+
+        Action<int> switchPane = (int idx) => {
+            if (!hasRepo) {
+                globPane.SetShown(true);
+                return;
+            }
+            if (idx < 0 || idx > 3) { idx = 0; }
+            repoPane.SetShown(idx == 0);
+            remPane.SetShown(idx == 1);
+            ignPane.SetShown(idx == 2);
+            globPane.SetShown(idx == 3);
+            app.RequestRedraw();
+        };
+
+        int startPane = hasRepo ? initialPane : 0;
+        if (hasRepo && (startPane < 0 || startPane > 3)) { startPane = 0; }
+        nav.Select(startPane);
+        switchPane(startPane);
+        nav.SelectionChanged.Add(() => { switchPane(nav.Selected()); });
+
+        // ---- Atomic Save Action ----
+        Action saveAll = () => {
+            // 1. Save Global Config (~/.gitconfig)
+            GitConfig.Set(gCfgPath, "user", "", "name", globNameInp.GetText().Trim());
+            GitConfig.Set(gCfgPath, "user", "", "email", globEmailInp.GetText().Trim());
+            string dbVal = globDefBrInp.GetText().Trim();
+            GitConfig.Set(gCfgPath, "init", "", "defaultBranch", dbVal != "" ? dbVal : "main");
+
+            int grSel = globRebaseSeg.Selected();
+            GitConfig.Set(gCfgPath, "pull", "", "rebase", grSel == 1 ? "false" : (grSel == 2 ? "true" : ""));
+
+            int gcSel = globCrlfSeg.Selected();
+            string gcVal = gcSel == 1 ? "input" : (gcSel == 2 ? "true" : (gcSel == 3 ? "false" : ""));
+            GitConfig.Set(gCfgPath, "core", "", "autocrlf", gcVal);
+
+            if (globUtf8Chk.IsChecked()) {
+                GitConfig.Set(gCfgPath, "core", "", "quotepath", "false");
+            } else if (gQuotePath == "false") {
+                GitConfig.Unset(gCfgPath, "core", "", "quotepath");
+            }
+
+            string gpVal = globProxyInp.GetText().Trim();
+            GitConfig.Set(gCfgPath, "http", "", "proxy", gpVal);
+            GitConfig.Set(gCfgPath, "https", "", "proxy", gpVal);
+
+            // 2. Save Local Repo Config (.git/config) & .gitignore if a repo is bound
+            if (hasRepo) {
+                GitRepository fresh = GitRepository.Open(canonicalPath);
+                if (fresh != null) {
+                    fresh.SetLocalConfig("user", "", "name", locNameInp.GetText().Trim());
+                    fresh.SetLocalConfig("user", "", "email", locEmailInp.GetText().Trim());
+
+                    if (currBranch != "") {
+                        string upRem = locUpRemoteInp.GetText().Trim();
+                        string upMrg = locUpMergeInp.GetText().Trim();
+                        if (upRem != "" && upMrg == "") {
+                            upMrg = "refs/heads/" + currBranch;
+                        }
+                        if (upMrg != "" && !upMrg.StartsWith("refs/")) {
+                            upMrg = "refs/heads/" + upMrg;
+                        }
+                        fresh.SetLocalConfig("branch", currBranch, "remote", upRem);
+                        fresh.SetLocalConfig("branch", currBranch, "merge", upRem != "" ? upMrg : "");
+                    }
+
+                    int lrSel = locRebaseSeg.Selected();
+                    fresh.SetLocalConfig("pull", "", "rebase", lrSel == 1 ? "false" : (lrSel == 2 ? "true" : ""));
+
+                    int lcSel = locCrlfSeg.Selected();
+                    string lcVal = lcSel == 1 ? "input" : (lcSel == 2 ? "true" : (lcSel == 3 ? "false" : ""));
+                    fresh.SetLocalConfig("core", "", "autocrlf", lcVal);
+
+                    fresh.SetLocalConfig("fetch", "", "prune", locPruneChk.IsChecked() ? "true" : "");
+                    if (locUtf8PathChk.IsChecked()) {
+                        fresh.SetLocalConfig("core", "", "quotepath", "false");
+                    } else if (fresh.GetLocalConfig("core", "", "quotepath") != "") {
+                        fresh.SetLocalConfig("core", "", "quotepath", "");
+                    }
+                    fresh.SetLocalConfig("core", "", "filemode", locFileModeChk.IsChecked() ? "true" : "false");
+
+                    string lpVal = locProxyInp.GetText().Trim();
+                    fresh.SetLocalConfig("http", "", "proxy", lpVal);
+                    fresh.SetLocalConfig("https", "", "proxy", lpVal);
+
+                    if (ignArea != null) {
+                        string newIgn = ignArea.GetText();
+                        if (newIgn != origIgnoreText) {
+                            fresh.WriteGitIgnore(newIgn);
+                        }
+                    }
+                }
+            }
+
+            dlg.Hide();
+            ZanGitApp.LogCommand("config", hasRepo ? ("saved config for " + repoName) : "saved global ~/.gitconfig");
+            ZanGitApp.SetStatus(hasRepo ? ("已保存「" + repoName + "」仓库与全局 Git 配置") : "已保存全局 Git 配置 (~/.gitconfig)", "Pure Zan Config");
+
+            if (hasRepo) {
+                RepoTabSession openSess = ZanGitApp.FindOpenSession(canonicalPath);
+                if (openSess != null) { ZanGitApp.ReloadSessionAsync(openSess); }
+            }
+            ZanGitApp.RefreshRepoManagerListAsync(false);
+        };
+
+        Button cancelBtn = new Button("取消");
+        cancelBtn.AddClass("small ghost");
+        cancelBtn.Click.Add(() => { dlg.Hide(); });
+
+        Button saveBtn = new Button("保存配置");
+        saveBtn.name = "BtnSaveRepoConfig";
+        saveBtn.AddClass("small primary");
+        saveBtn.Click.Add(saveAll);
+
+        List<Control> acts = new List<Control>();
+        acts.Add(cancelBtn);
+        acts.Add(saveBtn);
+        dlg.Actions(acts);
+        dlg.Content(root);
+        dlg.Show(app);
+    }
+
+    static void AddQuickIgnoreRule(RepoTabSession sess, string pattern) {
+        if (sess == null || pattern == "" || ZanGitApp.busy) { return; }
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            return repo != null ? repo.AppendGitIgnoreRule(pattern) : new GitOpResult(false, "仓库不可用", "");
+        }, (GitOpResult r) => {
+            ZanGitApp.RecordOpResult("gitignore", r);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+}

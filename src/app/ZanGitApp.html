@@ -370,12 +370,14 @@
       <panel id="RepoManagerCard" class="flex-1" data-label="仓库总表卡片">
         <panel class="section-bar" data-label="仓库筛选与勾选栏">
           <label id="RepoSelectionInfo" class="pane-caption strong flex-1" data-label="仓库总表"></label>
+          <button id="BtnToggleFilterRow" class="tiny ghost shrink-0" tip="开启/关闭 DataTable 按列筛选行" data-label="列筛选" @click="OnToggleGridFilterRow"></button>
+          <button id="BtnAutoFitCols" class="tiny ghost shrink-0" tip="按内容自动适配列宽" data-label="适配列宽" @click="OnAutoFitRepoGrid"></button>
           <button id="BtnToggleDirtyOnly" class="tiny ghost shrink-0" data-label="仅脏库" @click="OnToggleDirtyOnly"></button>
           <button id="BtnBatchAll" class="tiny ghost shrink-0" data-label="全选" @click="OnBatchSelectAll"></button>
           <button id="BtnBatchDirty" class="tiny ghost shrink-0" data-label="选脏库" @click="OnBatchSelectDirty"></button>
           <button id="BtnBatchNone" class="tiny ghost shrink-0" data-label="清空勾选" @click="OnBatchSelectNone"></button>
         </panel>
-        <panel id="RepoManagerListHost" class="flex-1" data-label="仓库总表"></panel>
+        <panel id="RepoManagerListHost" class="flex-1" data-label="仓库数据表格"></panel>
       </panel>
 
       <panel id="BatchConsolePanel" data-label="批量执行控制台">
@@ -390,9 +392,10 @@
 
     <panel id="RepoDetailTabPage" data-label="单仓库独立标签页">
       <panel id="RepoToolbar" data-label="仓库快捷工具栏">
-        <button id="BtnOpenFinder" class="small ghost shrink-0" icon="folder" tip="在访达中显示" data-label="访达" @click="OnOpenFinder"></button>
+        <button id="BtnOpenFinder" class="small ghost shrink-0" icon="folder" tip="在系统文件管理器中显示" data-label="文件管理" @click="OnOpenFinder"></button>
         <button id="BtnOpenTerm" class="small ghost shrink-0" icon="list" tip="在系统终端打开当前仓库" data-label="终端" @click="OnOpenTerminal"></button>
-        <button id="BtnMoreTools" class="small ghost shrink-0" tip="Worktree、统计、远端、补丁、操作日志与资源哨兵" data-label="工具 ▾" @click="OnShowToolsMenu"></button>
+        <button id="BtnRepoConfig" class="small ghost shrink-0" icon="settings" tip="仓库与全局 Git 配置 (.git/config、远端管理、.gitignore)" data-label="配置" @click="OnShowRepoConfig"></button>
+        <button id="BtnMoreTools" class="small ghost shrink-0" tip="Worktree、统计、补丁、操作日志与资源哨兵" data-label="工具 ▾" @click="OnShowToolsMenu"></button>
         <label id="ToolbarLeftSpacer" class="flex-1" data-label=""></label>
         <button id="BtnRepoFetch" class="small ghost shrink-0" icon="world" tip="抓取所有远端最新引用 (Fetch)" data-label="抓取" @click="OnRepoFetch"></button>
         <button id="BtnRepoPull" class="small ghost shrink-0" icon="arrow-down" tip="拉取并更新当前分支 (Pull)" data-label="拉取" @click="OnRepoPull"></button>

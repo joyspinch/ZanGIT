@@ -222,7 +222,7 @@ namespace ZanGit.Core {
                 string wtPath = d;
                 if (File.Exists(gitdirFile)) {
                     string raw = File.ReadAllText(gitdirFile).Trim();
-                    if (raw.EndsWith("/.git")) {
+                    if (raw.EndsWith("/.git") || raw.EndsWith("\\.git")) {
                         wtPath = raw.Substring(0, raw.Length - 5);
                     } else {
                         wtPath = raw;

@@ -39,7 +39,8 @@ public partial class ZanGitApp : Form {
         menu.AddItem("拉取更新 (Pull)", () => { ZanGitApp.RunRemoteForRepoAsync(sess.repoPath, "pull"); });
         menu.AddItem("推送 (Push)", () => { ZanGitApp.RunRemoteForRepoAsync(sess.repoPath, "push"); });
         menu.AddSeparator();
-        menu.AddItem("在访达中显示", () => { ZanGitApp.RevealRepoInFinder(sess.repoPath); });
+        menu.AddItem("仓库与远端配置 (.git/config)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 0); });
+        menu.AddItem(GitPlatform.RevealActionLabel(), () => { ZanGitApp.RevealRepoInFinder(sess.repoPath); });
         menu.AddItem("在终端中打开", () => { ZanGitApp.OpenRepoInTerminal(sess.repoPath); });
         menu.AddSeparator();
         menu.AddItem("关闭此标签页", () => { ZanGitApp.CloseRepoTabAt(tabIdx); });
@@ -85,6 +86,7 @@ public partial class ZanGitApp : Form {
         menu.AddSeparator();
         menu.AddItem("批量清理残留锁文件 (.lock)", () => { ZanGitApp.StartStreamingBatch("clean-locks", ""); });
         menu.AddItem("全量刷新所有仓库状态", () => { ZanGitApp.RefreshRepoManagerListAsync(true); });
+        menu.AddItem("全局 Git 配置 (~/.gitconfig)...", () => { ZanGitApp.ShowRepoConfigModal("", 0); });
         menu.AddSeparator();
         menu.AddItem("关闭全部已打开的仓库标签页", () => { ZanGitApp.CloseAllRepoTabs(); });
         menu.AddItem("从列表移除已勾选仓库（不删本地文件）...", () => {
@@ -137,9 +139,12 @@ public partial class ZanGitApp : Form {
         menu.AddItem("新建标签 (Tag)...", () => { ZanGitApp.PromptNewTagAt("", "HEAD (" + sess.snap.branch + ")"); });
         menu.AddItem("贮藏当前修改 (Stash)...", () => { ZanGitApp.PromptNewStash(); });
         menu.AddSeparator();
+        menu.AddItem("仓库与全局 Git 配置 (.git/config)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 0); });
+        menu.AddItem("管理远端仓库 (Remotes)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 1); });
+        menu.AddItem("编辑忽略规则 (.gitignore)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 2); });
+        menu.AddSeparator();
         menu.AddItem("Worktree 与子模块检视", () => { ZanGitApp.OnShowWorktrees(); });
         menu.AddItem("贡献者提交统计", () => { ZanGitApp.OnShowAuthorStats(); });
-        menu.AddItem("远端仓库配置 (Remotes)", () => { ZanGitApp.OnShowRemotes(); });
         menu.AddItem("导出当前提交补丁 (.patch)", () => { ZanGitApp.ExportCurrentPatch(); });
         menu.AddItem("查看操作日志", () => { ZanGitApp.OnShowCommandLog(); });
         menu.AddSeparator();
@@ -168,6 +173,13 @@ public partial class ZanGitApp : Form {
         ContextMenu menu = new ContextMenu();
         menu.AddItem("查看文件提交历史", () => { ZanGitApp.InspectFileHistory(target); });
         menu.AddItem("查看逐行追溯 (Blame)", () => { ZanGitApp.InspectFileBlame(target); });
+        if (target != "") {
+            menu.AddSeparator();
+            menu.AddItem(GitPlatform.RevealActionLabel(), () => {
+                string full = GitPlatform.ToNativePath(sess.repoPath, target);
+                ZanGitApp.RevealRepoInFinder(File.Exists(full) || Directory.Exists(full) ? full : sess.repoPath);
+            });
+        }
         ZanGitApp.ShowMenuUnderControl(menu, "BtnChangesTrace");
     }
 
@@ -190,40 +202,7 @@ public partial class ZanGitApp : Form {
         ZanGitApp.ShowMenuUnderControl(menu, "BtnHistoryTrace");
     }
 
-    // ---- ListView & TreeView Right-Click Context Menus ----
-
-    static void OnRepoManagerContextMenu() {
-        if (ZanGitApp.repoManagerListView == null) { return; }
-        int idx = ZanGitApp.repoManagerListView.SelectedIndex();
-        if (idx < 0 || idx >= ZanGitApp.filteredRepoItems.Count) { return; }
-        RepoSummary rs = ZanGitApp.filteredRepoItems[idx];
-        string path = rs.path;
-
-        ContextMenu menu = new ContextMenu();
-        menu.AddItem(rs.isOpenTab ? ("切换到「" + rs.name + "」标签页") : ("在新标签页打开「" + rs.name + "」"), () => {
-            ZanGitApp.OpenOrActivateRepoTab(path);
-        });
-        menu.AddItem(rs.selected ? "取消勾选此仓库" : "勾选此仓库用于批量操作", () => {
-            rs.selected = !rs.selected;
-            ZanGitApp.RebuildFilteredRepos();
-        });
-        menu.AddSeparator();
-        menu.AddItem("拉取更新 (Pull)", () => { ZanGitApp.RunRemoteForRepoAsync(path, "pull"); });
-        menu.AddItem("推送 (Push)", () => { ZanGitApp.RunRemoteForRepoAsync(path, "push"); });
-        menu.AddItem("抓取 (Fetch)", () => { ZanGitApp.RunRemoteForRepoAsync(path, "fetch"); });
-        menu.AddSeparator();
-        menu.AddItem("在访达中显示", () => { ZanGitApp.RevealRepoInFinder(path); });
-        menu.AddItem("在终端中打开", () => { ZanGitApp.OpenRepoInTerminal(path); });
-        menu.AddItem("清理残留锁 (.lock)", () => { ZanGitApp.CleanLocksForRepo(path); });
-        menu.AddSeparator();
-        menu.AddItem("从仓库列表移除（不删本地文件）", () => {
-            ZanGitApp.RemoveRepoCompletelyFromWorkspace(path);
-            ZanGitApp.workspace.Save();
-            ZanGitApp.RefreshRepoManagerListAsync(false);
-            ZanGitApp.SetStatus("已从列表移除: " + rs.name, "Removed");
-        });
-        ZanGitApp.ShowMenuAtPointer(menu);
-    }
+    // ---- TreeView & ListView Right-Click Context Menus ----
 
     static void OnFileTreeContextMenu(bool fromStaged) {
         RepoTabSession sess = ZanGitApp.ActiveSession();
@@ -254,11 +233,39 @@ public partial class ZanGitApp : Form {
                 menu.AddItem(unstageLabel, () => { ZanGitApp.RunPathsStageOp(sess, paths, false); });
             }
 
-            if (hit != null && !hit.isDir && hit.path != "") {
-                string fp = hit.path;
+            if (hit != null && hit.path != "") {
+                string rel = hit.path;
                 menu.AddSeparator();
-                menu.AddItem("查看文件提交历史", () => { ZanGitApp.InspectFileHistory(fp); });
-                menu.AddItem("查看逐行追溯 (Blame)", () => { ZanGitApp.InspectFileBlame(fp); });
+                menu.AddItem(GitPlatform.RevealActionLabel(), () => {
+                    string abs = GitPlatform.ToNativePath(sess.repoPath, rel);
+                    ZanGitApp.RevealRepoInFinder(File.Exists(abs) || Directory.Exists(abs) ? abs : sess.repoPath);
+                });
+                if (!hit.isDir) {
+                    menu.AddItem("查看文件提交历史", () => { ZanGitApp.InspectFileHistory(rel); });
+                    menu.AddItem("查看逐行追溯 (Blame)", () => { ZanGitApp.InspectFileBlame(rel); });
+                }
+                if (!fromStaged) {
+                    menu.AddSeparator();
+                    if (hit.isDir) {
+                        string dirPattern = rel.EndsWith("/") ? rel : (rel + "/");
+                        menu.AddItem("加入 .gitignore: 忽略目录 " + dirPattern, () => {
+                            ZanGitApp.AddQuickIgnoreRule(sess, dirPattern);
+                        });
+                    } else {
+                        menu.AddItem("加入 .gitignore: 忽略 " + rel, () => {
+                            ZanGitApp.AddQuickIgnoreRule(sess, rel);
+                        });
+                        string ext = Path.GetExtension(rel);
+                        if (ext != null && ext != "" && ext != ".") {
+                            menu.AddItem("加入 .gitignore: 忽略所有 *" + ext, () => {
+                                ZanGitApp.AddQuickIgnoreRule(sess, "*" + ext);
+                            });
+                        }
+                    }
+                    menu.AddItem("编辑 .gitignore 规则...", () => {
+                        ZanGitApp.ShowRepoConfigModal(sess.repoPath, 2);
+                    });
+                }
             }
             menu.AddSeparator();
         }
@@ -299,14 +306,88 @@ public partial class ZanGitApp : Form {
         if (n.payload == "group") {
             if (n.path == "grp:local") {
                 menu.AddItem("新建分支...", () => { ZanGitApp.PromptNewBranchAt("", "HEAD (" + sess.snap.branch + ")"); });
+                menu.AddItem("分支与仓库配置...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 0); });
             } else if (n.path == "grp:tags") {
                 menu.AddItem("新建标签...", () => { ZanGitApp.PromptNewTagAt("", "HEAD (" + sess.snap.branch + ")"); });
             } else if (n.path == "grp:remote") {
                 menu.AddItem("抓取所有远端更新 (Fetch)", () => { ZanGitApp.OnRepoFetch(); });
-                menu.AddItem("查看远端配置", () => { ZanGitApp.OnShowRemotes(); });
+                menu.AddItem("新增 / 管理远端配置...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 1); });
+            } else if (n.path == "grp:submodules") {
+                menu.AddItem("同步并更新全部子模块 (submodule update)", () => { ZanGitApp.DoSubmoduleUpdateAsync(sess); });
+                menu.AddItem("检视 Worktree 与子模块详情", () => { ZanGitApp.OnShowWorktrees(); });
             } else {
                 menu.AddItem("检视 Worktree 与子模块详情", () => { ZanGitApp.OnShowWorktrees(); });
             }
+            ZanGitApp.ShowMenuAtPointer(menu);
+            return;
+        }
+
+        if (n.payload != null && n.payload.StartsWith("remote-host:")) {
+            string remName = n.payload.Substring(12);
+            string curUrl = "";
+            int ri = 0;
+            while (ri < sess.snap.remotes.Count) {
+                if (sess.snap.remotes[ri].name == remName) {
+                    curUrl = sess.snap.remotes[ri].url;
+                    break;
+                }
+                ri = ri + 1;
+            }
+            menu.AddItem("抓取此远端 (" + remName + ")", () => {
+                ZanGitApp.RunRemoteTargetForRepoAsync(sess.repoPath, "fetch", remName);
+            });
+            menu.AddItem("推送当前分支到「" + remName + "」", () => {
+                ZanGitApp.RunRemoteTargetForRepoAsync(sess.repoPath, "push", remName);
+            });
+            menu.AddSeparator();
+            menu.AddItem("修改「" + remName + "」远端地址...", () => {
+                ZanGitApp.PromptSingleTextModal(
+                    "修改远端地址 — " + remName,
+                    "当前地址: " + (curUrl != "" ? curUrl : "(未设置)"),
+                    "输入新的 HTTPS 或 SSH 远端仓库地址",
+                    curUrl,
+                    "保存地址",
+                    (string newUrl) => {
+                        GitRepository repo = GitRepository.Open(sess.repoPath);
+                        if (repo != null) {
+                            GitOpResult r = repo.SetRemoteUrl(remName, newUrl);
+                            ZanGitApp.RecordOpResult("remote-set-url", r);
+                            ZanGitApp.ReloadSessionAsync(sess);
+                        }
+                    }
+                );
+            });
+            menu.AddItem("重命名远端「" + remName + "」...", () => {
+                ZanGitApp.PromptSingleTextModal(
+                    "重命名远端 — " + remName,
+                    "将同步更新分支上游配置与本地 refs/remotes/" + remName + " 引用：",
+                    "输入新远端名称，例如 upstream",
+                    remName,
+                    "重命名",
+                    (string newName) => {
+                        GitRepository repo = GitRepository.Open(sess.repoPath);
+                        if (repo != null) {
+                            GitOpResult r = repo.RenameRemote(remName, newName);
+                            ZanGitApp.RecordOpResult("remote-rename", r);
+                            ZanGitApp.ReloadSessionAsync(sess);
+                        }
+                    }
+                );
+            });
+            menu.AddItem("管理全部远端仓库...", () => {
+                ZanGitApp.ShowRepoConfigModal(sess.repoPath, 1);
+            });
+            menu.AddSeparator();
+            menu.AddItem("删除远端「" + remName + "」...", () => {
+                ZanGitApp.ShowConfirmModal("删除远端配置", "确定从 .git/config 中删除远端「" + remName + "」及其本地远程跟踪引用吗？", "删除远端", true, () => {
+                    GitRepository repo = GitRepository.Open(sess.repoPath);
+                    if (repo != null) {
+                        GitOpResult r = repo.RemoveRemote(remName);
+                        ZanGitApp.RecordOpResult("remote-remove", r);
+                        ZanGitApp.ReloadSessionAsync(sess);
+                    }
+                });
+            });
             ZanGitApp.ShowMenuAtPointer(menu);
             return;
         }
@@ -317,6 +398,9 @@ public partial class ZanGitApp : Form {
                 menu.AddItem("切换到分支「" + br + "」", () => { ZanGitApp.DoCheckoutBranchName(sess, br, false); });
                 menu.AddItem("合并「" + br + "」到当前分支 (Merge)", () => { ZanGitApp.DoMergeOrRebaseName(sess, br, "merge"); });
                 menu.AddItem("将当前分支变基到「" + br + "」 (Rebase)", () => { ZanGitApp.DoMergeOrRebaseName(sess, br, "rebase"); });
+                menu.AddSeparator();
+            } else {
+                menu.AddItem("配置当前分支上游跟踪...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 0); });
                 menu.AddSeparator();
             }
             menu.AddItem("基于「" + br + "」新建分支...", () => { ZanGitApp.PromptNewBranchAt(br, br); });
@@ -342,10 +426,35 @@ public partial class ZanGitApp : Form {
                     ZanGitApp.DoDeleteRefByName(sess, tg, true);
                 });
             });
+        } else if (n.payload == "submodule" && n.path != "") {
+            string subAbs = GitPlatform.ToNativePath(sess.repoPath, n.path);
+            menu.AddItem("在新标签页打开子模块「" + n.path + "」", () => { ZanGitApp.OpenOrActivateRepoTab(subAbs); });
+            menu.AddItem(GitPlatform.RevealActionLabel(), () => { ZanGitApp.RevealRepoInFinder(subAbs); });
+            menu.AddItem("在终端中打开子模块", () => { ZanGitApp.OpenRepoInTerminal(subAbs); });
+            menu.AddSeparator();
+            menu.AddItem("同步并更新全部子模块 (submodule update)", () => { ZanGitApp.DoSubmoduleUpdateAsync(sess); });
         } else if (n.payload == "worktree" && n.path != "") {
-            menu.AddItem("在新标签页打开此工作树", () => { ZanGitApp.OpenOrActivateRepoTab(n.path); });
+            string wtPath = n.path;
+            menu.AddItem("在新标签页打开此工作树", () => { ZanGitApp.OpenOrActivateRepoTab(wtPath); });
+            menu.AddItem(GitPlatform.RevealActionLabel(), () => { ZanGitApp.RevealRepoInFinder(wtPath); });
+            menu.AddItem("在终端中打开工作树", () => { ZanGitApp.OpenRepoInTerminal(wtPath); });
         }
         ZanGitApp.ShowMenuAtPointer(menu);
+    }
+
+    static void DoSubmoduleUpdateAsync(RepoTabSession sess) {
+        if (sess == null || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.SetStatus("正在更新子模块: " + sess.repoName + " ...", "Submodule Update...");
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            return repo != null ? repo.SubmoduleUpdate() : new GitOpResult(false, "仓库不可用", "");
+        }, (GitOpResult res) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult("submodule-update", res);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
     }
 
     static void OnCommitContextMenu() {
@@ -388,6 +497,14 @@ public partial class ZanGitApp : Form {
         ContextMenu menu = new ContextMenu();
         menu.AddItem("查看文件提交历史", () => { ZanGitApp.InspectFileHistory(fp); });
         menu.AddItem("查看逐行追溯 (Blame)", () => { ZanGitApp.InspectFileBlame(fp); });
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess != null) {
+            menu.AddSeparator();
+            menu.AddItem(GitPlatform.RevealActionLabel(), () => {
+                string abs = GitPlatform.ToNativePath(sess.repoPath, fp);
+                ZanGitApp.RevealRepoInFinder(File.Exists(abs) || Directory.Exists(abs) ? abs : sess.repoPath);
+            });
+        }
         ZanGitApp.ShowMenuAtPointer(menu);
     }
 
@@ -559,5 +676,4 @@ public partial class ZanGitApp : Form {
             ZanGitApp.RefreshRepoManagerListAsync(false);
         });
     }
-
 }

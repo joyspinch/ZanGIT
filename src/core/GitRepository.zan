@@ -46,17 +46,14 @@ namespace ZanGit.Core {
             }
             if (s.Length == 0) { return ""; }
             if (s == "~" || s.StartsWith("~/") || s.StartsWith("~\\")) {
-                string home = Environment.GetEnvironmentVariable("HOME");
-                if (home == null || home == "") {
-                    home = Environment.GetEnvironmentVariable("USERPROFILE");
-                }
-                if (home != null && home != "") {
+                string home = GitPlatform.HomeDir();
+                if (home != "" && home != ".") {
                     if (s == "~") { s = home; }
                     else { s = Path.Combine(home, s.Substring(2)); }
                 }
             }
             string full = Path.GetFullPath(s);
-            while (full.Length > 1 && (full.EndsWith("/") || full.EndsWith("\\"))) {
+            while (!GitPlatform.IsDriveOrRootPath(full) && (full.EndsWith("/") || full.EndsWith("\\"))) {
                 full = full.Substring(0, full.Length - 1);
             }
             if (Path.GetFileName(full) == ".git" && Directory.Exists(full)) {
@@ -119,14 +116,18 @@ namespace ZanGit.Core {
             Directory.CreateDirectoryRecursive(Path.Combine(Path.Combine(git, "refs"), "tags"));
             Directory.CreateDirectoryRecursive(Path.Combine(git, "info"));
 
+            string defBr = GitConfig.Get(GitPlatform.GlobalGitConfigPath(), "init", "", "defaultBranch");
+            if (defBr == "") { defBr = "main"; }
             string headFile = Path.Combine(git, "HEAD");
             if (!File.Exists(headFile)) {
-                File.WriteAllText(headFile, "ref: refs/heads/main\n");
+                File.WriteAllText(headFile, "ref: refs/heads/" + defBr + "\n");
             }
             string cfgFile = Path.Combine(git, "config");
             if (!File.Exists(cfgFile)) {
-                File.WriteAllText(cfgFile,
-                    "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n");
+                string coreBody = GitPlatform.IsWindows()
+                    ? "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = false\n\tlogallrefupdates = true\n\tsymlinks = false\n\tignorecase = true\n"
+                    : "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n";
+                File.WriteAllText(cfgFile, coreBody);
             }
             string descFile = Path.Combine(git, "description");
             if (!File.Exists(descFile)) {
@@ -336,7 +337,7 @@ namespace ZanGit.Core {
                     idxSt = "A";
                 }
 
-                string fullPath = Path.Combine(this.workDir, p);
+                string fullPath = GitPlatform.ToNativePath(this.workDir, p);
                 bool existsOnDisk = false;
                 if (workFiles.TryGetValue(p, out existsOnDisk) && existsOnDisk) {
                     if (this.IsWorktreeFileModified(fullPath, ie)) {
@@ -376,7 +377,7 @@ namespace ZanGit.Core {
             foreach (string wp in workFiles.Keys) {
                 if (!this.index.byPath.ContainsKey(wp)) {
                     GitStatusItem item = new GitStatusItem(wp, "?", "?");
-                    item.fileSize = FileInfo.GetLength(Path.Combine(this.workDir, wp));
+                    item.fileSize = FileInfo.GetLength(GitPlatform.ToNativePath(this.workDir, wp));
                     statusMap[wp] = item;
                 }
             }
@@ -515,7 +516,7 @@ namespace ZanGit.Core {
             } else {
                 // Index vs Worktree
                 byte[] idxBytes = (inIndex && ie != null) ? this.store.ReadBlobBytes(ie.oid) : new byte[0];
-                string fullPath = Path.Combine(this.workDir, relPath);
+                string fullPath = GitPlatform.ToNativePath(this.workDir, relPath);
                 bool onDisk = File.Exists(fullPath);
                 byte[] wtBytes = onDisk ? File.ReadAllBytes(fullPath) : new byte[0];
                 string st = inIndex && onDisk ? "M" : (onDisk ? "A" : "D");
@@ -532,42 +533,42 @@ namespace ZanGit.Core {
             return this.lastStats;
         }
 
-        public string GetConfigValue(string section, string key) {
-            string localVal = GitRepository.ReadGitConfigKey(Path.Combine(this.gitDir, "config"), section, key);
-            if (localVal != "") { return localVal; }
-            string home = Environment.GetEnvironmentVariable("HOME");
-            if (home == null || home == "") {
-                home = Environment.GetEnvironmentVariable("USERPROFILE");
-            }
-            if (home != null && home != "") {
-                string globalVal = GitRepository.ReadGitConfigKey(Path.Combine(home, ".gitconfig"), section, key);
-                if (globalVal != "") { return globalVal; }
-            }
-            return "";
+        public string LocalConfigPath() {
+            return Path.Combine(this.gitDir, "config");
         }
 
-        private static string ReadGitConfigKey(string path, string section, string key) {
-            if (!File.Exists(path)) { return ""; }
-            string content = File.ReadAllText(path);
-            if (content == null || content.Length == 0) { return ""; }
-            List<string> lines = content.Split("\n");
-            string secHeader = "[" + section + "]";
-            bool inSection = false;
-            int i = 0;
-            while (i < lines.Count) {
-                string line = lines[i].Trim();
-                if (line.StartsWith("[")) {
-                    inSection = (line == secHeader);
-                } else if (inSection) {
-                    int eq = line.IndexOf("=");
-                    if (eq > 0) {
-                        string k = line.Substring(0, eq).Trim();
-                        if (k == key) {
-                            return line.Substring(eq + 1).Trim();
-                        }
-                    }
-                }
-                i = i + 1;
+        public string GetLocalConfig(string section, string subSection, string key) {
+            return GitConfig.Get(this.LocalConfigPath(), section, subSection, key);
+        }
+
+        public static string GetGlobalConfig(string section, string subSection, string key) {
+            return GitConfig.Get(GitPlatform.GlobalGitConfigPath(), section, subSection, key);
+        }
+
+        public string GetEffectiveConfig(string section, string subSection, string key) {
+            string localVal = this.GetLocalConfig(section, subSection, key);
+            if (localVal != "") { return localVal; }
+            return GitRepository.GetGlobalConfig(section, subSection, key);
+        }
+
+        public string GetConfigValue(string section, string key) {
+            return this.GetEffectiveConfig(section, "", key);
+        }
+
+        public void SetLocalConfig(string section, string subSection, string key, string val) {
+            GitConfig.Set(this.LocalConfigPath(), section, subSection, key, val);
+        }
+
+        public static void SetGlobalConfig(string section, string subSection, string key, string val) {
+            GitConfig.Set(GitPlatform.GlobalGitConfigPath(), section, subSection, key, val);
+        }
+
+        public string ConfiguredUpstreamRemoteRef() {
+            if (this.currentBranch == "" || this.currentBranch.StartsWith("(")) { return ""; }
+            string rem = this.GetLocalConfig("branch", this.currentBranch, "remote");
+            string mrg = this.GetLocalConfig("branch", this.currentBranch, "merge");
+            if (rem != "" && mrg.StartsWith("refs/heads/")) {
+                return "refs/remotes/" + rem + "/" + mrg.Substring(11);
             }
             return "";
         }
@@ -578,7 +579,11 @@ namespace ZanGit.Core {
             if (this.headOid == "" || this.currentBranch == "" || this.currentBranch.StartsWith("(")) {
                 return;
             }
-            string upstreamOid = this.ResolveRef("refs/remotes/origin/" + this.currentBranch);
+            string cfgRef = this.ConfiguredUpstreamRemoteRef();
+            string upstreamOid = cfgRef != "" ? this.ResolveRef(cfgRef) : "";
+            if (upstreamOid == "") {
+                upstreamOid = this.ResolveRef("refs/remotes/origin/" + this.currentBranch);
+            }
             if (upstreamOid == "") {
                 int i = 0;
                 while (i < this.refs.Count) {

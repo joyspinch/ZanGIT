@@ -5,13 +5,6 @@ using Zan.Gui.Widget;
 using Zan.Gui.Widgets;
 using ZanGit.Core;
 
-public delegate void RepoCheckToggleFn(string repoPath, bool selected);
-public delegate void RepoOpenTabFn(string repoPath);
-
-public class ZanGitHooks {
-    public static RepoCheckToggleFn onToggleRepoCheck;
-    public static RepoOpenTabFn onOpenRepoTab;
-}
 
 // Global stylesheet & virtualized row widgets for code-mounted controls.
 // File trees (Unstaged, Staged, Commit Files, Branches/Remotes/Tags) use native non-templated
@@ -48,11 +41,13 @@ public class ZanGitStyle {
     public static string GlobalCss() {
         return ".zgit-tabs { flex-grow: 1; min-width: 0; min-height: 0; }\n"
             + ".zgit-tab-extra { display: flex; flex-direction: row; align-items: center; gap: 4px; padding-right: 4px; }\n"
+            + ".zgit-datatable { flex-grow: 1; flex-basis: 0; min-width: 0; min-height: 0; }\n"
             + ".zgit-list { flex-grow: 1; flex-basis: 0; min-width: 0; min-height: 0; }\n"
             + ".zgit-tree { flex-grow: 1; flex-basis: 0; min-width: 0; min-height: 0; }\n"
             + ".zgit-textarea { flex-grow: 1; flex-basis: 0; min-width: 0; min-height: 0; border-width: 0; background: transparent; }\n"
-            + ".zgit-modal-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }\n"
-            + ".zgit-modal-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n"
+            + ".zgit-modal-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }\n"
+            + ".zgit-modal-grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; min-width: 0; }\n"
+            + ".zgit-modal-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }\n"
             + ".zgit-modal-row { display: flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; }\n"
             + ".zgit-modal-list-box {\n"
             + "  background: var(--bg-secondary);\n"
@@ -173,90 +168,6 @@ public class ZanGitStyle {
     }
 }
 
-public class RepoManagerRow : Control {
-    public RepoSummary item;
-
-    public static Control Of(RepoSummary it) { return new RepoManagerRow(it); }
-
-    public RepoManagerRow(RepoSummary it) {
-        this.InitControl("zgit_repomgrrow");
-        this.Class = it.selected ? "zgit-row zgit-row-active" : "zgit-row";
-        this.item = it;
-
-        Flex row = Flex.Row();
-        row.AddClass("zgit-commit-line flex-1");
-        row.Align("center");
-        row.Grow();
-
-        string repoPathCopy = it.path;
-        Checkbox chk = new Checkbox("", it.selected);
-        chk.AddClass("small shrink-0");
-        chk.Change.Add(() => {
-            if (ZanGitHooks.onToggleRepoCheck != null) {
-                ZanGitHooks.onToggleRepoCheck(repoPathCopy, chk.IsChecked());
-            }
-        });
-        row.Add(chk);
-
-        Label nameLbl = new Label(ZanGitStyle.SanitizeLine(it.name));
-        nameLbl.AddClass("zgit-title strong shrink-0");
-        row.Add(nameLbl);
-
-        if (it.isOpenTab) {
-            Label openTag = new Label("已打开");
-            openTag.AddClass("zgit-ref-pill shrink-0");
-            row.Add(openTag);
-        }
-
-        Label brLbl = new Label(it.branch + (it.headShort != "" ? (" @ " + it.headShort) : ""));
-        brLbl.AddClass("zgit-sha-pill shrink-0");
-        row.Add(brLbl);
-
-        if (it.aheadCount > 0 || it.behindCount > 0) {
-            string syncTxt = "";
-            if (it.aheadCount > 0) { syncTxt = "↑" + Convert.ToString(it.aheadCount); }
-            if (it.behindCount > 0) {
-                syncTxt = syncTxt == "" ? ("↓" + Convert.ToString(it.behindCount)) : (syncTxt + " ↓" + Convert.ToString(it.behindCount));
-            }
-            Label syncLbl = new Label(syncTxt);
-            syncLbl.AddClass("zgit-ref-pill shrink-0");
-            row.Add(syncLbl);
-        }
-
-        string stTxt = it.hasLockFile ? "LOCK 阻塞"
-                     : (it.changeCount > 0 ? (Convert.ToString(it.changeCount) + " 项更改") : "干净");
-        Label stLbl = new Label(stTxt);
-        stLbl.AddClass(it.hasLockFile ? "zgit-pill-danger shrink-0" : (it.changeCount > 0 ? "zgit-pill-warn shrink-0" : "zgit-pill-ok shrink-0"));
-        row.Add(stLbl);
-
-        string infoTxt = it.lastBatchStatus != ""
-            ? ("[" + it.lastBatchStatus + "]  " + it.path)
-            : (it.remoteUrl != "" ? (it.path + "  ·  " + it.remoteUrl) : it.path);
-        Label infoLbl = new Label(ZanGitStyle.SanitizeLine(infoTxt));
-        infoLbl.AddClass("zgit-sub flex-1");
-        infoLbl.Grow();
-        row.Add(infoLbl);
-
-        Button openBtn = new Button(it.isOpenTab ? "切到标签页" : "打开标签页");
-        openBtn.AddClass("tiny ghost shrink-0");
-        openBtn.Click.Add(() => {
-            if (ZanGitHooks.onOpenRepoTab != null) {
-                ZanGitHooks.onOpenRepoTab(repoPathCopy);
-            }
-        });
-        row.Add(openBtn);
-
-        this.Add(row);
-    }
-
-    public override string StyleType() { return "listrow"; }
-
-    public override void OnMeasure(App app) {
-        StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
-        prefH = s.HeightOr(app.Scale(42));
-        prefW = app.Scale(780);
-    }
-}
 
 public class CommitGraphRow : Control {
     public GitCommit item;
@@ -408,5 +319,41 @@ public class DiffLineRow : Control {
         StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
         prefH = s.HeightOr(app.Scale(22));
         prefW = app.Scale(680);
+    }
+}
+
+public class RemoteConfigRow : Control {
+    public GitRemoteInfo item;
+
+    public static Control Of(GitRemoteInfo it) { return new RemoteConfigRow(it); }
+
+    public RemoteConfigRow(GitRemoteInfo it) {
+        this.InitControl("zgit_remoterow");
+        this.Class = "zgit-row";
+        this.item = it;
+
+        Flex row = Flex.Row();
+        row.AddClass("zgit-commit-line flex-1");
+        row.Align("center");
+        row.Grow();
+
+        Label nameLbl = new Label(ZanGitStyle.SanitizeLine(it.name));
+        nameLbl.AddClass("zgit-ref-pill strong shrink-0");
+        row.Add(nameLbl);
+
+        Label urlLbl = new Label(ZanGitStyle.SanitizeLine(it.url));
+        urlLbl.AddClass("zgit-commit-msg flex-1");
+        urlLbl.Grow();
+        row.Add(urlLbl);
+
+        this.Add(row);
+    }
+
+    public override string StyleType() { return "listrow"; }
+
+    public override void OnMeasure(App app) {
+        StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
+        prefH = s.HeightOr(app.Scale(34));
+        prefW = app.Scale(520);
     }
 }

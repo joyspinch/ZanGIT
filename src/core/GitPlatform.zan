@@ -1,0 +1,295 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+namespace ZanGit.Core {
+    // Unified cross-platform OS, path, shell, file-manager, terminal, and process-inspection layer
+    // supporting Windows, macOS, and Linux without leaking host-specific assumptions into UI or Git core.
+    public class GitPlatform {
+        public static bool IsWindows() {
+            return OperatingSystem.IsWindows();
+        }
+
+        public static bool IsMacOS() {
+            return OperatingSystem.IsMacOS();
+        }
+
+        public static bool IsLinux() {
+            return OperatingSystem.IsLinux();
+        }
+
+        public static string OSName() {
+            return RuntimeInformation.OSDescription;
+        }
+
+        public static string HomeDir() {
+            string home = Environment.GetEnvironmentVariable("HOME");
+            if (home != null && home != "") { return home; }
+            string up = Environment.GetEnvironmentVariable("USERPROFILE");
+            if (up != null && up != "") { return up; }
+            string drive = Environment.GetEnvironmentVariable("HOMEDRIVE");
+            string hpath = Environment.GetEnvironmentVariable("HOMEPATH");
+            if (drive != null && hpath != null && (drive + hpath) != "") {
+                return drive + hpath;
+            }
+            return ".";
+        }
+
+        public static string GlobalGitConfigPath() {
+            string home = GitPlatform.HomeDir();
+            string dotCfg = Path.Combine(home, ".gitconfig");
+            if (File.Exists(dotCfg) || GitPlatform.IsWindows() || GitPlatform.IsMacOS()) {
+                return dotCfg;
+            }
+            string xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+            if (xdg != null && xdg != "") {
+                string xdgCfg = Path.Combine(Path.Combine(xdg, "git"), "config");
+                if (File.Exists(xdgCfg)) { return xdgCfg; }
+            }
+            string stdXdg = Path.Combine(Path.Combine(Path.Combine(home, ".config"), "git"), "config");
+            if (File.Exists(stdXdg)) { return stdXdg; }
+            return dotCfg;
+        }
+
+        public static bool IsDriveOrRootPath(string p) {
+            if (p == null || p == "") { return false; }
+            if (p == "/" || p == "\\") { return true; }
+            if (p.Length == 3 && (p[1] & 255) == 58) {
+                int slash = p[2] & 255;
+                if (slash == 47 || slash == 92) { return true; }
+            }
+            if (p.Length == 2 && (p[1] & 255) == 58) { return true; }
+            return false;
+        }
+
+        public static bool LooksLikePathInput(string raw) {
+            if (raw == null || raw == "") { return false; }
+            if (raw.StartsWith("/") || raw.StartsWith("~") || raw.StartsWith(".") || raw.StartsWith("\\")) {
+                return true;
+            }
+            if (raw.Length >= 2 && (raw[1] & 255) == 58) { return true; }
+            return raw.IndexOf("/") >= 0 || raw.IndexOf("\\") >= 0;
+        }
+
+        // Converts a '/'-separated Git relative path into a clean host OS path under baseDir.
+        public static string ToNativePath(string baseDir, string gitRelPath) {
+            if (gitRelPath == null || gitRelPath == "") { return baseDir; }
+            string clean = gitRelPath.Replace("\\", "/");
+            while (clean.StartsWith("/")) { clean = clean.Substring(1); }
+            if (clean == "") { return baseDir; }
+            if (!GitPlatform.IsWindows()) {
+                return Path.Combine(baseDir, clean);
+            }
+            List<string> parts = clean.Split("/");
+            string cur = baseDir;
+            int i = 0;
+            while (i < parts.Count) {
+                if (parts[i] != "") { cur = Path.Combine(cur, parts[i]); }
+                i = i + 1;
+            }
+            return cur;
+        }
+
+        public static string RecommendedAutoCrlf() {
+            return GitPlatform.IsWindows() ? "true" : "input";
+        }
+
+        public static string FileManagerLabel() {
+            if (GitPlatform.IsMacOS()) { return "访达"; }
+            if (GitPlatform.IsWindows()) { return "资源管理器"; }
+            return "文件管理";
+        }
+
+        public static string RevealActionLabel() {
+            if (GitPlatform.IsMacOS()) { return "在访达中显示"; }
+            if (GitPlatform.IsWindows()) { return "在资源管理器中显示"; }
+            return "在文件管理器中打开";
+        }
+
+        // Non-blocking cross-platform directory/file opener using stdlib Process.OpenPath.
+        public static bool OpenInFileManager(string targetPath) {
+            if (targetPath == null || targetPath == "") { return false; }
+            if (File.Exists(targetPath) && !Directory.Exists(targetPath)) {
+                string parent = Path.GetDirectoryName(targetPath);
+                if (parent != null && parent != "") { targetPath = parent; }
+            }
+            return Process.OpenPath(targetPath);
+        }
+
+        // Non-blocking cross-platform system terminal launcher at dirPath.
+        public static bool OpenInTerminal(string dirPath) {
+            if (dirPath == null || dirPath == "" || !Directory.Exists(dirPath)) { return false; }
+            if (GitPlatform.IsMacOS()) {
+                List<string> args = new List<string>();
+                args.Add("-a");
+                args.Add("Terminal");
+                args.Add(dirPath);
+                return Process.StartDetachedSafe("/usr/bin/open", args) == 0;
+            }
+            if (GitPlatform.IsWindows()) {
+                List<string> wtArgs = new List<string>();
+                wtArgs.Add("-d");
+                wtArgs.Add(dirPath);
+                if (Process.StartDetachedSafe("wt.exe", wtArgs) == 0) {
+                    return true;
+                }
+                List<string> cmdArgs = new List<string>();
+                cmdArgs.Add("/c");
+                cmdArgs.Add("start");
+                cmdArgs.Add("ZanGIT Terminal");
+                cmdArgs.Add("/D");
+                cmdArgs.Add(dirPath);
+                cmdArgs.Add("powershell.exe");
+                return Process.StartDetachedSafe("cmd.exe", cmdArgs) == 0;
+            }
+            // Linux / BSD desktop terminal discovery
+            List<string> cands = new List<string>();
+            cands.Add("x-terminal-emulator");
+            cands.Add("gnome-terminal");
+            cands.Add("konsole");
+            cands.Add("xfce4-terminal");
+            cands.Add("kitty");
+            cands.Add("alacritty");
+            int i = 0;
+            while (i < cands.Count) {
+                string exe = GitPlatform.FindExecutableInPath(cands[i]);
+                if (exe != "") {
+                    List<string> tArgs = new List<string>();
+                    string nm = cands[i];
+                    if (nm == "gnome-terminal" || nm == "xfce4-terminal") {
+                        tArgs.Add("--working-directory=" + dirPath);
+                    } else if (nm == "konsole") {
+                        tArgs.Add("--workdir");
+                        tArgs.Add(dirPath);
+                    } else if (nm == "kitty" || nm == "alacritty") {
+                        tArgs.Add("--working-directory");
+                        tArgs.Add(dirPath);
+                    }
+                    if (Process.StartDetachedSafe(exe, tArgs) == 0) {
+                        return true;
+                    }
+                }
+                i = i + 1;
+            }
+            return false;
+        }
+
+        public static string FindExecutableInPath(string exeName) {
+            string pathEnv = Environment.GetEnvironmentVariable("PATH");
+            if (pathEnv == null || pathEnv == "") { return ""; }
+            string sep = GitPlatform.IsWindows() ? ";" : ":";
+            List<string> dirs = pathEnv.Split(sep);
+            int i = 0;
+            while (i < dirs.Count) {
+                string d = dirs[i].Trim();
+                if (d != "") {
+                    string cand = Path.Combine(d, exeName);
+                    if (File.Exists(cand)) { return cand; }
+                    if (GitPlatform.IsWindows() && !exeName.EndsWith(".exe")) {
+                        if (File.Exists(cand + ".exe")) { return cand + ".exe"; }
+                    }
+                }
+                i = i + 1;
+            }
+            return "";
+        }
+
+        // Cross-platform host git* process scanner (Windows tasklist CSV + POSIX ps).
+        public static List<GitProcessInfo> ScanHostGitProcesses() {
+            if (GitPlatform.IsWindows()) {
+                return GitPlatform.ScanWindowsGitProcesses();
+            }
+            return GitPlatform.ScanPosixGitProcesses();
+        }
+
+        private static List<GitProcessInfo> ScanWindowsGitProcesses() {
+            List<GitProcessInfo> list = new List<GitProcessInfo>();
+            List<string> args = new List<string>();
+            args.Add("/FO");
+            args.Add("CSV");
+            args.Add("/NH");
+            ProcessResult pr = Process.CaptureSafe("tasklist", args, 5000);
+            if (!pr.Ok()) { return list; }
+            List<string> lines = pr.Lines();
+            int i = 0;
+            while (i < lines.Count) {
+                string ln = lines[i].Trim();
+                if (ln.Length > 0) {
+                    List<string> cols = GitPlatform.ParseCsvRow(ln);
+                    if (cols.Count >= 5) {
+                        string img = cols[0];
+                        string low = img.ToLower();
+                        if ((low == "git.exe" || low.StartsWith("git-")) && low.IndexOf("zangit") < 0) {
+                            list.Add(new GitProcessInfo(cols[1], "-", cols[4], img));
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+            return list;
+        }
+
+        private static List<string> ParseCsvRow(string line) {
+            List<string> cols = new List<string>();
+            StringBuilder cur = new StringBuilder();
+            bool inQuotes = false;
+            int i = 0;
+            while (i < line.Length) {
+                int c = line[i] & 255;
+                if (c == 34) {
+                    inQuotes = !inQuotes;
+                } else if (c == 44 && !inQuotes) {
+                    cols.Add(cur.ToString().Trim());
+                    cur = new StringBuilder();
+                } else {
+                    cur.Append(line.Substring(i, 1));
+                }
+                i = i + 1;
+            }
+            cols.Add(cur.ToString().Trim());
+            return cols;
+        }
+
+        private static List<GitProcessInfo> ScanPosixGitProcesses() {
+            List<GitProcessInfo> list = new List<GitProcessInfo>();
+            List<string> args = new List<string>();
+            args.Add("-eo");
+            args.Add("pid,pcpu,rss,comm,args");
+            ProcessResult pr = Process.CaptureSafe("ps", args, 5000);
+            if (!pr.Ok()) { return list; }
+            List<string> lines = pr.Lines();
+            int i = 1;
+            while (i < lines.Count) {
+                string line = lines[i].Trim();
+                if (line.Length > 0 && (line.IndexOf("/git") >= 0 || line.IndexOf(" git") >= 0 || line.IndexOf("git-") >= 0)) {
+                    if (line.IndexOf("ZanGIT") < 0 && line.IndexOf("zangit-cli") < 0) {
+                        GitProcessInfo info = GitPlatform.ParsePsLine(line);
+                        if (info != null) { list.Add(info); }
+                    }
+                }
+                i = i + 1;
+            }
+            return list;
+        }
+
+        private static GitProcessInfo ParsePsLine(string line) {
+            List<string> parts = new List<string>();
+            int i = 0;
+            int n = line.Length;
+            while (i < n && parts.Count < 4) {
+                while (i < n && (line[i] & 255) == 32) { i = i + 1; }
+                int start = i;
+                while (i < n && (line[i] & 255) != 32) { i = i + 1; }
+                if (i > start) {
+                    parts.Add(line.Substring(start, i - start));
+                }
+            }
+            if (parts.Count < 4) { return null; }
+            while (i < n && (line[i] & 255) == 32) { i = i + 1; }
+            string cmd = i < n ? line.Substring(i) : parts[3];
+            return new GitProcessInfo(parts[0], parts[1], parts[2], cmd);
+        }
+    }
+}

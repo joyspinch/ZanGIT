@@ -1,17 +1,25 @@
 # ZanGIT
 
-基于 **Zan** 原生构建的跨平台高性能 Git 核心引擎与商业级多仓库桌面工作台（`ZanGIT` GUI + `zangit-cli`）。
+基于 **Zan** 原生构建的跨平台（Windows / macOS / Linux）高性能 Git 核心引擎与商业级多仓库桌面工作台（`ZanGIT` GUI + `zangit-cli`）。
 
 核心能力：
-- **多标签架构 + 独立「仓库列表」批量中心（对标 SourceGit）**：
-  - 顶部采用文档多标签栏：首标签常驻独立 **`仓库列表 (N)`**，每个打开的仓库作为独立标签页（`[● RepoName ×]`）并自动记忆上次打开的标签会话与各自的筛选/草稿提交信息。
-  - **多仓库批量操作**：在「仓库列表」标签页支持目录递归扫描发现仓库、按名称/分支/路径搜索或粘贴本地路径回车直接开仓、自由勾选（全选 / 选脏库 / 仅脏库），一键串行执行 **批量更新（Pull）、批量推送（Push）、批量抓取（Fetch）、批量暂存提交、批量切分支、批量体检、批量清理 `.git/*.lock` 残留锁**，自动跳过无远端或锁阻塞仓库并在底部实时滚动输出台账。
+- **企业级 `DataTable` 仓库列表 + SourceGit 多标签工作台**：
+  - 顶部采用文档多标签栏：首标签常驻独立 **`仓库列表 (N)`**，每个打开的仓库作为独立标签页（`[● RepoName ×]`）并自动记忆上次打开的标签会话、折叠状态与草稿提交信息。
+  - **`Zan.Gui.DataTable` (`DataGrid<RepoSummary>`) 仓库总表**：原生支持复选框多选与表头全选、行号列、左侧冻结列（`工作台` 快捷打开/切换按钮 + `仓库名称`）、列头点击排序、一键展开 **按列筛选行（`列筛选`）**、一键按内容 **`适配列宽`**、条件高亮数值列（`变更数` > 0 自动高亮）、底部汇总行（仓库总数 + 总变更数）及保留多选态的右键菜单。
+  - **多仓库批量操作**：支持目录递归扫描发现仓库、按名称/分支/路径/远端搜索高亮或粘贴本地路径回车直接开仓、自由勾选（全选 / 选脏库 / 仅脏库），一键串行执行 **批量更新（Pull）、批量推送（Push）、批量抓取（Fetch）、批量暂存提交、批量切分支、批量贮藏、批量清理 `.git/*.lock` 残留锁**，自动跳过无远端或锁阻塞仓库并实时滚动输出台账。
+- **纯 Zan 仓库与全局配置中心（零子进程读写 `.git/config` / `~/.gitconfig` / `.gitignore`）**：
+  - 内置四分页配置中心（快捷键 `Cmd/Ctrl+,` 或工具栏「配置」）：
+    1. **仓库配置（`.git/config`）**：仓库独立身份 `user.name` / `user.email`（留空自动继承全局）、当前分支上游 `branch.<name>.remote` 与 `merge`、拉取策略 `pull.rebase`、跨平台换行符 `core.autocrlf`、`fetch.prune`、中文路径直显 `core.quotepath`、`core.filemode` 与仓库级 `http.proxy`。
+    2. **远端管理（Remotes CRUD）**：纯 Zan 零子进程新增、修改 URL、重命名（同步更新分支上游、`refs/remotes/*` 与 `packed-refs`）、删除远端及单远端定向抓取/推送；左侧引用树右键 `origin` 节点即可直接操作。
+    3. **忽略规则（`.gitignore`）**：多行实时编辑与跨平台编译产物 / 系统元数据 / IDE 预设一键追加；未暂存树右键任意文件或目录可直接按路径或 `*.ext` 后缀加入 `.gitignore`。
+    4. **全局配置（`~/.gitconfig` / Linux XDG `~/.config/git/config`）**：全局身份、`init.defaultBranch`、`pull.rebase`、`core.autocrlf`、`core.quotepath` 与全局代理。
 - **极简三栏单仓工作台 + 万级变更文件零卡顿虚拟化**：
-  - **未暂存 / 已暂存上下分栏树**：严格对齐 SourceGit 的极简顶栏（居中核心动作 `抓取 / 拉取 / 推送 / 贮藏 / 新分支`）+ 左侧导航树（`历史记录 / 本地更改 / 贮藏列表` + `本地分支 / 远程列表 / 标签列表 / 子模块列表 / 工作树列表`）+ 中间上下拆分的 **`未暂存 (N)`** 与 **`已暂存 (N)`** 面板 + 右侧双行号 Myers Diff 与多行 `TextArea` 提交框。
-  - **树形目录 ↔ 平铺列表一键切换与万级文件零子控件开销**：通过 $O(N)$ 单趟前缀差分算法（`GitFileTreeBuilder`）构建目录树或平铺列表，驱动原生非模板化 `TreeView`（`tpl == null` 视口直绘，**0 子 `Control` 实例分配**，折叠子树 $O(1)$ 跳过）及单次 `.git/index` 事务批量暂存（`StagePaths` / `UnstagePaths`）。实测 10,000 文件仓库 / 5,000 并发修改下，整窗 DOM 恒定 248 个控件，Pure-Zan `status` 耗时 ~104ms（快于官方 `git status` 的 ~193ms），实时输入过滤与整目录双击暂存毫秒级响应。
-  - **完整日常与高阶工作流**：DAG 提交图谱、提交变更文件树与单文件 Diff 过滤、Soft/Mixed/Hard Reset、Cherry-Pick、Revert、Merge、Rebase、Stash（新建/Apply/Pop/Drop/Clear/Diff）、纯 Zan 零子进程**单文件历史追溯（File History）**、逐行 **Blame**、Worktrees / Submodules 检视、贡献者统计、补丁导出（`.patch`）及操作日志。
-- **消灭 AI 时代的 Git 进程与磁盘风暴**：本地读写 100% 纯 Zan 单进程执行，远端同步与批量操作强制注入 `-c gc.auto=0 -c maintenance.auto=0` 并串行队列化，杜绝 `git-gc` / `git-repack` / `git-fsmonitor--daemon` 拖满 CPU 与硬盘；内置「哨兵」实时体检宿主机 `git*` 进程与残留锁文件。
-- **路径规范化自愈与原生皮肤系统**：内置 `GitRepository.NormalizeUserPath`（兼容 `~/` 展开、引号剥离、末尾斜杠剥离及 `.git` 目录定位）并在加载 `~/.zangit/workspace.json` 时自动剔除无效历史脏路径；通过 `ThemeSettings.Enable(app)` 直接复用 Zan 标题栏原生皮肤切换器，全界面采用 `var(--*)` 皮肤令牌适配深浅色主题。
+  - **未暂存 / 已暂存上下分栏树**：极简顶栏（居中核心动作 `抓取 / 拉取 / 推送 / 贮藏 / 新分支`）+ 左侧导航树（`历史记录 / 本地更改 / 贮藏列表` + `本地分支 / 远程列表 / 标签列表 / 子模块列表 / 工作树列表`）+ 中间上下拆分的 **`未暂存 (N)`** 与 **`已暂存 (N)`** 面板 + 右侧双行号 Myers Diff 与多行 `TextArea` 提交框。
+  - **树形目录 ↔ 平铺列表一键切换与万级文件零子控件开销**：通过 $O(N)$ 单趟前缀差分算法（`GitFileTreeBuilder`）驱动原生非模板化 `TreeView`（视口直绘，**0 子 `Control` 实例分配**）及单次 `.git/index` 事务批量暂存（`StagePaths` / `UnstagePaths`）。实测 10,000 文件仓库 / 5,000 并发修改下，整窗 DOM 控件数恒定，Pure-Zan `status` 耗时 ~104ms（快于官方 `git status` 的 ~193ms）。
+  - **脏工作区安全切分支与完整高阶工作流**：`CheckoutBranch` 内置未提交修改冲突门禁（目标分支存在差异时阻止覆盖本地修改，无冲突修改安全随切带过）；支持 DAG 提交图谱、单文件 Diff 过滤、Soft/Mixed/Hard Reset、Cherry-Pick、Revert、Merge、Rebase、Stash、纯 Zan 单文件历史追溯（File History）、逐行 Blame、Worktrees / Submodules 双击新标签打开与更新、贡献者统计及 `.patch` 补丁导出。
+- **全平台原生适配（Windows / macOS / Linux）与 AI 时代防风暴哨兵**：
+  - `GitPlatform` 统一封装三端路径规范化（Windows 盘符根 `C:\` 保护、`/`↔`\` 原生转换、`~` 与 `USERPROFILE` / `XDG_CONFIG_HOME`）、初始化平台默认项（Windows 自动写入 `filemode=false` / `symlinks=false` / `ignorecase=true`）、非阻塞打开系统文件管理器（访达 / 资源管理器 / 文件管理）与系统终端（Terminal / Windows Terminal & PowerShell / Linux 桌面终端探测），以及跨平台 `git*` 进程扫描（Windows `tasklist` CSV + POSIX `ps`）。
+  - 远端同步与批量操作强制注入 `-c gc.auto=0 -c maintenance.auto=0` 并串行队列化，首次推送无上游分支自动补 `-u <remote> <branch>`；通过 `ThemeSettings.Enable(app)` 直接复用 Zan 标题栏原生皮肤切换器。
 
 ## 编译与运行
 
@@ -22,14 +30,14 @@ bash scripts/build.sh all
 # 启动多仓库桌面 GUI（自动加载 ~/.zangit/workspace.json 与上次打开的仓库标签页）
 ./build/ZanGIT /path/to/your/repo
 
-# CLI 与批量管理示例
+# CLI 配置、远端、忽略规则与批量管理示例
 ./build/zangit-cli -C /path/to/repo status
-./build/zangit-cli -C /path/to/repo log -n 30
-./build/zangit-cli -C /path/to/repo stash list
-./build/zangit-cli -C /path/to/repo reset --mixed HEAD
+./build/zangit-cli -C /path/to/repo config --list
+./build/zangit-cli -C /path/to/repo config user.name "Your Name"
+./build/zangit-cli -C /path/to/repo remote -v
+./build/zangit-cli -C /path/to/repo ignore add "build/"
 ./build/zangit-cli batch /path/to/workspace status
 ./build/zangit-cli batch /path/to/workspace clean-locks
-./build/zangit-cli batch /path/to/workspace commit "chore: batch sync"
 ./build/zangit-cli -C /path/to/repo bench
 ```
 

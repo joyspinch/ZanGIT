@@ -146,4 +146,52 @@ PATCH_FILE="$TMP_REPO/head.patch"
 test -s "$PATCH_FILE"
 grep -q "Subject: \[PATCH\] perf: update readme on feature branch" "$PATCH_FILE"
 
+echo "=== [6] Pure-Zan Config, Remotes CRUD, .gitignore & Dirty-Worktree Safety ==="
+# 6a. Pure-Zan config get/set/unset/subsection cross-checked against official git config
+"$ZANGIT" -C "$TMP_REPO" config user.name "Zan Config Master"
+"$ZANGIT" -C "$TMP_REPO" config core.autocrlf input
+"$ZANGIT" -C "$TMP_REPO" config pull.rebase true
+[[ "$(git -C "$TMP_REPO" config --local --get user.name)" == "Zan Config Master" ]]
+[[ "$(git -C "$TMP_REPO" config --local --get core.autocrlf)" == "input" ]]
+[[ "$(git -C "$TMP_REPO" config --local --get pull.rebase)" == "true" ]]
+"$ZANGIT" -C "$TMP_REPO" config --unset pull.rebase
+if git -C "$TMP_REPO" config --local --get pull.rebase >/dev/null 2>&1; then
+  echo "FAIL: pull.rebase should have been unset" >&2
+  exit 1
+fi
+
+# 6b. Pure-Zan remote add / set-url / rename / remove cross-checked against official git remote -v
+"$ZANGIT" -C "$TMP_REPO" remote add origin "git@git.zangit.local:team/core.git"
+[[ "$(git -C "$TMP_REPO" remote get-url origin)" == "git@git.zangit.local:team/core.git" ]]
+"$ZANGIT" -C "$TMP_REPO" remote set-url origin "git@git.zangit.local:team/core-v2.git"
+[[ "$(git -C "$TMP_REPO" remote get-url origin)" == "git@git.zangit.local:team/core-v2.git" ]]
+"$ZANGIT" -C "$TMP_REPO" config branch.main.remote origin
+"$ZANGIT" -C "$TMP_REPO" config branch.main.merge refs/heads/main
+"$ZANGIT" -C "$TMP_REPO" remote rename origin upstream
+[[ "$(git -C "$TMP_REPO" remote get-url upstream)" == "git@git.zangit.local:team/core-v2.git" ]]
+[[ "$(git -C "$TMP_REPO" config --local --get branch.main.remote)" == "upstream" ]]
+"$ZANGIT" -C "$TMP_REPO" remote remove upstream
+[[ -z "$(git -C "$TMP_REPO" remote)" ]]
+
+# 6c. Pure-Zan .gitignore rule append
+"$ZANGIT" -C "$TMP_REPO" ignore add "*.cache"
+printf "cached\n" > "$TMP_REPO/build.cache"
+if "$ZANGIT" -C "$TMP_REPO" status | grep -q "build.cache"; then
+  echo "FAIL: build.cache should be ignored after ignore add" >&2
+  exit 1
+fi
+
+# 6d. Dirty-worktree checkout safety gate (must block conflicting dirty README.md, carry over non-conflicting file)
+printf "UNCOMMITTED USER WORK\n" >> "$TMP_REPO/README.md"
+if "$ZANGIT" -C "$TMP_REPO" checkout main >/dev/null 2>&1; then
+  echo "FAIL: checkout main should have blocked overwriting dirty README.md" >&2
+  exit 1
+fi
+grep -q "UNCOMMITTED USER WORK" "$TMP_REPO/README.md"
+
+"$ZANGIT" -C "$TMP_REPO" reset --hard HEAD
+printf "// non-conflicting dirty edit\n" >> "$TMP_REPO/src/main.zan"
+"$ZANGIT" -C "$TMP_REPO" checkout main
+grep -q "non-conflicting dirty edit" "$TMP_REPO/src/main.zan"
+
 echo "ALL PARITY CHECKS PASSED!"
