@@ -204,9 +204,29 @@ namespace ZanGit.Core {
                 if (st.Count == 0) {
                     return new GitBatchReportItem(repo.workDir, rName, br, true, true, "跳过（无变更）", "");
                 }
+                string effMsg = arg1 != null ? arg1.Trim() : "";
+                bool usedAi = false;
+                if (effMsg == "") {
+                    GitAiCommitConfig aiCfg = GitAiCommitConfig.Load();
+                    if (!aiCfg.IsReady() || !aiCfg.batchAiOnEmpty) {
+                        return new GitBatchReportItem(repo.workDir, rName, br, false, false, "跳过失败（提交说明为空且未启用批量 AI 生成）", "");
+                    }
+                    GitOpResult aiRes = GitAiCommitService.GenerateForRepo(repo.workDir, true);
+                    if (!aiRes.ok || aiRes.output.Trim() == "") {
+                        return new GitBatchReportItem(repo.workDir, rName, br, false, false, "AI 生成失败: " + aiRes.message, aiRes.output);
+                    }
+                    effMsg = aiRes.output.Trim();
+                    usedAi = true;
+                }
                 repo.StageAll();
-                GitOpResult cr = repo.Commit(arg1, false);
-                return new GitBatchReportItem(repo.workDir, rName, br, cr.ok, false, cr.message, cr.output);
+                GitOpResult cr = repo.Commit(effMsg, false);
+                string dispMsg = cr.message;
+                if (cr.ok && usedAi) {
+                    int nl = effMsg.IndexOf("\n");
+                    string subj = nl >= 0 ? effMsg.Substring(0, nl).Trim() : effMsg;
+                    dispMsg = cr.message + " [AI: " + subj + "]";
+                }
+                return new GitBatchReportItem(repo.workDir, rName, br, cr.ok, false, dispMsg, cr.output);
             }
 
             if (action == "checkout") {

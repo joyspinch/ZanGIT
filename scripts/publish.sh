@@ -57,6 +57,7 @@ CORE_SRCS=(
   "$ROOT/src/core/GitRepository.Ops.zan"
   "$ROOT/src/core/GitRepository.Hunk.zan"
   "$ROOT/src/core/GitAuthManager.zan"
+  "$ROOT/src/core/GitAiCommitService.zan"
   "$ROOT/src/core/GitCommercialService.zan"
   "$ROOT/src/core/GitAdvanced.zan"
   "$ROOT/src/core/GitResourceGuard.zan"

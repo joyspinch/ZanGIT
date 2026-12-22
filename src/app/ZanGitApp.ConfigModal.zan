@@ -88,7 +88,7 @@ public partial class ZanGitApp : Form {
 
         Segmented nav = new Segmented(hasRepo
             ? "仓库配置|远端管理|忽略规则"
-            : "全局配置 (~/.gitconfig)|状态颜色|认证与证书");
+            : "全局配置 (~/.gitconfig)|状态颜色|认证与证书|AI 提交助手");
         nav.name = "SegConfigPane";
         nav.Size.Set("small");
         nav.Block = true;
@@ -744,6 +744,8 @@ public partial class ZanGitApp : Form {
         // =========================================================================
         AuthPaneHandle authHandle = !hasRepo ? ZanGitApp.BuildAuthAndCertConfigPane(app, false, "") : null;
         Flex authPane = authHandle != null ? authHandle.pane : null;
+        AuthPaneHandle aiHandle = !hasRepo ? ZanGitApp.BuildAiConfigPane(app) : null;
+        Flex aiPane = aiHandle != null ? aiHandle.pane : null;
 
         if (hasRepo) {
             root.Add(repoPane);
@@ -753,15 +755,17 @@ public partial class ZanGitApp : Form {
             root.Add(globPane);
             root.Add(colorPane);
             if (authPane != null) { root.Add(authPane); }
+            if (aiPane != null) { root.Add(aiPane); }
         }
 
         Action<int> switchPane = (int idx) => {
             if (!hasRepo) {
                 int gIdx = idx;
-                if (gIdx < 0 || gIdx > 2) { gIdx = 0; }
+                if (gIdx < 0 || gIdx > 3) { gIdx = 0; }
                 globPane.SetShown(gIdx == 0);
                 colorPane.SetShown(gIdx == 1);
                 if (authPane != null) { authPane.SetShown(gIdx == 2); }
+                if (aiPane != null) { aiPane.SetShown(gIdx == 3); }
                 app.RequestRedraw();
                 return;
             }
@@ -774,7 +778,8 @@ public partial class ZanGitApp : Form {
 
         int startPane = initialPane;
         if (!hasRepo) {
-            if (initialPane == 5 || initialPane == 2) { startPane = 2; }
+            if (initialPane == 6 || initialPane == 3) { startPane = 3; }
+            else if (initialPane == 5 || initialPane == 2) { startPane = 2; }
             else if (initialPane == 4 || initialPane == 1) { startPane = 1; }
             else { startPane = 0; }
         } else if (startPane < 0 || startPane > 2) {
@@ -833,9 +838,12 @@ public partial class ZanGitApp : Form {
                     }
                 }
             } else {
-                // Save Global Config (~/.gitconfig), Status Colors & Auth/Certificates
+                // Save Global Config (~/.gitconfig), Status Colors, Auth/Certificates & AI Assistant
                 if (authHandle != null && authHandle.onSave != null) {
                     authHandle.onSave();
+                }
+                if (aiHandle != null && aiHandle.onSave != null) {
+                    aiHandle.onSave();
                 }
                 ZanGitApp.workspace.colorModified = GitWorkspaceStore.FormatHexRgb(cpMod.CurrentRgb());
                 ZanGitApp.workspace.colorAdded = GitWorkspaceStore.FormatHexRgb(cpAdd.CurrentRgb());

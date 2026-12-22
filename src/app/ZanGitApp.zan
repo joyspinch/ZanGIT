@@ -1158,7 +1158,7 @@ public partial class ZanGitApp : Form {
     static void OnUnstageAllClick() { ZanGitApp.Impl_OnUnstageAllClick(); }
     static void OnDiscardSelectedNode() { ZanGitApp.Impl_OnDiscardSelectedNode(); }
     static void OnCommitNow() { ZanGitApp.Impl_OnCommitNow(); }
-    static void OnCommitAndPush() { ZanGitApp.Impl_OnCommitAndPush(); }
+    static void OnCommitAndPush() { ZanGitApp.Impl_OnCommitAndPush(); } static void OnAiGenerateCommitMsg() { ZanGitApp.Impl_OnAiGenerateCommitMsg(); }
     static void OnRepoFetch() { ZanGitApp.Impl_OnRepoFetch(); }
     static void OnRepoPull() { ZanGitApp.Impl_OnRepoPull(); }
     static void OnRepoPush() { ZanGitApp.Impl_OnRepoPush(); }

@@ -506,6 +506,87 @@ public partial class ZanGitApp : Form {
         dlg.Show(app);
     }
 
+    static void PromptBatchCommitModal(string titleSuffix, List<string> targets) {
+        App app = ZanGitApp.ui.GetApp();
+        GitAiCommitConfig aiCfg = GitAiCommitConfig.Load();
+        bool aiReady = aiCfg.IsReady() && aiCfg.batchAiOnEmpty;
+
+        Modal dlg = new Modal("多仓库批量暂存并提交" + titleSuffix);
+        dlg.Width(480);
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col");
+
+        string descText = aiReady
+            ? ("填写统一提交说明则直接复用（不消耗 AI Token）；留空则自动为每个脏仓库独立调用 AI (" + aiCfg.model + ") 生成提交说明。")
+            : "自动跳过干净仓库与锁文件阻塞仓库。未配置 AI 模型时提交说明不能为空（配置后支持留空按仓自动生成）。";
+        Label lbl = new Label(descText);
+        lbl.AddClass("zgit-sub");
+        lbl.SetWrap(true);
+        body.Add(lbl);
+
+        string ph = aiReady
+            ? "输入统一提交说明，或留空由 AI 按仓库自动生成..."
+            : "输入统一提交说明，例如 chore: sync workspace...";
+        Input inp = new Input(ph);
+        inp.AddClass("small");
+        inp.Clearable = true;
+        body.Add(inp);
+
+        Label errLbl = new Label("");
+        errLbl.AddClass("zgit-error-hint");
+        errLbl.SetWrap(true);
+        errLbl.SetShown(false);
+        body.Add(errLbl);
+        inp.Change.Add(() => {
+            if (errLbl.Text.Get() != "") {
+                errLbl.Text = "";
+                errLbl.SetShown(false);
+                app.RequestRedraw();
+            }
+        });
+
+        Action submit = () => {
+            string val = inp.GetText().Trim();
+            if (val == "" && !aiReady) {
+                errLbl.Text = "未配置或未启用批量 AI 生成，请输入统一提交说明（或点击左下角「配置 AI...」）";
+                errLbl.SetShown(true);
+                app.RequestRedraw();
+                return;
+            }
+            dlg.Hide();
+            if (targets != null) {
+                ZanGitApp.StartStreamingBatchOnTargets(targets, "commit", val);
+            } else {
+                ZanGitApp.StartStreamingBatch("commit", val);
+            }
+        };
+
+        List<Control> acts = new List<Control>();
+        Button aiCfgBtn = new Button("配置 AI...");
+        aiCfgBtn.AddClass("small ghost");
+        aiCfgBtn.Click.Add(() => {
+            dlg.Hide();
+            ZanGitApp.ShowRepoConfigModal("", 6);
+        });
+        acts.Add(aiCfgBtn);
+
+        Button cancelBtn = new Button("取消");
+        cancelBtn.AddClass("small ghost");
+        cancelBtn.Click.Add(() => { dlg.Hide(); });
+        acts.Add(cancelBtn);
+
+        Button okBtn = new Button("批量提交");
+        okBtn.AddClass("small primary");
+        okBtn.Click.Add(submit);
+        acts.Add(okBtn);
+
+        inp.Submit.Add(submit);
+        dlg.Actions(acts);
+        dlg.Content(body);
+        dlg.Show(app);
+    }
+
     static void ShowConfirmModal(string title, string message, string okLabel, bool danger, Action onConfirm) {
         App app = ZanGitApp.ui.GetApp();
         Modal dlg = new Modal(title);

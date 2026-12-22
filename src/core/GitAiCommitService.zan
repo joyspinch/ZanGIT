@@ -1,0 +1,592 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using Zan.Json;
+using Zan.Keychain;
+using Zan.Net.External;
+using Zan.Net.Http;
+using Zan.Net.Http.Client;
+using Zan.Net.Sockets;
+
+namespace ZanGit.Core {
+    // Persisted configuration for AI Commit Message Generation (~/.zangit/ai.json + OS Keychain for API Key).
+    public class GitAiCommitConfig {
+        public const string KeychainAccount = "ai|api_key";
+
+        public bool enabled;
+        public string baseUrl;
+        public string apiKey;
+        public string model;
+        public int maxInputChars;
+        public string stylePreset;      // "zh-conv", "en-conv", "zh-plain"
+        public string customPrompt;
+        public bool autoOnEmptyCommit;
+        public bool autoSubmitAfterAi;
+        public bool batchAiOnEmpty;
+
+        public GitAiCommitConfig() {
+            this.enabled = false;
+            this.baseUrl = "https://api.openai.com/v1";
+            this.apiKey = "";
+            this.model = "gpt-4o-mini";
+            this.maxInputChars = 12000;
+            this.stylePreset = "zh-conv";
+            this.customPrompt = "";
+            this.autoOnEmptyCommit = true;
+            this.autoSubmitAfterAi = false;
+            this.batchAiOnEmpty = true;
+        }
+
+        public static string ConfigPath() {
+            return Path.Combine(Path.Combine(GitPlatform.HomeDir(), ".zangit"), "ai.json");
+        }
+
+        public bool IsReady() {
+            return this.enabled
+                && this.baseUrl != null && this.baseUrl.Trim() != ""
+                && this.model != null && this.model.Trim() != "";
+        }
+
+        public int EffectiveMaxChars() {
+            if (this.maxInputChars < 2000) { return 2000; }
+            if (this.maxInputChars > 40000) { return 40000; }
+            return this.maxInputChars;
+        }
+
+        public string ResolveCompletionsUrl() {
+            string u = this.baseUrl != null ? this.baseUrl.Trim() : "";
+            while (u.EndsWith("/")) { u = u.Substring(0, u.Length - 1); }
+            if (u == "") { return ""; }
+            if (u.ToLower().EndsWith("/chat/completions")) { return u; }
+            return u + "/chat/completions";
+        }
+
+        public static GitAiCommitConfig Load() {
+            GitAiCommitConfig cfg = new GitAiCommitConfig();
+            string path = GitAiCommitConfig.ConfigPath();
+            if (!File.Exists(path)) { return cfg; }
+            string raw = File.ReadAllText(path);
+            if (raw == null || raw.Trim() == "") { return cfg; }
+            JsonValue? root = null;
+            try { root = JsonValue.Parse(raw); } catch (Exception) { root = null; }
+            if (root == null || !root.IsObject()) { return cfg; }
+
+            JsonValue? en = root.Get("enabled");
+            if (en != null) { cfg.enabled = en.Bool(); }
+
+            JsonValue? bu = root.Get("baseUrl");
+            if (bu != null && bu.Str().Trim() != "") { cfg.baseUrl = bu.Str().Trim(); }
+
+            JsonValue? md = root.Get("model");
+            if (md != null && md.Str().Trim() != "") { cfg.model = md.Str().Trim(); }
+
+            JsonValue? mc = root.Get("maxInputChars");
+            if (mc != null && mc.Int() > 0) { cfg.maxInputChars = mc.Int(); }
+
+            JsonValue? sp = root.Get("stylePreset");
+            if (sp != null && sp.Str().Trim() != "") { cfg.stylePreset = sp.Str().Trim(); }
+
+            JsonValue? cp = root.Get("customPrompt");
+            if (cp != null) { cfg.customPrompt = cp.Str(); }
+
+            JsonValue? ae = root.Get("autoOnEmptyCommit");
+            if (ae != null) { cfg.autoOnEmptyCommit = ae.Bool(); }
+
+            JsonValue? asub = root.Get("autoSubmitAfterAi");
+            if (asub != null) { cfg.autoSubmitAfterAi = asub.Bool(); }
+
+            JsonValue? bai = root.Get("batchAiOnEmpty");
+            if (bai != null) { cfg.batchAiOnEmpty = bai.Bool(); }
+
+            Keychain kc = Keychain.Shared();
+            string kcKey = kc.TryGet(GitAuthManager.KeychainService, GitAiCommitConfig.KeychainAccount, "");
+            if (kcKey != "") {
+                cfg.apiKey = kcKey;
+            } else {
+                JsonValue? fk = root.Get("apiKeyFallback");
+                if (fk != null && fk.Str().Trim() != "") {
+                    cfg.apiKey = fk.Str().Trim();
+                }
+            }
+            return cfg;
+        }
+
+        public void Save() {
+            string path = GitAiCommitConfig.ConfigPath();
+            string? dir = Path.GetDirectoryName(path);
+            if (dir != null && dir != "") {
+                Directory.CreateDirectoryRecursive(dir);
+            }
+            string cleanKey = this.apiKey != null ? this.apiKey.Trim() : "";
+            Keychain kc = Keychain.Shared();
+            bool savedInKeychain = false;
+            if (cleanKey != "") {
+                savedInKeychain = kc.Set(GitAuthManager.KeychainService, GitAiCommitConfig.KeychainAccount, cleanKey);
+            } else {
+                kc.Delete(GitAuthManager.KeychainService, GitAiCommitConfig.KeychainAccount);
+            }
+
+            JsonValue root = JsonValue.NewObject();
+            root.PutBool("enabled", this.enabled);
+            root.PutStr("baseUrl", this.baseUrl != null ? this.baseUrl.Trim() : "");
+            root.PutStr("model", this.model != null ? this.model.Trim() : "");
+            root.PutInt("maxInputChars", this.EffectiveMaxChars());
+            root.PutStr("stylePreset", this.stylePreset != null && this.stylePreset != "" ? this.stylePreset : "zh-conv");
+            root.PutStr("customPrompt", this.customPrompt != null ? this.customPrompt.Trim() : "");
+            root.PutBool("autoOnEmptyCommit", this.autoOnEmptyCommit);
+            root.PutBool("autoSubmitAfterAi", this.autoSubmitAfterAi);
+            root.PutBool("batchAiOnEmpty", this.batchAiOnEmpty);
+            if (cleanKey != "" && !savedInKeychain) {
+                root.PutStr("apiKeyFallback", cleanKey);
+            }
+            File.WriteAllText(path, root.ToJson());
+            File.SetPermissions(path, 384);
+        }
+    }
+
+    // Batch-oriented, token-budgeted AI commit message generator using native Zan.Net HttpClient.
+    public class GitAiCommitService {
+        // Noise filter: lockfiles, generated/minified assets, and binary files are summarized by path only (zero diff tokens).
+        public static bool IsNoisyOrGeneratedPath(string path) {
+            if (path == null || path == "") { return true; }
+            string low = path.ToLower().Replace("\\", "/");
+            string name = Path.GetFileName(low);
+            if (name == "package-lock.json" || name == "yarn.lock" || name == "pnpm-lock.yaml"
+                || name == "cargo.lock" || name == "go.sum" || name == "composer.lock"
+                || name == "gemfile.lock" || name == "poetry.lock" || name == "bun.lockb"
+                || name == "bun.lock" || name == "flake.lock" || name == ".ds_store") {
+                return true;
+            }
+            if (low.EndsWith(".min.js") || low.EndsWith(".min.css") || low.EndsWith(".map")
+                || low.EndsWith(".lock") || low.EndsWith(".svg") || low.EndsWith(".pb.go")
+                || low.EndsWith(".png") || low.EndsWith(".jpg") || low.EndsWith(".jpeg")
+                || low.EndsWith(".gif") || low.EndsWith(".webp") || low.EndsWith(".ico")
+                || low.EndsWith(".icns") || low.EndsWith(".pdf") || low.EndsWith(".zip")
+                || low.EndsWith(".tar") || low.EndsWith(".gz") || low.EndsWith(".wasm")
+                || low.EndsWith(".exe") || low.EndsWith(".dll") || low.EndsWith(".so")
+                || low.EndsWith(".dylib") || low.EndsWith(".ttf") || low.EndsWith(".otf")
+                || low.EndsWith(".woff") || low.EndsWith(".woff2")) {
+                return true;
+            }
+            return false;
+        }
+
+        private static string TopLevelGroup(string relPath) {
+            if (relPath == null || relPath == "") { return "root"; }
+            string p = relPath.Replace("\\", "/");
+            int s1 = p.IndexOf("/");
+            if (s1 <= 0) { return "root"; }
+            int s2 = p.IndexOf("/", s1 + 1);
+            if (s2 > s1) { return p.Substring(0, s2); }
+            return p.Substring(0, s1);
+        }
+
+        private static int FilePriority(string path) {
+            string low = path.ToLower();
+            if (GitAiCommitService.IsNoisyOrGeneratedPath(low)) { return 3; }
+            if (low.EndsWith(".md") || low.EndsWith(".txt") || low.EndsWith(".rst")) { return 2; }
+            if (low.EndsWith(".json") || low.EndsWith(".yaml") || low.EndsWith(".yml")
+                || low.EndsWith(".toml") || low.EndsWith(".ini") || low.EndsWith(".xml")) { return 1; }
+            return 0; // core source code first
+        }
+
+        private static string BuildSystemPrompt(GitAiCommitConfig cfg) {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("You are a senior software engineer writing a concise, accurate Git commit message for a batch of staged changes. ");
+            sb.Append("Output ONLY the raw commit message text with no markdown code fences, no quotes, and no extra commentary. ");
+            if (cfg.stylePreset == "en-conv") {
+                sb.Append("Use English Conventional Commits format: `<type>(<scope>): <concise summary>` (under 72 chars). Add up to 3 short bullet points only when multiple distinct changes exist.");
+            } else if (cfg.stylePreset == "zh-plain") {
+                sb.Append("Use concise Chinese: a single crisp subject line (under 50 Chinese chars) summarizing the core change; add at most 2-3 short bullet lines only if multiple distinct modules changed.");
+            } else {
+                sb.Append("Use Chinese Conventional Commits format: `<type>(<scope>): <一句话总结核心改动>` (e.g. `feat(batch): 支持多仓库5并发批量操作`), keeping the first line under 60 chars. Add up to 3 short bullet points only when necessary.");
+            }
+            if (cfg.customPrompt != null && cfg.customPrompt.Trim() != "") {
+                sb.Append(" Additional rule: ");
+                sb.Append(cfg.customPrompt.Trim());
+            }
+            return sb.ToString();
+        }
+
+        // Collects compact diff lines (hunk headers + +/- lines only, skipping long unchanged context) under a line cap.
+        private static void AppendCompactDiff(StringBuilder sb, GitDiffFile df, int maxLines, int maxCharsBudget, out bool hitCap) {
+            hitCap = false;
+            if (df == null || df.isBinary || df.lines == null || df.lines.Count == 0) { return; }
+            string disp = (df.oldPath != null && df.oldPath != "" && df.oldPath != df.path)
+                ? (df.oldPath + " -> " + df.path)
+                : df.path;
+            sb.Append("\n--- ");
+            sb.Append(disp);
+            sb.Append(" [");
+            sb.Append(df.status);
+            sb.Append(" +");
+            sb.Append(Convert.ToString(df.added));
+            sb.Append(" -");
+            sb.Append(Convert.ToString(df.deleted));
+            sb.Append("] ---\n");
+
+            int emitted = 0;
+            int totalChanged = 0;
+            int i = 0;
+            while (i < df.lines.Count) {
+                GitDiffLine ln = df.lines[i];
+                if (ln.kind == "@" || ln.kind == "+" || ln.kind == "-") {
+                    totalChanged = totalChanged + 1;
+                    if (emitted < maxLines && sb.Length < maxCharsBudget) {
+                        string t = ln.text != null ? ln.text : "";
+                        if (t.Length > 200) { t = t.Substring(0, 200) + "..."; }
+                        if (ln.kind == "+" || ln.kind == "-") { sb.Append(ln.kind); }
+                        sb.Append(t);
+                        sb.Append("\n");
+                        emitted = emitted + 1;
+                    } else {
+                        hitCap = true;
+                    }
+                }
+                i = i + 1;
+            }
+            if (totalChanged > emitted) {
+                sb.Append("... (");
+                sb.Append(Convert.ToString(totalChanged - emitted));
+                sb.Append(" more changed lines omitted)\n");
+            }
+        }
+
+        private static List<GitStatusItem> CollectTargetStatusItems(GitRepository repo, bool includeUnstagedFallback) {
+            List<GitStatusItem> all = repo.GetStatus();
+            List<GitStatusItem> staged = new List<GitStatusItem>();
+            int i = 0;
+            while (i < all.Count) {
+                if (all[i].IsStaged()) { staged.Add(all[i]); }
+                i = i + 1;
+            }
+            if (staged.Count > 0 || !includeUnstagedFallback) {
+                return staged;
+            }
+            return all;
+        }
+
+        private static string BuildGlobalHeader(GitRepository repo, List<GitStatusItem> items) {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("Repository: ");
+            sb.Append(Path.GetFileName(repo.workDir));
+            sb.Append(" | Branch: ");
+            sb.Append(repo.currentBranch != "" ? repo.currentBranch : "-");
+            sb.Append(" | Changed files: ");
+            sb.Append(Convert.ToString(items.Count));
+            sb.Append("\n");
+
+            List<GitCommit> recent = repo.GetLog(3, "HEAD", "");
+            if (recent.Count > 0) {
+                sb.Append("Recent commit subjects:\n");
+                int r = 0;
+                while (r < recent.Count) {
+                    sb.Append("  - ");
+                    sb.Append(recent[r].summary);
+                    sb.Append("\n");
+                    r = r + 1;
+                }
+            }
+
+            sb.Append("Changed file manifest:\n");
+            int limit = items.Count < 100 ? items.Count : 100;
+            int i = 0;
+            while (i < limit) {
+                GitStatusItem it = items[i];
+                string code = it.IsStaged() ? it.indexStatus : it.worktreeStatus;
+                if (code == "" || code == " ") { code = "M"; }
+                sb.Append("  [");
+                sb.Append(code);
+                sb.Append("] ");
+                if (it.origPath != null && it.origPath != "" && it.origPath != it.path) {
+                    sb.Append(it.origPath);
+                    sb.Append(" -> ");
+                }
+                sb.Append(it.path);
+                if (GitAiCommitService.IsNoisyOrGeneratedPath(it.path)) {
+                    sb.Append(" (generated/binary, diff skipped)");
+                }
+                sb.Append("\n");
+                i = i + 1;
+            }
+            if (items.Count > limit) {
+                sb.Append("  ... (+");
+                sb.Append(Convert.ToString(items.Count - limit));
+                sb.Append(" more files)\n");
+            }
+            return sb.ToString();
+        }
+
+        // Generates a commit message for a repository's staged batch (or full worktree when batch-committing).
+        // Uses 1 single budgeted request for normal commits; auto-falls back to <=4 directory batches (Map-Reduce) on huge commits.
+        public static GitOpResult GenerateForRepo(string repoPath, bool includeUnstagedFallback) {
+            GitAiCommitConfig cfg = GitAiCommitConfig.Load();
+            if (!cfg.IsReady()) {
+                return new GitOpResult(false, "尚未配置或未启用 AI 模型（请前往「全局配置 → AI 提交助手」）", "");
+            }
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) {
+                return new GitOpResult(false, "无效 Git 仓库", "");
+            }
+            List<GitStatusItem> items = GitAiCommitService.CollectTargetStatusItems(repo, includeUnstagedFallback);
+            if (items.Count == 0) {
+                return new GitOpResult(false, includeUnstagedFallback ? "工作区无变更" : "暂存区为空，请先暂存要提交的文件", "");
+            }
+
+            bool useStagedDiff = false;
+            int si = 0;
+            while (si < items.Count) {
+                if (items[si].IsStaged()) { useStagedDiff = true; break; }
+                si = si + 1;
+            }
+
+            // Sort code files first so core logic always gets diff budget ahead of docs/configs
+            List<GitStatusItem> ordered = new List<GitStatusItem>();
+            int prio = 0;
+            while (prio <= 2) {
+                int k = 0;
+                while (k < items.Count) {
+                    if (GitAiCommitService.FilePriority(items[k].path) == prio) {
+                        ordered.Add(items[k]);
+                    }
+                    k = k + 1;
+                }
+                prio = prio + 1;
+            }
+
+            int maxChars = cfg.EffectiveMaxChars();
+            string header = GitAiCommitService.BuildGlobalHeader(repo, items);
+            string sysPrompt = GitAiCommitService.BuildSystemPrompt(cfg);
+
+            // Huge commit check: > 15 non-noisy files -> group by top-level directory into <= 4 batches (Map-Reduce)
+            if (ordered.Count > 15) {
+                GitOpResult mr = GitAiCommitService.GenerateMapReduce(cfg, repo, ordered, useStagedDiff, header, sysPrompt, maxChars);
+                if (mr.ok) { return mr; }
+            }
+
+            StringBuilder prompt = new StringBuilder();
+            prompt.Append(header);
+            prompt.Append("\nKey code diffs (compact hunks):\n");
+
+            int codeCount = ordered.Count > 0 ? ordered.Count : 1;
+            int remaining = maxChars - prompt.Length;
+            int perFileCap = remaining / (codeCount * 36);
+            if (perFileCap < 24) { perFileCap = 24; }
+            if (perFileCap > 80) { perFileCap = 80; }
+
+            int omittedFiles = 0;
+            int oi = 0;
+            while (oi < ordered.Count) {
+                if (prompt.Length >= maxChars - 120) {
+                    omittedFiles = ordered.Count - oi;
+                    break;
+                }
+                GitStatusItem st = ordered[oi];
+                bool stagedFlag = useStagedDiff && st.IsStaged();
+                GitDiffFile df = repo.GetWorktreeDiff(st.path, stagedFlag);
+                bool hitCap = false;
+                GitAiCommitService.AppendCompactDiff(prompt, df, perFileCap, maxChars - 80, out hitCap);
+                oi = oi + 1;
+            }
+            if (omittedFiles > 0) {
+                prompt.Append("\n[");
+                prompt.Append(Convert.ToString(omittedFiles));
+                prompt.Append(" additional files omitted due to token budget — refer to manifest above]\n");
+            }
+
+            return GitAiCommitService.CallChatCompletions(cfg, sysPrompt, prompt.ToString(), 256);
+        }
+
+        private static GitOpResult GenerateMapReduce(
+            GitAiCommitConfig cfg,
+            GitRepository repo,
+            List<GitStatusItem> ordered,
+            bool useStagedDiff,
+            string globalHeader,
+            string finalSysPrompt,
+            int maxChars
+        ) {
+            // Partition into at most 4 balanced module batches by top-level directory
+            List<string> batchKeys = new List<string>();
+            List<List<GitStatusItem>> batches = new List<List<GitStatusItem>>();
+            int i = 0;
+            while (i < ordered.Count) {
+                string grp = GitAiCommitService.TopLevelGroup(ordered[i].path);
+                int found = -1;
+                int b = 0;
+                while (b < batchKeys.Count) {
+                    if (batchKeys[b] == grp) { found = b; break; }
+                    b = b + 1;
+                }
+                if (found < 0 && batches.Count < 4) {
+                    batchKeys.Add(grp);
+                    List<GitStatusItem> nb = new List<GitStatusItem>();
+                    nb.Add(ordered[i]);
+                    batches.Add(nb);
+                } else {
+                    int dst = found >= 0 ? found : (batches.Count - 1);
+                    batches[dst].Add(ordered[i]);
+                }
+                i = i + 1;
+            }
+
+            if (batches.Count <= 1) {
+                return new GitOpResult(false, "single-batch", "");
+            }
+
+            StringBuilder summaries = new StringBuilder();
+            summaries.Append(globalHeader);
+            summaries.Append("\nModule batch summaries:\n");
+
+            string mapSys = "Summarize the following module's code diff batch in ONE concise line (under 40 words). Output only that one line.";
+            int bi = 0;
+            while (bi < batches.Count) {
+                List<GitStatusItem> grpItems = batches[bi];
+                StringBuilder bp = new StringBuilder();
+                bp.Append("Module: ");
+                bp.Append(batchKeys[bi]);
+                bp.Append(" (");
+                bp.Append(Convert.ToString(grpItems.Count));
+                bp.Append(" files)\n");
+                int fi = 0;
+                while (fi < grpItems.Count && bp.Length < maxChars - 120) {
+                    GitStatusItem st = grpItems[fi];
+                    GitDiffFile df = repo.GetWorktreeDiff(st.path, useStagedDiff && st.IsStaged());
+                    bool hit = false;
+                    GitAiCommitService.AppendCompactDiff(bp, df, 40, maxChars - 80, out hit);
+                    fi = fi + 1;
+                }
+                GitOpResult mRes = GitAiCommitService.CallChatCompletions(cfg, mapSys, bp.ToString(), 96);
+                if (!mRes.ok) { return mRes; }
+                summaries.Append("- [");
+                summaries.Append(batchKeys[bi]);
+                summaries.Append("] ");
+                summaries.Append(mRes.output);
+                summaries.Append("\n");
+                bi = bi + 1;
+            }
+
+            return GitAiCommitService.CallChatCompletions(cfg, finalSysPrompt, summaries.ToString(), 256);
+        }
+
+        public static GitOpResult TestConnection(GitAiCommitConfig cfg) {
+            if (cfg == null || cfg.baseUrl == null || cfg.baseUrl.Trim() == "" || cfg.model == null || cfg.model.Trim() == "") {
+                return new GitOpResult(false, "请先填写 API Base URL 和模型名称", "");
+            }
+            return GitAiCommitService.CallChatCompletions(cfg, "Reply with OK only.", "Ping", 16);
+        }
+
+        public static GitOpResult CallChatCompletions(GitAiCommitConfig cfg, string systemPrompt, string userPrompt, int maxTokens) {
+            string fullUrl = cfg.ResolveCompletionsUrl();
+            if (fullUrl == "") {
+                return new GitOpResult(false, "API Base URL 为空", "");
+            }
+            ExternalTarget target = ExternalTarget.Parse(fullUrl);
+            if (target == null) {
+                return new GitOpResult(false, "无效的 API 地址: " + fullUrl, "");
+            }
+
+            JsonValue req = JsonValue.NewObject();
+            req.PutStr("model", cfg.model.Trim());
+            req.PutDouble("temperature", 0.2);
+            req.PutInt("max_tokens", maxTokens > 0 ? maxTokens : 256);
+
+            JsonValue msgs = JsonValue.NewArray();
+            JsonValue mSys = JsonValue.NewObject();
+            mSys.PutStr("role", "system");
+            mSys.PutStr("content", systemPrompt);
+            msgs.Append(mSys);
+
+            JsonValue mUsr = JsonValue.NewObject();
+            mUsr.PutStr("role", "user");
+            mUsr.PutStr("content", userPrompt);
+            msgs.Append(mUsr);
+            req.Put("messages", msgs);
+
+            string payload = req.ToJson();
+            Socket.Initialize();
+            HttpClient client = target.IsTls()
+                ? HttpClient.CreateHttps(target.Host(), target.Port())
+                : new HttpClient(target.Host(), target.Port());
+            try {
+                client.SetTimeout(35000);
+                client.SetHeader("Content-Type", "application/json");
+                client.SetHeader("Accept", "application/json");
+                string cleanKey = cfg.apiKey != null ? cfg.apiKey.Trim() : "";
+                if (cleanKey != "") {
+                    client.SetBearerToken(cleanKey);
+                }
+                HttpResponse resp = await client.SendAsync("POST", target.RequestPath(), payload);
+                if (resp == null) {
+                    return new GitOpResult(false, "AI 接口未返回响应", "");
+                }
+                string body = resp.body != null ? resp.body : "";
+                if (resp.statusCode < 200 || resp.statusCode >= 300) {
+                    string errDetail = GitAiCommitService.ExtractApiError(body);
+                    string codeStr = Convert.ToString(resp.statusCode);
+                    string msg = "AI 请求失败 (HTTP " + codeStr + ")" + (errDetail != "" ? (": " + errDetail) : "");
+                    return new GitOpResult(false, msg, body);
+                }
+                string content = GitAiCommitService.ExtractAssistantContent(body);
+                if (content == "") {
+                    return new GitOpResult(false, "AI 响应中未解析到有效提交说明", body);
+                }
+                return new GitOpResult(true, "AI 已生成提交说明 (" + cfg.model.Trim() + ")", content);
+            } catch (Exception ex) {
+                return new GitOpResult(false, "AI 网络请求异常: " + ex.Message, ex.Message);
+            } finally {
+                client.Dispose();
+            }
+        }
+
+        private static string ExtractApiError(string body) {
+            if (body == null || body.Trim() == "") { return ""; }
+            JsonValue? root = null;
+            try { root = JsonValue.Parse(body); } catch (Exception) { root = null; }
+            if (root != null && root.IsObject()) {
+                JsonValue? err = root.Get("error");
+                if (err != null && err.IsObject()) {
+                    JsonValue? em = err.Get("message");
+                    if (em != null && em.Str() != "") { return em.Str(); }
+                }
+                JsonValue? msg = root.Get("message");
+                if (msg != null && msg.Str() != "") { return msg.Str(); }
+            }
+            string s = body.Trim();
+            return s.Length > 180 ? s.Substring(0, 180) : s;
+        }
+
+        private static string ExtractAssistantContent(string body) {
+            if (body == null || body.Trim() == "") { return ""; }
+            JsonValue? root = null;
+            try { root = JsonValue.Parse(body); } catch (Exception) { root = null; }
+            if (root == null || !root.IsObject()) { return ""; }
+            JsonValue? choices = root.Get("choices");
+            if (choices == null || !choices.IsArray() || choices.Count() == 0) { return ""; }
+            JsonValue? c0 = choices.At(0);
+            if (c0 == null || !c0.IsObject()) { return ""; }
+            JsonValue? message = c0.Get("message");
+            if (message == null || !message.IsObject()) { return ""; }
+            JsonValue? content = message.Get("content");
+            if (content == null) { return ""; }
+            return GitAiCommitService.CleanGeneratedMessage(content.Str());
+        }
+
+        private static string CleanGeneratedMessage(string raw) {
+            if (raw == null) { return ""; }
+            string s = raw.Trim();
+            // Strip optional ```...``` wrapper if a model ignores the no-fence instruction
+            if (s.StartsWith("```")) {
+                int nl = s.IndexOf("\n");
+                if (nl >= 0) { s = s.Substring(nl + 1); }
+                if (s.EndsWith("```")) { s = s.Substring(0, s.Length - 3); }
+                s = s.Trim();
+            }
+            if (s.Length >= 2 && ((s.StartsWith("\"") && s.EndsWith("\"")) || (s.StartsWith("'") && s.EndsWith("'")))) {
+                s = s.Substring(1, s.Length - 2).Trim();
+            }
+            return s;
+        }
+    }
+}

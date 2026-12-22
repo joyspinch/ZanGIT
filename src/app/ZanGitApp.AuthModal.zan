@@ -764,4 +764,193 @@ public partial class ZanGitApp : Form {
         dlg.Content(body);
         dlg.Show(app);
     }
+
+    // ---- Global AI Commit Message Assistant Config Pane (OpenAI-Compatible API) ----
+
+    static AuthPaneHandle BuildAiConfigPane(App app) {
+        GitAiCommitConfig cfg = GitAiCommitConfig.Load();
+
+        Flex aiPane = Flex.Column();
+        aiPane.AddClass("zgit-modal-col flex-1");
+        aiPane.Grow();
+
+        Label aiHdr = new Label("AI 提交助手 — 按批次摘要生成提交说明（兼容 OpenAI / DeepSeek / 通义千问 / Ollama 等 Chat Completions 接口）");
+        aiHdr.AddClass("zgit-sub strong");
+        aiPane.Add(aiHdr);
+
+        Checkbox enableChk = new Checkbox("启用 AI 提交说明生成（未启用或未配置模型时，提交说明留空将被拦截，不会误发空提交）", cfg.enabled);
+        enableChk.name = "ChkAiEnabled";
+        enableChk.AddClass("small");
+        aiPane.Add(enableChk);
+
+        Flex urlModelRow = Flex.Row();
+        urlModelRow.AddClass("zgit-modal-row");
+
+        Flex fUrl = Flex.Column();
+        fUrl.AddClass("zgit-modal-field flex-1");
+        fUrl.Grow();
+        Label lUrl = new Label("API Base URL（自动补全 /chat/completions）");
+        lUrl.AddClass("zgit-sub");
+        fUrl.Add(lUrl);
+        Input urlInp = new Input("如 https://api.openai.com/v1 或 http://localhost:11434/v1");
+        urlInp.name = "InpAiBaseUrl";
+        urlInp.AddClass("small");
+        urlInp.Clearable = true;
+        urlInp.SetText(cfg.baseUrl);
+        fUrl.Add(urlInp);
+        urlModelRow.Add(fUrl);
+
+        Flex fModel = Flex.Column();
+        fModel.AddClass("zgit-modal-field shrink-0");
+        fModel.Prefer(210, 0);
+        Label lModel = new Label("模型名称 (model)");
+        lModel.AddClass("zgit-sub");
+        fModel.Add(lModel);
+        Input modelInp = new Input("如 gpt-4o-mini / deepseek-chat");
+        modelInp.name = "InpAiModel";
+        modelInp.AddClass("small");
+        modelInp.Clearable = true;
+        modelInp.SetText(cfg.model);
+        fModel.Add(modelInp);
+        urlModelRow.Add(fModel);
+        aiPane.Add(urlModelRow);
+
+        Flex keyBudgetRow = Flex.Row();
+        keyBudgetRow.AddClass("zgit-modal-row");
+
+        Flex fKey = Flex.Column();
+        fKey.AddClass("zgit-modal-field flex-1");
+        fKey.Grow();
+        Label lKey = new Label("API Key（存入系统钥匙串 Keychain；本地 Ollama 可留空）");
+        lKey.AddClass("zgit-sub");
+        fKey.Add(lKey);
+        Input keyInp = new Input("输入 sk-... 密钥（已安全存储）");
+        keyInp.name = "InpAiApiKey";
+        keyInp.AddClass("small");
+        keyInp.password = true;
+        keyInp.SetText(cfg.apiKey);
+        fKey.Add(keyInp);
+        keyBudgetRow.Add(fKey);
+
+        Flex fBudget = Flex.Column();
+        fBudget.AddClass("zgit-modal-field shrink-0");
+        fBudget.Prefer(180, 0);
+        Label lBudget = new Label("单次 Diff 字符预算 (2000~40000)");
+        lBudget.AddClass("zgit-sub");
+        fBudget.Add(lBudget);
+        Input budgetInp = new Input("默认 12000");
+        budgetInp.name = "InpAiMaxChars";
+        budgetInp.AddClass("small");
+        budgetInp.SetText(Convert.ToString(cfg.EffectiveMaxChars()));
+        fBudget.Add(budgetInp);
+        keyBudgetRow.Add(fBudget);
+        aiPane.Add(keyBudgetRow);
+
+        Flex fStyle = Flex.Column();
+        fStyle.AddClass("zgit-modal-field");
+        Label lStyle = new Label("提交说明风格");
+        lStyle.AddClass("zgit-sub");
+        fStyle.Add(lStyle);
+        Segmented styleSeg = new Segmented("中文约定式 (feat: 中文)|英文约定式 (feat: EN)|简洁中文纯描述");
+        styleSeg.name = "SegAiStyle";
+        styleSeg.Size.Set("small");
+        styleSeg.Block = true;
+        if (cfg.stylePreset == "en-conv") { styleSeg.Select(1); }
+        else if (cfg.stylePreset == "zh-plain") { styleSeg.Select(2); }
+        else { styleSeg.Select(0); }
+        fStyle.Add(styleSeg);
+        aiPane.Add(fStyle);
+
+        Flex fPrompt = Flex.Column();
+        fPrompt.AddClass("zgit-modal-field");
+        Label lPrompt = new Label("附加提示词规则（可选，例如：必须包含需求单号前缀 / 禁止出现表情符号）");
+        lPrompt.AddClass("zgit-sub");
+        fPrompt.Add(lPrompt);
+        Input promptInp = new Input("可选: 自定义补充要求");
+        promptInp.name = "InpAiCustomPrompt";
+        promptInp.AddClass("small");
+        promptInp.Clearable = true;
+        promptInp.SetText(cfg.customPrompt);
+        fPrompt.Add(promptInp);
+        aiPane.Add(fPrompt);
+
+        Checkbox autoEmptyChk = new Checkbox("单仓提交说明留空点「提交/提交并推送」时，自动调用 AI 生成（已有注释绝不调用）", cfg.autoOnEmptyCommit);
+        autoEmptyChk.name = "ChkAiAutoEmpty";
+        autoEmptyChk.AddClass("small");
+        aiPane.Add(autoEmptyChk);
+
+        Checkbox autoSubmitChk = new Checkbox("AI 生成后直接继续提交/推送（不勾选则先填入输入框供确认，再次点击提交）", cfg.autoSubmitAfterAi);
+        autoSubmitChk.name = "ChkAiAutoSubmit";
+        autoSubmitChk.AddClass("small");
+        aiPane.Add(autoSubmitChk);
+
+        Checkbox batchAiChk = new Checkbox("多仓库批量提交时，允许留空并按仓库各自调用 AI 生成提交说明", cfg.batchAiOnEmpty);
+        batchAiChk.name = "ChkAiBatchEmpty";
+        batchAiChk.AddClass("small");
+        aiPane.Add(batchAiChk);
+
+        Flex testRow = Flex.Row();
+        testRow.AddClass("zgit-modal-row");
+        Button testBtn = new Button("测试 API 连接");
+        testBtn.name = "BtnAiTestConn";
+        testBtn.AddClass("small shrink-0");
+        Label testStatusLbl = new Label("策略: 自动过滤 lock/编译/二进制噪声；≤15 文件 1 次请求，超大变更自动按目录 ≤4 批 Map-Reduce 汇总。");
+        testStatusLbl.AddClass("zgit-sub flex-1");
+        testStatusLbl.Grow();
+        testStatusLbl.SetWrap(true);
+        testRow.Add(testBtn);
+        testRow.Add(testStatusLbl);
+        aiPane.Add(testRow);
+
+        Action<GitAiCommitConfig> collectInto = (GitAiCommitConfig dst) => {
+            dst.enabled = enableChk.IsChecked();
+            dst.baseUrl = urlInp.GetText().Trim();
+            dst.model = modelInp.GetText().Trim();
+            dst.apiKey = keyInp.GetText().Trim();
+            int parsedBudget = 12000;
+            try {
+                string bStr = budgetInp.GetText().Trim();
+                if (bStr != "") { parsedBudget = Convert.ToInt32(bStr); }
+            } catch (Exception) { parsedBudget = 12000; }
+            dst.maxInputChars = parsedBudget;
+            int stSel = styleSeg.Selected();
+            dst.stylePreset = stSel == 1 ? "en-conv" : (stSel == 2 ? "zh-plain" : "zh-conv");
+            dst.customPrompt = promptInp.GetText().Trim();
+            dst.autoOnEmptyCommit = autoEmptyChk.IsChecked();
+            dst.autoSubmitAfterAi = autoSubmitChk.IsChecked();
+            dst.batchAiOnEmpty = batchAiChk.IsChecked();
+        };
+
+        testBtn.Click.Add(() => {
+            GitAiCommitConfig probe = new GitAiCommitConfig();
+            collectInto(probe);
+            if (probe.baseUrl == "" || probe.model == "") {
+                testStatusLbl.Text = "请先填写 API Base URL 与模型名称";
+                app.RequestRedraw();
+                return;
+            }
+            testBtn.Disabled.Set(true);
+            testBtn.SetText("测试中...");
+            testStatusLbl.Text = "正在向 " + probe.ResolveCompletionsUrl() + " 发送连通性测试...";
+            app.RequestRedraw();
+            ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+                return GitAiCommitService.TestConnection(probe);
+            }, (GitOpResult tr) => {
+                testBtn.Disabled.Set(false);
+                testBtn.SetText("测试 API 连接");
+                testStatusLbl.Text = tr.ok
+                    ? ("连接成功: 模型 " + probe.model + " 响应正常 (" + tr.output + ")")
+                    : ("连接失败: " + tr.message);
+                app.RequestRedraw();
+            });
+        });
+
+        Action saveAi = () => {
+            GitAiCommitConfig next = new GitAiCommitConfig();
+            collectInto(next);
+            next.Save();
+        };
+
+        return new AuthPaneHandle(aiPane, saveAi);
+    }
 }

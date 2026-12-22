@@ -184,6 +184,7 @@ public partial class ZanGitApp : Form {
     static void SetCommitButtonsBusy(bool isBusy, bool alsoPush) {
         Button commitBtn = (Button)ZanGitApp.ui.Ctl("BtnCommitNow");
         Button pushBtn = (Button)ZanGitApp.ui.Ctl("BtnCommitPush");
+        Button aiBtn = (Button)ZanGitApp.ui.Ctl("BtnAiCommitMsg");
         if (commitBtn != null) {
             commitBtn.SetText(isBusy && !alsoPush ? "提交中..." : "提交");
             commitBtn.Disabled.Set(isBusy);
@@ -192,7 +193,86 @@ public partial class ZanGitApp : Form {
             pushBtn.SetText(isBusy && alsoPush ? "提交并推送中..." : "提交并推送");
             pushBtn.Disabled.Set(isBusy);
         }
+        if (aiBtn != null) {
+            aiBtn.Disabled.Set(isBusy);
+        }
         if (ZanGitApp.ui != null) { ZanGitApp.ui.GetApp().RequestRedraw(); }
+    }
+
+    static void SetAiButtonBusy(bool isBusy) {
+        Button aiBtn = (Button)ZanGitApp.ui.Ctl("BtnAiCommitMsg");
+        Button commitBtn = (Button)ZanGitApp.ui.Ctl("BtnCommitNow");
+        Button pushBtn = (Button)ZanGitApp.ui.Ctl("BtnCommitPush");
+        if (aiBtn != null) {
+            aiBtn.SetText(isBusy ? "AI 生成中..." : "AI 生成");
+            aiBtn.Disabled.Set(isBusy);
+        }
+        if (commitBtn != null) { commitBtn.Disabled.Set(isBusy); }
+        if (pushBtn != null) { pushBtn.Disabled.Set(isBusy); }
+        if (ZanGitApp.ui != null) { ZanGitApp.ui.GetApp().RequestRedraw(); }
+    }
+
+    static int CountStagedInSession(RepoTabSession sess) {
+        if (sess == null || !sess.loaded) { return 0; }
+        int stgCnt = 0;
+        int si = 0;
+        while (si < sess.snap.statusItems.Count) {
+            if (sess.snap.statusItems[si].IsStaged()) { stgCnt = stgCnt + 1; }
+            si = si + 1;
+        }
+        return stgCnt;
+    }
+
+    static void Impl_OnAiGenerateCommitMsg() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null || ZanGitApp.commitMsgArea == null) { return; }
+        App app = ZanGitApp.ui.GetApp();
+        if (ZanGitApp.busy) {
+            Message.Info(app, "上一操作仍在进行中，请稍候...");
+            return;
+        }
+        string existing = ZanGitApp.commitMsgArea.GetText().Trim();
+        if (existing != "") {
+            ZanGitApp.SetStatus("已有提交说明，不调用 AI 覆盖（如需重新生成请先清空输入框）", "AI Skipped");
+            Message.Info(app, "当前已有提交说明，不调用 AI 覆盖（如需重新生成请先清空）");
+            return;
+        }
+        GitAiCommitConfig aiCfg = GitAiCommitConfig.Load();
+        if (!aiCfg.IsReady()) {
+            ZanGitApp.SetStatus("尚未配置 AI 模型，请在「全局配置 → AI 提交助手」填写 API 信息", "AI Not Configured");
+            Message.Warning(app, "请先在「全局配置 → AI 提交助手」配置并启用模型");
+            ZanGitApp.ShowRepoConfigModal("", 6);
+            return;
+        }
+        if (sess.loaded && ZanGitApp.CountStagedInSession(sess) == 0) {
+            ZanGitApp.SetStatus("暂存区为空，请先暂存要提交的文件再生成说明", "Nothing staged");
+            Message.Warning(app, "暂存区为空，请先暂存要提交的文件");
+            return;
+        }
+        ZanGitApp.busy = true;
+        ZanGitApp.SetAiButtonBusy(true);
+        ZanGitApp.SetStatus("正在基于已暂存变更按批次调用 AI (" + aiCfg.model + ") 生成提交说明...", "AI Generating...");
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            return GitAiCommitService.GenerateForRepo(repoPath, false);
+        }, (GitOpResult r) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.SetAiButtonBusy(false);
+            if (!r.ok || r.output.Trim() == "") {
+                ZanGitApp.RecordOpResult("ai-commit-msg", r);
+                Message.Error(app, "AI 生成失败: " + r.message);
+                return;
+            }
+            string gen = r.output.Trim();
+            sess.draftCommitMsg = gen;
+            if (ZanGitApp.ActiveSession() == sess && ZanGitApp.commitMsgArea != null) {
+                ZanGitApp.commitMsgArea.SetText(gen);
+                ZanGitApp.UpdateSubjectCounter();
+            }
+            ZanGitApp.LogCommand("ai-commit-msg", r.message);
+            ZanGitApp.SetStatus("AI 已生成提交说明，确认后点击「提交」或「提交并推送」", "AI Ready");
+            Message.Success(app, "AI 已生成提交说明");
+        });
     }
 
     static void SetRemoteButtonsBusy(bool isBusy, string action) {
@@ -226,26 +306,56 @@ public partial class ZanGitApp : Form {
             Message.Info(app, "上一操作仍在进行中，请稍候...");
             return;
         }
-        string msg = ZanGitApp.commitMsgArea.GetText().Trim();
-        if (msg == "") {
-            ZanGitApp.SetStatus("请先在右下角输入提交信息", "Commit blocked");
-            Message.Warning(app, "请先在右下角输入提交信息");
+        bool doAmend = ZanGitApp.amendCheckbox != null && ZanGitApp.amendCheckbox.IsChecked();
+        if (!doAmend && sess.loaded && ZanGitApp.CountStagedInSession(sess) == 0) {
+            ZanGitApp.SetStatus("暂存区为空，请先暂存要提交的文件", "Nothing staged");
+            Message.Warning(app, "暂存区为空，请先暂存要提交的文件");
             return;
         }
-        bool doAmend = ZanGitApp.amendCheckbox != null && ZanGitApp.amendCheckbox.IsChecked();
-        if (!doAmend && sess.loaded) {
-            int stgCnt = 0;
-            int si = 0;
-            while (si < sess.snap.statusItems.Count) {
-                if (sess.snap.statusItems[si].IsStaged()) { stgCnt = stgCnt + 1; }
-                si = si + 1;
-            }
-            if (stgCnt == 0) {
-                ZanGitApp.SetStatus("暂存区为空，请先暂存要提交的文件", "Nothing staged");
-                Message.Warning(app, "暂存区为空，请先暂存要提交的文件");
+        string msg = ZanGitApp.commitMsgArea.GetText().Trim();
+        if (msg == "") {
+            GitAiCommitConfig aiCfg = GitAiCommitConfig.Load();
+            if (!aiCfg.IsReady() || !aiCfg.autoOnEmptyCommit) {
+                ZanGitApp.SetStatus("提交信息不能为空（请填写提交说明，或在「全局配置 → AI 提交助手」配置模型）", "Commit blocked");
+                Message.Warning(app, "请先输入提交信息（或在「全局配置 → AI 提交助手」配置模型）");
                 return;
             }
+            ZanGitApp.busy = true;
+            ZanGitApp.SetAiButtonBusy(true);
+            ZanGitApp.SetStatus("提交说明为空，正在调用 AI (" + aiCfg.model + ") 生成提交说明...", "AI Generating...");
+            string repoPathAi = sess.repoPath;
+            bool autoSubmit = aiCfg.autoSubmitAfterAi;
+            ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+                return GitAiCommitService.GenerateForRepo(repoPathAi, false);
+            }, (GitOpResult ar) => {
+                ZanGitApp.busy = false;
+                ZanGitApp.SetAiButtonBusy(false);
+                if (!ar.ok || ar.output.Trim() == "") {
+                    ZanGitApp.RecordOpResult("ai-commit-msg", ar);
+                    Message.Error(app, "AI 生成提交说明失败: " + ar.message);
+                    return;
+                }
+                string genMsg = ar.output.Trim();
+                sess.draftCommitMsg = genMsg;
+                if (ZanGitApp.ActiveSession() == sess && ZanGitApp.commitMsgArea != null) {
+                    ZanGitApp.commitMsgArea.SetText(genMsg);
+                    ZanGitApp.UpdateSubjectCounter();
+                }
+                if (autoSubmit) {
+                    ZanGitApp.ExecuteCommitPayloadAsync(sess, genMsg, doAmend, alsoPush);
+                } else {
+                    ZanGitApp.LogCommand("ai-commit-msg", ar.message);
+                    ZanGitApp.SetStatus("AI 已生成提交说明，确认无误后请再次点击「" + (alsoPush ? "提交并推送" : "提交") + "」", "AI Ready");
+                    Message.Success(app, "AI 已填入提交说明，确认后再次点击即可" + (alsoPush ? "提交并推送" : "提交"));
+                }
+            });
+            return;
         }
+        ZanGitApp.ExecuteCommitPayloadAsync(sess, msg, doAmend, alsoPush);
+    }
+
+    static void ExecuteCommitPayloadAsync(RepoTabSession sess, string msg, bool doAmend, bool alsoPush) {
+        App app = ZanGitApp.ui.GetApp();
         ZanGitApp.busy = true;
         ZanGitApp.SetCommitButtonsBusy(true, alsoPush);
         ZanGitApp.SetStatus(alsoPush ? "正在提交并推送..." : "正在提交更改...", alsoPush ? "Commit & Push..." : "Committing...");
@@ -264,9 +374,11 @@ public partial class ZanGitApp : Form {
             if (commitDone) {
                 sess.draftCommitMsg = "";
                 sess.amendChecked = false;
-                ZanGitApp.commitMsgArea.SetText("");
-                if (ZanGitApp.amendCheckbox != null) { ZanGitApp.amendCheckbox.SetChecked(false); }
-                ZanGitApp.UpdateSubjectCounter();
+                if (ZanGitApp.ActiveSession() == sess && ZanGitApp.commitMsgArea != null) {
+                    ZanGitApp.commitMsgArea.SetText("");
+                    if (ZanGitApp.amendCheckbox != null) { ZanGitApp.amendCheckbox.SetChecked(false); }
+                    ZanGitApp.UpdateSubjectCounter();
+                }
             }
             ZanGitApp.ReloadSessionAsync(sess);
             if (!r.ok && alsoPush && commitDone) {

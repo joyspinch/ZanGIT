@@ -459,6 +459,7 @@
                 <panel id="CommitAreaHost" class="flex-1" data-label="提交说明输入框"></panel>
                 <panel id="CommitFooterBar" data-label="提交底部动作栏">
                   <button id="BtnCommitPrefix" class="tiny ghost shrink-0" data-label="模板 ▾" @click="OnShowPrefixMenu"></button>
+                  <button id="BtnAiCommitMsg" class="tiny ghost shrink-0" tip="基于已暂存变更按批次 AI 生成提交说明（已有注释不覆盖）" data-label="AI 生成" @click="OnAiGenerateCommitMsg"></button>
                   <panel id="AmendHost" data-label="修补上次提交开关"></panel>
                   <label id="CommitSubjectCount" class="muted-caption shrink-0" data-label="主题 0/50"></label>
                   <label id="CommitSpacer" class="flex-1" data-label=""></label>

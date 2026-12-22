@@ -54,14 +54,7 @@ public partial class ZanGitApp : Form {
             });
             menu.AddSeparator();
             menu.AddItem("批量暂存并提交" + cntTag + "...", () => {
-                ZanGitApp.PromptSingleTextModal(
-                    "多仓库批量暂存并提交" + cntTag,
-                    "自动跳过干净仓库与锁文件阻塞仓库，仅对有修改的仓库统一提交：",
-                    "输入统一提交说明，例如 chore: sync workspace...",
-                    "",
-                    "批量提交",
-                    (string msg) => { ZanGitApp.StartStreamingBatchOnTargets(checkedPaths, "commit", msg); }
-                );
+                ZanGitApp.PromptBatchCommitModal(cntTag, checkedPaths);
             });
             menu.AddItem("批量切换分支" + cntTag + "...", () => {
                 ZanGitApp.PromptSingleTextModal(
@@ -170,14 +163,7 @@ public partial class ZanGitApp : Form {
     static void OpenBatchMoreMenu() {
         ContextMenu menu = new ContextMenu();
         menu.AddItem("批量提交修改 (Commit)...", () => {
-            ZanGitApp.PromptSingleTextModal(
-                "多仓库批量暂存并提交",
-                "自动跳过干净仓库与锁文件阻塞仓库，仅对有修改的仓库统一提交：",
-                "输入统一提交说明，例如 chore: sync workspace...",
-                "",
-                "批量提交",
-                (string msg) => { ZanGitApp.StartStreamingBatch("commit", msg); }
-            );
+            ZanGitApp.PromptBatchCommitModal("", null);
         });
         menu.AddItem("批量切换分支 (Checkout)...", () => {
             ZanGitApp.PromptSingleTextModal(
@@ -204,6 +190,7 @@ public partial class ZanGitApp : Form {
         menu.AddItem("全量刷新所有仓库状态", () => { ZanGitApp.RefreshRepoManagerListAsync(true); });
         menu.AddItem("全局 Git 配置 (~/.gitconfig)...", () => { ZanGitApp.ShowRepoConfigModal("", 0); });
         menu.AddItem("认证、令牌与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal("", 5); });
+        menu.AddItem("AI 提交助手配置...", () => { ZanGitApp.ShowRepoConfigModal("", 6); });
         menu.AddItem("文件状态颜色配置...", () => { ZanGitApp.ShowRepoConfigModal("", 4); });
         menu.AddSeparator();
         menu.AddItem("关闭全部已打开的仓库标签页", () => { ZanGitApp.CloseAllRepoTabs(); });
@@ -262,6 +249,7 @@ public partial class ZanGitApp : Form {
         menu.AddItem("编辑忽略规则 (.gitignore)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 2); });
         menu.AddSeparator();
         menu.AddItem("全局认证与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal("", 5); });
+        menu.AddItem("全局 AI 提交助手配置...", () => { ZanGitApp.ShowRepoConfigModal("", 6); });
         menu.AddItem("全局文件状态颜色配置...", () => { ZanGitApp.ShowRepoConfigModal("", 4); });
         menu.AddSeparator();
         menu.AddItem("Worktree 与子模块检视", () => { ZanGitApp.OnShowWorktrees(); });
