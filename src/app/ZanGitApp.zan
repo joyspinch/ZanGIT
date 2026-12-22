@@ -211,7 +211,9 @@ public partial class ZanGitApp : Form {
 
     static void OnLoad(Form form) {
         ZanGitApp.ui = form;
+        form.SetMinSize(980, 620);
         App app = form.GetApp();
+        app.EnableWindowStatePersistence("ZanGIT");
         ThemeSettings.Enable(app);
         Zan.Gui.Testing.UiDriver.Enable(app);
 
