@@ -116,10 +116,19 @@ public partial class ZanGitApp : Form {
             return GitRepository.Clone(url, normDir);
         }, (GitOpResult res) => {
             ZanGitApp.busy = false;
-            ZanGitApp.RecordOpResult("clone", res);
             if (res.ok) {
+                ZanGitApp.RecordOpResult("clone", res);
                 ZanGitApp.OpenOrActivateRepoTab(normDir);
                 ZanGitApp.RefreshRepoManagerListAsync(false);
+                return;
+            }
+            bool handled = ZanGitApp.TryHandleRemoteAuthFailure("clone", "", "", url, res, () => {
+                ZanGitApp.ExecuteCloneAsync(url, normDir);
+            }, (string nextUrl) => {
+                ZanGitApp.ExecuteCloneAsync(nextUrl, normDir);
+            });
+            if (!handled) {
+                ZanGitApp.RecordOpResult("clone", res);
             }
         });
     }

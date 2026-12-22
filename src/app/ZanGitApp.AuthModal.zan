@@ -1,0 +1,754 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Threading;
+using Zan.Gui;
+using Zan.Gui.Backend;
+using Zan.Gui.Widget;
+using Zan.Gui.Widgets;
+using Zan.Gui.Dialogs;
+using ZanGit.Core;
+
+public delegate void CloneUrlRetryFn(string nextUrl);
+
+public partial class ZanGitApp : Form {
+    // ---- Authentication, Personal Access Token (PAT), SSL/TLS Certificate & SSH Self-Healing UI ----
+
+    public class AuthPaneHandle {
+        public Flex pane;
+        public Action onSave;
+
+        public AuthPaneHandle(Flex p, Action s) {
+            this.pane = p;
+            this.onSave = s;
+        }
+    }
+
+    static AuthPaneHandle BuildAuthAndCertConfigPane(App app, bool hasRepo, string canonicalRepoPath) {
+        GitAuthManager auth = GitAuthManager.Load();
+        GitRepository repo = (hasRepo && canonicalRepoPath != "") ? GitRepository.Open(canonicalRepoPath) : null;
+
+        Flex authPane = Flex.Column();
+        authPane.AddClass("zgit-modal-col flex-1");
+        authPane.Grow();
+
+        // 1. HTTPS Credentials / PAT Manager
+        Label credHdr = new Label("1. HTTPS 账号与个人访问令牌 PAT（按域名自动注入请求头，不污染 .git/config，支持多仓批量同步）");
+        credHdr.AddClass("zgit-sub strong");
+        authPane.Add(credHdr);
+
+        Panel credBox = Panel.Column();
+        credBox.AddClass("zgit-modal-list-box shrink-0");
+        credBox.Prefer(0, 96);
+
+        List<GitHostCredential> credItems = auth.credentials;
+        ListView<GitHostCredential> credLv = new ListView<GitHostCredential>(AuthCredentialRow.Of);
+        credLv.Class = "zgit-list flat";
+        credLv.Prefer(0, 92);
+        credLv.WithFixedRowHeight(30);
+        credLv.EmptyText("暂无已保存的 HTTPS 凭据（在下方输入 github.com / gitlab / 内网域名与 PAT 令牌点击「保存凭据」）");
+        credLv.Bind(credItems);
+        credBox.Add(credLv);
+        authPane.Add(credBox);
+
+        Flex credEditRow = Flex.Row();
+        credEditRow.AddClass("zgit-modal-row");
+
+        Input hostInp = new Input("域名，如 github.com");
+        hostInp.name = "InpAuthHost";
+        hostInp.AddClass("small shrink-0");
+        hostInp.Prefer(164, 0);
+        hostInp.Clearable = true;
+        if (repo != null) {
+            List<GitRemoteInfo> rems = repo.GetRemotes();
+            if (rems.Count > 0 && GitAuthManager.IsHttpUrl(rems[0].url)) {
+                hostInp.SetText(GitAuthManager.NormalizeOriginKey(rems[0].url));
+            }
+        }
+
+        Input userInp = new Input("用户名 (PAT 可留空)");
+        userInp.name = "InpAuthUser";
+        userInp.AddClass("small shrink-0");
+        userInp.Prefer(148, 0);
+        userInp.Clearable = true;
+
+        Input tokenInp = new Input("输入 PAT 访问令牌或密码");
+        tokenInp.name = "InpAuthSecret";
+        tokenInp.AddClass("small flex-1");
+        tokenInp.Grow();
+        tokenInp.password = true;
+
+        Button btnSaveCred = new Button("保存凭据");
+        btnSaveCred.name = "BtnAuthSaveCred";
+        btnSaveCred.AddClass("small primary shrink-0");
+
+        Button btnDelCred = new Button("删除");
+        btnDelCred.name = "BtnAuthDelCred";
+        btnDelCred.AddClass("small ghost shrink-0");
+
+        credEditRow.Add(hostInp);
+        credEditRow.Add(userInp);
+        credEditRow.Add(tokenInp);
+        credEditRow.Add(btnSaveCred);
+        credEditRow.Add(btnDelCred);
+        authPane.Add(credEditRow);
+
+        Label authFeedbackLbl = new Label("提示: GitHub / GitLab / Gitee 建议使用 Personal Access Token (PAT)，留空用户名即可自动识别。");
+        authFeedbackLbl.AddClass("zgit-sub");
+
+        credLv.OnSelect(() => {
+            int idx = credLv.SelectedIndex();
+            if (idx >= 0 && idx < credItems.Count) {
+                hostInp.SetText(credItems[idx].origin);
+                userInp.SetText(credItems[idx].username);
+                tokenInp.SetText(credItems[idx].secret);
+            }
+        });
+
+        btnSaveCred.Click.Add(() => {
+            string hRaw = hostInp.GetText().Trim();
+            string sec = tokenInp.GetText().Trim();
+            string normOrig = GitAuthManager.NormalizeOriginKey(hRaw);
+            if (normOrig == "" || sec == "") {
+                authFeedbackLbl.Text = "请填写有效的远端域名与访问令牌/密码";
+                app.RequestRedraw();
+                return;
+            }
+            auth.SetCredential(normOrig, userInp.GetText().Trim(), sec);
+            auth.Save();
+            hostInp.SetText(normOrig);
+            tokenInp.SetText("");
+            credLv.Bind(auth.credentials);
+            authFeedbackLbl.Text = "已加密保存「" + normOrig + "」的访问凭据";
+            app.RequestRedraw();
+        });
+
+        btnDelCred.Click.Add(() => {
+            int idx = credLv.SelectedIndex();
+            string target = (idx >= 0 && idx < credItems.Count) ? credItems[idx].origin : hostInp.GetText().Trim();
+            if (target != "" && auth.RemoveCredential(target)) {
+                auth.Save();
+                credLv.Bind(auth.credentials);
+                authFeedbackLbl.Text = "已移除凭据: " + GitAuthManager.NormalizeOriginKey(target);
+            } else {
+                authFeedbackLbl.Text = "请先在列表中选中要删除的凭据";
+            }
+            app.RequestRedraw();
+        });
+
+        // 2. SSL / TLS Certificate & Corporate CA Bundle
+        Label sslHdr = new Label("2. SSL / TLS 证书校验与自签名信任（解决内网 GitLab 自签证书、企业安全网关代理证书报错）");
+        sslHdr.AddClass("zgit-sub strong");
+        authPane.Add(sslHdr);
+
+        Flex caRow = Flex.Row();
+        caRow.AddClass("zgit-modal-row");
+        Input caInp = new Input("可选: 企业自定义 CA 根证书文件路径 (.pem / .crt) — 留空使用默认根证书库");
+        caInp.name = "InpCustomCaPath";
+        caInp.AddClass("small flex-1");
+        caInp.Grow();
+        caInp.Clearable = true;
+        caInp.SetText(auth.customCaCertPath);
+        caRow.Add(caInp);
+
+        Button btnPickCa = new Button("选择证书...");
+        btnPickCa.AddClass("small shrink-0");
+        btnPickCa.Click.Add(() => {
+            FileDialogOptions opts = new FileDialogOptions();
+            opts.Title = "选择 CA 根证书文件 (.pem / .crt / .cer)";
+            FileDialog.OpenFile(opts, (FileDialogResult res) => {
+                if (res != null && res.Ok && res.Path != null && res.Path != "") {
+                    caInp.SetText(res.Path);
+                    app.RequestRedraw();
+                }
+            });
+        });
+        caRow.Add(btnPickCa);
+        authPane.Add(caRow);
+
+        Flex trustHostRow = Flex.Row();
+        trustHostRow.AddClass("zgit-modal-row");
+
+        StringBuilder trustedSummary = new StringBuilder();
+        int ti = 0;
+        while (ti < auth.trustedSslOrigins.Count) {
+            if (ti > 0) { trustedSummary.Append(", "); }
+            trustedSummary.Append(auth.trustedSslOrigins[ti]);
+            ti = ti + 1;
+        }
+        Input trustHostsInp = new Input("豁免自签 SSL 证书校验的域名（多个用逗号分隔，如 git.internal.corp:8443）");
+        trustHostsInp.name = "InpTrustedSslHosts";
+        trustHostsInp.AddClass("small flex-1");
+        trustHostsInp.Grow();
+        trustHostsInp.Clearable = true;
+        trustHostsInp.SetText(trustedSummary.ToString());
+        trustHostRow.Add(trustHostsInp);
+        authPane.Add(trustHostRow);
+
+        Checkbox repoSkipSslChk = null;
+        if (repo != null) {
+            bool curSkip = repo.GetLocalConfig("http", "", "sslverify").ToLower() == "false";
+            repoSkipSslChk = new Checkbox("当前仓库跳过 SSL 证书校验 (.git/config http.sslVerify = false，仅建议内网自签仓库开启)", curSkip);
+            repoSkipSslChk.AddClass("small");
+            authPane.Add(repoSkipSslChk);
+        }
+
+        Checkbox winSchannelChk = null;
+        if (GitPlatform.IsWindows()) {
+            winSchannelChk = new Checkbox("使用 Windows 系统原生根证书库 (http.sslBackend = schannel，自动信任系统导入的企业证书)", auth.useNativeOsSslBackend);
+            winSchannelChk.AddClass("small");
+            authPane.Add(winSchannelChk);
+        }
+
+        // 3. SSH Key & Host Fingerprint Policy
+        Label sshHdr = new Label("3. SSH 私钥与主机指纹（解决 Permission denied (publickey) 及首次连接 Host key 阻塞）");
+        sshHdr.AddClass("zgit-sub strong");
+        authPane.Add(sshHdr);
+
+        Flex sshRow = Flex.Row();
+        sshRow.AddClass("zgit-modal-row");
+
+        string initSshKey = repo != null ? repo.GetLocalConfig("zangit", "", "sshkey") : "";
+        if (initSshKey == "") { initSshKey = auth.defaultSshKeyPath; }
+        if (initSshKey == "") {
+            List<string> foundKeys = GitAuthManager.DiscoverSshPrivateKeys();
+            if (foundKeys.Count > 0) { initSshKey = foundKeys[0]; }
+        }
+
+        Input sshKeyInp = new Input("SSH 私钥路径，如 ~/.ssh/id_ed25519（留空使用系统 ssh 默认配置）");
+        sshKeyInp.name = "InpSshKeyPath";
+        sshKeyInp.AddClass("small flex-1");
+        sshKeyInp.Grow();
+        sshKeyInp.Clearable = true;
+        sshKeyInp.SetText(initSshKey);
+        sshRow.Add(sshKeyInp);
+
+        Button btnPickSsh = new Button("浏览...");
+        btnPickSsh.AddClass("small shrink-0");
+        btnPickSsh.Click.Add(() => {
+            FileDialogOptions opts = new FileDialogOptions();
+            opts.Title = "选择 SSH 私钥文件";
+            opts.InitialDirectory = Path.Combine(GitPlatform.HomeDir(), ".ssh");
+            FileDialog.OpenFile(opts, (FileDialogResult res) => {
+                if (res != null && res.Ok && res.Path != null && res.Path != "") {
+                    sshKeyInp.SetText(res.Path);
+                    app.RequestRedraw();
+                }
+            });
+        });
+        sshRow.Add(btnPickSsh);
+
+        Button btnCopyPub = new Button("复制公钥");
+        btnCopyPub.AddClass("small ghost shrink-0");
+        btnCopyPub.Tip = "复制对应的 .pub 公钥内容到剪贴板，粘贴至 GitHub / GitLab SSH Keys";
+        btnCopyPub.Click.Add(() => {
+            string pub = GitAuthManager.ReadPublicKeyForPrivate(GitRepository.NormalizeUserPath(sshKeyInp.GetText().Trim()));
+            if (pub != "") {
+                Clipboard.SetText(pub);
+                authFeedbackLbl.Text = "已复制 SSH 公钥 (.pub) 到剪贴板，可直接粘贴到 Git 托管平台设置页";
+            } else {
+                authFeedbackLbl.Text = "未找到对应的 .pub 公钥文件，可点击右侧「生成密钥」一键创建";
+            }
+            app.RequestRedraw();
+        });
+        sshRow.Add(btnCopyPub);
+
+        Button btnGenSsh = new Button("生成密钥");
+        btnGenSsh.AddClass("small ghost shrink-0");
+        btnGenSsh.Tip = "一键生成无口令阻塞的 ED25519 SSH 密钥对并自动复制公钥";
+        btnGenSsh.Click.Add(() => {
+            string email = GitConfig.Get(GitPlatform.GlobalGitConfigPath(), "user", "", "email");
+            string privOut = "";
+            string pubOut = "";
+            GitOpResult gr = GitAuthManager.GenerateEd25519SshKey(email, out privOut, out pubOut);
+            if (gr.ok) {
+                sshKeyInp.SetText(privOut);
+                if (pubOut != "") { Clipboard.SetText(pubOut); }
+                authFeedbackLbl.Text = gr.message + "（公钥已自动复制到剪贴板）";
+            } else {
+                authFeedbackLbl.Text = gr.message;
+            }
+            app.RequestRedraw();
+        });
+        sshRow.Add(btnGenSsh);
+        authPane.Add(sshRow);
+
+        Checkbox autoAcceptSshChk = new Checkbox("首次连接新 SSH 主机自动接受公钥指纹 (StrictHostKeyChecking=accept-new，仍拦截异常篡改)", auth.autoAcceptNewSshHost);
+        autoAcceptSshChk.AddClass("small");
+        authPane.Add(autoAcceptSshChk);
+
+        authPane.Add(authFeedbackLbl);
+
+        Action saveAuth = () => {
+            // Save any unsaved host+secret typed directly into the input boxes before clicking main Save
+            string pendingHost = hostInp.GetText().Trim();
+            string pendingSec = tokenInp.GetText().Trim();
+            if (pendingHost != "" && pendingSec != "") {
+                auth.SetCredential(pendingHost, userInp.GetText().Trim(), pendingSec);
+            }
+
+            string rawCa = caInp.GetText().Trim();
+            auth.customCaCertPath = rawCa != "" ? GitRepository.NormalizeUserPath(rawCa) : "";
+            if (winSchannelChk != null) {
+                auth.useNativeOsSslBackend = winSchannelChk.IsChecked();
+            }
+            auth.autoAcceptNewSshHost = autoAcceptSshChk.IsChecked();
+
+            string rawSsh = sshKeyInp.GetText().Trim();
+            string normSsh = rawSsh != "" ? GitRepository.NormalizeUserPath(rawSsh) : "";
+            auth.defaultSshKeyPath = normSsh;
+
+            auth.trustedSslOrigins.Clear();
+            string rawTrusted = trustHostsInp.GetText().Trim();
+            if (rawTrusted != "") {
+                List<string> parts = rawTrusted.Split(",");
+                int pi = 0;
+                while (pi < parts.Count) {
+                    string orig = GitAuthManager.NormalizeOriginKey(parts[pi]);
+                    if (orig != "" && !auth.IsSslOriginTrusted(orig)) {
+                        auth.trustedSslOrigins.Add(orig);
+                    }
+                    pi = pi + 1;
+                }
+            }
+            auth.Save();
+
+            if (hasRepo && canonicalRepoPath != "") {
+                GitRepository fresh = GitRepository.Open(canonicalRepoPath);
+                if (fresh != null) {
+                    if (repoSkipSslChk != null) {
+                        fresh.SetLocalConfig("http", "", "sslVerify", repoSkipSslChk.IsChecked() ? "false" : "");
+                    }
+                    if (normSsh != "") {
+                        fresh.SetLocalConfig("zangit", "", "sshKey", normSsh);
+                    } else {
+                        fresh.SetLocalConfig("zangit", "", "sshKey", "");
+                    }
+                }
+            }
+        };
+
+        return new AuthPaneHandle(authPane, saveAuth);
+    }
+
+    // ---- Interactive Self-Healing Recovery Modal on Clone / Fetch / Pull / Push Failure ----
+
+    static bool TryHandleRemoteAuthFailure(
+        string opName,
+        string repoPath,
+        string remoteName,
+        string remoteUrl,
+        GitOpResult failedRes,
+        Action retryAction,
+        CloneUrlRetryFn cloneRetryWithNewUrl
+    ) {
+        if (failedRes == null || failedRes.ok) { return false; }
+        GitAuthDiagnosis diag = GitAuthManager.DiagnoseError(failedRes.output, remoteUrl);
+        if (!diag.IsAuthOrCertIssue()) { return false; }
+
+        ZanGitApp.LogCommand(opName, "AUTH/CERT DIAG [" + diag.kind + "] " + diag.title);
+        ZanGitApp.SetStatus(diag.title + " — 请在弹出的修复向导中一键处理并重试", diag.kind);
+
+        if (diag.kind == "https-auth") {
+            ZanGitApp.ShowHttpsAuthRecoveryModal(diag, repoPath, remoteName, retryAction, cloneRetryWithNewUrl);
+            return true;
+        }
+        if (diag.kind == "ssl-cert") {
+            ZanGitApp.ShowSslCertRecoveryModal(diag, repoPath, retryAction);
+            return true;
+        }
+        if (diag.kind == "ssh-hostkey") {
+            ZanGitApp.ShowSshHostKeyRecoveryModal(diag, retryAction);
+            return true;
+        }
+        if (diag.kind == "ssh-auth") {
+            ZanGitApp.ShowSshKeyRecoveryModal(diag, repoPath, remoteName, retryAction, cloneRetryWithNewUrl);
+            return true;
+        }
+        return false;
+    }
+
+    private static void ShowHttpsAuthRecoveryModal(
+        GitAuthDiagnosis diag,
+        string repoPath,
+        string remoteName,
+        Action retryAction,
+        CloneUrlRetryFn cloneRetryWithNewUrl
+    ) {
+        App app = ZanGitApp.ui.GetApp();
+        GitAuthManager auth = GitAuthManager.Load();
+        string orig = diag.origin != "" ? diag.origin : GitAuthManager.NormalizeOriginKey(diag.remoteUrl);
+        GitHostCredential existing = auth.FindCredential(orig);
+
+        Modal dlg = new Modal(diag.title);
+        dlg.Width(520);
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col");
+
+        Label sumLbl = new Label(diag.summary);
+        sumLbl.AddClass("zgit-title");
+        sumLbl.SetWrap(true);
+        body.Add(sumLbl);
+
+        Flex fOrig = Flex.Column();
+        fOrig.AddClass("zgit-modal-field");
+        Label lOrig = new Label("目标域名 (保存后同域名下所有仓库与批量任务自动共享)");
+        lOrig.AddClass("zgit-sub");
+        fOrig.Add(lOrig);
+        Input origInp = new Input("如 github.com");
+        origInp.AddClass("small");
+        origInp.SetText(orig);
+        fOrig.Add(origInp);
+        body.Add(fOrig);
+
+        Flex fUser = Flex.Column();
+        fUser.AddClass("zgit-modal-field");
+        Label lUser = new Label("用户名（使用 GitHub / GitLab PAT 个人访问令牌时可留空）");
+        lUser.AddClass("zgit-sub");
+        fUser.Add(lUser);
+        Input userInp = new Input("可选: Git 账号用户名");
+        userInp.AddClass("small");
+        userInp.Clearable = true;
+        if (existing != null && existing.username != "") { userInp.SetText(existing.username); }
+        fUser.Add(userInp);
+        body.Add(fUser);
+
+        Flex fSec = Flex.Column();
+        fSec.AddClass("zgit-modal-field");
+        Label lSec = new Label("个人访问令牌 (Personal Access Token) 或密码");
+        lSec.AddClass("zgit-sub");
+        fSec.Add(lSec);
+        Input secInp = new Input("粘贴 ghp_... / glpat-... 访问令牌或密码");
+        secInp.AddClass("small");
+        secInp.password = true;
+        fSec.Add(secInp);
+        body.Add(fSec);
+
+        Label rawLbl = new Label("原始响应: " + ZanGitStyle.SanitizeLine(diag.rawDetail));
+        rawLbl.AddClass("zgit-sub");
+        rawLbl.SetWrap(true);
+        body.Add(rawLbl);
+
+        List<Control> acts = new List<Control>();
+        Button cancelBtn = new Button("取消");
+        cancelBtn.AddClass("small ghost");
+        cancelBtn.Click.Add(() => { dlg.Hide(); });
+        acts.Add(cancelBtn);
+
+        string sshAlt = GitAuthManager.ConvertUrlProtocol(diag.remoteUrl);
+        if (sshAlt != "" && sshAlt != diag.remoteUrl && GitAuthManager.IsSshUrl(sshAlt)) {
+            Button toSshBtn = new Button("改用 SSH 地址连接");
+            toSshBtn.AddClass("small ghost");
+            toSshBtn.Click.Add(() => {
+                dlg.Hide();
+                if (repoPath != "" && remoteName != "") {
+                    GitRepository r = GitRepository.Open(repoPath);
+                    if (r != null) { r.SetRemoteUrl(remoteName, sshAlt); }
+                    if (retryAction != null) { retryAction(); }
+                } else if (cloneRetryWithNewUrl != null) {
+                    cloneRetryWithNewUrl(sshAlt);
+                }
+            });
+            acts.Add(toSshBtn);
+        }
+
+        Button okBtn = new Button("保存凭据并立即重试");
+        okBtn.AddClass("small primary");
+        Action doConfirm = () => {
+            string sec = secInp.GetText().Trim();
+            string targetOrig = GitAuthManager.NormalizeOriginKey(origInp.GetText().Trim());
+            if (targetOrig == "" || sec == "") {
+                secInp.errMsg = "请输入有效的访问令牌或密码";
+                app.RequestRedraw();
+                return;
+            }
+            GitAuthManager fresh = GitAuthManager.Load();
+            fresh.SetCredential(targetOrig, userInp.GetText().Trim(), sec);
+            fresh.Save();
+            dlg.Hide();
+            if (retryAction != null) { retryAction(); }
+        };
+        okBtn.Click.Add(doConfirm);
+        secInp.Submit.Add(doConfirm);
+        acts.Add(okBtn);
+
+        dlg.Actions(acts);
+        dlg.Content(body);
+        dlg.Show(app);
+    }
+
+    private static void ShowSslCertRecoveryModal(GitAuthDiagnosis diag, string repoPath, Action retryAction) {
+        App app = ZanGitApp.ui.GetApp();
+        string orig = diag.origin != "" ? diag.origin : GitAuthManager.NormalizeOriginKey(diag.remoteUrl);
+
+        Modal dlg = new Modal(diag.title);
+        dlg.Width(540);
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col");
+
+        Label sumLbl = new Label(diag.summary);
+        sumLbl.AddClass("zgit-title");
+        sumLbl.SetWrap(true);
+        body.Add(sumLbl);
+
+        Label scopeNote = new Label("安全建议: 选择「仅信任此域名」只会对 " + (orig != "" ? orig : "当前仓库") + " 豁免证书校验，不会降低其他公网仓库的 TLS 安全性；若有企业根证书也可导入 .pem/.crt。");
+        scopeNote.AddClass("zgit-sub");
+        scopeNote.SetWrap(true);
+        body.Add(scopeNote);
+
+        Label rawLbl = new Label("证书详情: " + ZanGitStyle.SanitizeLine(diag.rawDetail));
+        rawLbl.AddClass("zgit-sub");
+        rawLbl.SetWrap(true);
+        body.Add(rawLbl);
+
+        List<Control> acts = new List<Control>();
+        Button cancelBtn = new Button("取消");
+        cancelBtn.AddClass("small ghost");
+        cancelBtn.Click.Add(() => { dlg.Hide(); });
+        acts.Add(cancelBtn);
+
+        Button pickCaBtn = new Button("导入企业根证书 (.pem)...");
+        pickCaBtn.AddClass("small ghost");
+        pickCaBtn.Click.Add(() => {
+            FileDialogOptions opts = new FileDialogOptions();
+            opts.Title = "选择企业 CA 根证书 (.pem / .crt)";
+            FileDialog.OpenFile(opts, (FileDialogResult res) => {
+                if (res != null && res.Ok && res.Path != null && res.Path != "") {
+                    GitAuthManager fresh = GitAuthManager.Load();
+                    fresh.customCaCertPath = res.Path;
+                    fresh.Save();
+                    dlg.Hide();
+                    if (retryAction != null) { retryAction(); }
+                }
+            });
+        });
+        acts.Add(pickCaBtn);
+
+        if (GitPlatform.IsWindows()) {
+            Button schannelBtn = new Button("改用系统证书库并重试");
+            schannelBtn.AddClass("small ghost");
+            schannelBtn.Click.Add(() => {
+                GitAuthManager fresh = GitAuthManager.Load();
+                fresh.useNativeOsSslBackend = true;
+                fresh.Save();
+                dlg.Hide();
+                if (retryAction != null) { retryAction(); }
+            });
+            acts.Add(schannelBtn);
+        }
+
+        Button trustBtn = new Button(orig != "" ? "仅信任此域名并立即重试" : "此仓库跳过证书校验并重试");
+        trustBtn.AddClass("small primary");
+        trustBtn.Click.Add(() => {
+            GitAuthManager fresh = GitAuthManager.Load();
+            if (orig != "") {
+                fresh.TrustSslOrigin(orig);
+                fresh.Save();
+            } else if (repoPath != "") {
+                GitRepository r = GitRepository.Open(repoPath);
+                if (r != null) { r.SetLocalConfig("http", "", "sslVerify", "false"); }
+            }
+            dlg.Hide();
+            if (retryAction != null) { retryAction(); }
+        });
+        acts.Add(trustBtn);
+
+        dlg.Actions(acts);
+        dlg.Content(body);
+        dlg.Show(app);
+    }
+
+    private static void ShowSshHostKeyRecoveryModal(GitAuthDiagnosis diag, Action retryAction) {
+        App app = ZanGitApp.ui.GetApp();
+        Modal dlg = new Modal(diag.title);
+        dlg.Width(520);
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col");
+
+        Label sumLbl = new Label(diag.summary);
+        sumLbl.AddClass("zgit-title");
+        sumLbl.SetWrap(true);
+        body.Add(sumLbl);
+
+        Label rawLbl = new Label("SSH 诊断: " + ZanGitStyle.SanitizeLine(diag.rawDetail));
+        rawLbl.AddClass("zgit-sub");
+        rawLbl.SetWrap(true);
+        body.Add(rawLbl);
+
+        List<Control> acts = new List<Control>();
+        Button cancelBtn = new Button("取消");
+        cancelBtn.AddClass("small ghost");
+        cancelBtn.Click.Add(() => { dlg.Hide(); });
+        acts.Add(cancelBtn);
+
+        string okText = diag.hostKeyChanged ? "更新旧指纹并立即重试" : "信任此主机指纹并重试";
+        Button trustBtn = new Button(okText);
+        trustBtn.AddClass(diag.hostKeyChanged ? "small error" : "small primary");
+        trustBtn.Click.Add(() => {
+            dlg.Hide();
+            string host = diag.host;
+            int port = diag.sshPort;
+            bool rmOld = diag.hostKeyChanged;
+            ZanGitApp.SetStatus("正在扫描并更新 SSH 主机公钥: " + host + " ...", "SSH Keyscan...");
+            ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+                return GitAuthManager.TrustSshHostKey(host, port, rmOld);
+            }, (GitOpResult res) => {
+                ZanGitApp.RecordOpResult("ssh-trust-host", res);
+                if (res.ok && retryAction != null) { retryAction(); }
+            });
+        });
+        acts.Add(trustBtn);
+
+        dlg.Actions(acts);
+        dlg.Content(body);
+        dlg.Show(app);
+    }
+
+    private static void ShowSshKeyRecoveryModal(
+        GitAuthDiagnosis diag,
+        string repoPath,
+        string remoteName,
+        Action retryAction,
+        CloneUrlRetryFn cloneRetryWithNewUrl
+    ) {
+        App app = ZanGitApp.ui.GetApp();
+        GitAuthManager auth = GitAuthManager.Load();
+
+        Modal dlg = new Modal(diag.title);
+        dlg.Width(540);
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col");
+
+        Label sumLbl = new Label(diag.summary);
+        sumLbl.AddClass("zgit-title");
+        sumLbl.SetWrap(true);
+        body.Add(sumLbl);
+
+        string initKey = auth.defaultSshKeyPath;
+        if (repoPath != "") {
+            GitRepository r = GitRepository.Open(repoPath);
+            if (r != null) {
+                string rk = r.GetLocalConfig("zangit", "", "sshkey");
+                if (rk != "") { initKey = rk; }
+            }
+        }
+        if (initKey == "") {
+            List<string> found = GitAuthManager.DiscoverSshPrivateKeys();
+            if (found.Count > 0) { initKey = found[0]; }
+        }
+
+        Flex keyRow = Flex.Row();
+        keyRow.AddClass("zgit-modal-row");
+        Input keyInp = new Input("选择本地 SSH 私钥，如 ~/.ssh/id_ed25519");
+        keyInp.AddClass("small flex-1");
+        keyInp.Grow();
+        keyInp.SetText(initKey);
+        keyRow.Add(keyInp);
+
+        Button pickBtn = new Button("选择私钥...");
+        pickBtn.AddClass("small shrink-0");
+        pickBtn.Click.Add(() => {
+            FileDialogOptions opts = new FileDialogOptions();
+            opts.Title = "选择 SSH 私钥文件";
+            opts.InitialDirectory = Path.Combine(GitPlatform.HomeDir(), ".ssh");
+            FileDialog.OpenFile(opts, (FileDialogResult res) => {
+                if (res != null && res.Ok && res.Path != null && res.Path != "") {
+                    keyInp.SetText(res.Path);
+                    app.RequestRedraw();
+                }
+            });
+        });
+        keyRow.Add(pickBtn);
+        body.Add(keyRow);
+
+        Label statusTip = new Label("提示: 可点击下方「复制公钥」或「生成新密钥」，将公钥添加到 Git 平台的 SSH Keys 后点重试；也可直接改用 HTTPS 连接。");
+        statusTip.AddClass("zgit-sub");
+        statusTip.SetWrap(true);
+        body.Add(statusTip);
+
+        Flex utilRow = Flex.Row();
+        utilRow.AddClass("zgit-modal-row");
+        Button copyPubBtn = new Button("复制对应公钥 (.pub)");
+        copyPubBtn.AddClass("tiny ghost shrink-0");
+        copyPubBtn.Click.Add(() => {
+            string pub = GitAuthManager.ReadPublicKeyForPrivate(GitRepository.NormalizeUserPath(keyInp.GetText().Trim()));
+            if (pub != "") {
+                Clipboard.SetText(pub);
+                statusTip.Text = "已复制公钥 (.pub) 到剪贴板！请粘贴到远端平台 SSH Keys 设置页后再点击重试。";
+            } else {
+                statusTip.Text = "未找到对应的 .pub 公钥文件，可点击「生成 ED25519 新密钥」创建。";
+            }
+            app.RequestRedraw();
+        });
+        utilRow.Add(copyPubBtn);
+
+        Button genBtn = new Button("生成 ED25519 新密钥并复制公钥");
+        genBtn.AddClass("tiny ghost shrink-0");
+        genBtn.Click.Add(() => {
+            string email = GitConfig.Get(GitPlatform.GlobalGitConfigPath(), "user", "", "email");
+            string privOut = "";
+            string pubOut = "";
+            GitOpResult gr = GitAuthManager.GenerateEd25519SshKey(email, out privOut, out pubOut);
+            if (gr.ok) {
+                keyInp.SetText(privOut);
+                if (pubOut != "") { Clipboard.SetText(pubOut); }
+                statusTip.Text = "已生成密钥并复制公钥到剪贴板！请添加到远端平台 SSH Keys 后点击重试。";
+            } else {
+                statusTip.Text = gr.message;
+            }
+            app.RequestRedraw();
+        });
+        utilRow.Add(genBtn);
+        body.Add(utilRow);
+
+        List<Control> acts = new List<Control>();
+        Button cancelBtn = new Button("取消");
+        cancelBtn.AddClass("small ghost");
+        cancelBtn.Click.Add(() => { dlg.Hide(); });
+        acts.Add(cancelBtn);
+
+        string httpsAlt = GitAuthManager.ConvertUrlProtocol(diag.remoteUrl);
+        if (httpsAlt != "" && httpsAlt != diag.remoteUrl && GitAuthManager.IsHttpUrl(httpsAlt)) {
+            Button toHttpsBtn = new Button("切换为 HTTPS 地址并重试");
+            toHttpsBtn.AddClass("small ghost");
+            toHttpsBtn.Click.Add(() => {
+                dlg.Hide();
+                if (repoPath != "" && remoteName != "") {
+                    GitRepository r = GitRepository.Open(repoPath);
+                    if (r != null) { r.SetRemoteUrl(remoteName, httpsAlt); }
+                    if (retryAction != null) { retryAction(); }
+                } else if (cloneRetryWithNewUrl != null) {
+                    cloneRetryWithNewUrl(httpsAlt);
+                }
+            });
+            acts.Add(toHttpsBtn);
+        }
+
+        Button retryBtn = new Button("应用此私钥并重试");
+        retryBtn.AddClass("small primary");
+        retryBtn.Click.Add(() => {
+            string chosen = GitRepository.NormalizeUserPath(keyInp.GetText().Trim());
+            if (chosen != "") {
+                GitAuthManager fresh = GitAuthManager.Load();
+                fresh.defaultSshKeyPath = chosen;
+                fresh.Save();
+                if (repoPath != "") {
+                    GitRepository r = GitRepository.Open(repoPath);
+                    if (r != null) { r.SetLocalConfig("zangit", "", "sshKey", chosen); }
+                }
+            }
+            dlg.Hide();
+            if (retryAction != null) { retryAction(); }
+        });
+        acts.Add(retryBtn);
+
+        dlg.Actions(acts);
+        dlg.Content(body);
+        dlg.Show(app);
+    }
+}

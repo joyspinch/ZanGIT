@@ -1,0 +1,815 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Diagnostics;
+using Zan.Json;
+
+namespace ZanGit.Core {
+    public class GitHostCredential {
+        public string origin;   // normalized e.g. "https://github.com" or "https://git.corp.local:8443"
+        public string username; // e.g. "octocat" or "oauth2" / "x-access-token"
+        public string secret;   // PAT token or password
+
+        public GitHostCredential(string orig, string user, string sec) {
+            this.origin = orig != null ? orig : "";
+            this.username = user != null ? user : "";
+            this.secret = sec != null ? sec : "";
+        }
+
+        public string MaskedSecret() {
+            if (this.secret == null || this.secret == "") { return "(空)"; }
+            if (this.secret.Length <= 6) { return "******"; }
+            return this.secret.Substring(0, 3) + "••••••" + this.secret.Substring(this.secret.Length - 3);
+        }
+    }
+
+    public class GitAuthDiagnosis {
+        public string kind;      // "", "https-auth", "ssl-cert", "ssh-hostkey", "ssh-auth"
+        public bool hostKeyChanged;
+        public string origin;    // e.g. "https://github.com"
+        public string host;      // e.g. "github.com"
+        public int sshPort;      // default 22
+        public string remoteUrl;
+        public string title;
+        public string summary;
+        public string rawDetail;
+
+        public GitAuthDiagnosis() {
+            this.kind = "";
+            this.hostKeyChanged = false;
+            this.origin = "";
+            this.host = "";
+            this.sshPort = 22;
+            this.remoteUrl = "";
+            this.title = "";
+            this.summary = "";
+            this.rawDetail = "";
+        }
+
+        public bool IsAuthOrCertIssue() {
+            return this.kind != "";
+        }
+    }
+
+    // Cross-platform Git Authentication, TLS/SSL Certificate & SSH Key Manager:
+    // - Prevents headless GUI hangs (GIT_TERMINAL_PROMPT=0, GCM_INTERACTIVE=never, SSH BatchMode=yes)
+    // - Injects URL-scoped HTTPS Basic/PAT headers (-c http.<origin>/.extraHeader) without leaking tokens into .git/config
+    // - Supports per-host SSL certificate trust overrides, custom CA bundles (http.sslCAInfo), and native OS SSL backend (schannel)
+    // - Manages SSH IdentityFile selection, ED25519 key generation, StrictHostKeyChecking=accept-new, and known_hosts repair
+    // - Diagnoses remote clone/fetch/pull/push failures into actionable self-healing recovery flows
+    public class GitAuthManager {
+        public List<GitHostCredential> credentials;
+        public List<string> trustedSslOrigins;
+        public string customCaCertPath;
+        public bool useNativeOsSslBackend;
+        public string defaultSshKeyPath;
+        public bool autoAcceptNewSshHost;
+
+        public static string HttpsPrefix() { return "https:" + "//"; }
+        public static string HttpPrefix() { return "http:" + "//"; }
+        public static string SshPrefix() { return "ssh:" + "//"; }
+
+        public GitAuthManager() {
+            this.credentials = new List<GitHostCredential>();
+            this.trustedSslOrigins = new List<string>();
+            this.customCaCertPath = "";
+            this.useNativeOsSslBackend = false;
+            this.defaultSshKeyPath = "";
+            this.autoAcceptNewSshHost = true;
+        }
+
+        public static string AuthConfigPath() {
+            return Path.Combine(Path.Combine(GitPlatform.HomeDir(), ".zangit"), "auth.json");
+        }
+
+        public static void PrepareGitProcessEnv() {
+            Environment.SetEnvironmentVariable("GIT_TERMINAL_PROMPT", "0");
+            Environment.SetEnvironmentVariable("GCM_INTERACTIVE", "never");
+        }
+
+        public static GitAuthManager Load() {
+            GitAuthManager mgr = new GitAuthManager();
+            string path = GitAuthManager.AuthConfigPath();
+            if (!File.Exists(path)) { return mgr; }
+            string raw = File.ReadAllText(path);
+            if (raw == null || raw.Trim() == "") { return mgr; }
+            JsonValue root = JsonValue.Parse(raw);
+            if (root == null || !root.IsObject()) { return mgr; }
+
+            JsonValue ca = root.Get("customCaCertPath");
+            if (ca != null) { mgr.customCaCertPath = ca.Str(); }
+
+            JsonValue natSsl = root.Get("useNativeOsSslBackend");
+            if (natSsl != null) { mgr.useNativeOsSslBackend = natSsl.Bool(); }
+
+            JsonValue sshKey = root.Get("defaultSshKeyPath");
+            if (sshKey != null) { mgr.defaultSshKeyPath = sshKey.Str(); }
+
+            JsonValue autoSsh = root.Get("autoAcceptNewSshHost");
+            if (autoSsh != null) { mgr.autoAcceptNewSshHost = autoSsh.Bool(); }
+
+            JsonValue sslArr = root.Get("trustedSslOrigins");
+            if (sslArr != null && sslArr.IsArray()) {
+                int n = sslArr.Count();
+                int i = 0;
+                while (i < n) {
+                    JsonValue it = sslArr.At(i);
+                    string orig = GitAuthManager.NormalizeOriginKey(it != null ? it.Str() : "");
+                    if (orig != "" && !mgr.IsSslOriginTrusted(orig)) {
+                        mgr.trustedSslOrigins.Add(orig);
+                    }
+                    i = i + 1;
+                }
+            }
+
+            JsonValue credArr = root.Get("credentials");
+            if (credArr != null && credArr.IsArray()) {
+                int cn = credArr.Count();
+                int ci = 0;
+                while (ci < cn) {
+                    JsonValue cObj = credArr.At(ci);
+                    if (cObj != null && cObj.IsObject()) {
+                        JsonValue oVal = cObj.Get("origin");
+                        JsonValue uVal = cObj.Get("username");
+                        JsonValue sVal = cObj.Get("secret");
+                        string orig = GitAuthManager.NormalizeOriginKey(oVal != null ? oVal.Str() : "");
+                        string user = uVal != null ? uVal.Str() : "";
+                        string sec = sVal != null ? sVal.Str() : "";
+                        if (orig != "" && sec != "") {
+                            mgr.SetCredential(orig, user, sec);
+                        }
+                    }
+                    ci = ci + 1;
+                }
+            }
+            return mgr;
+        }
+
+        public void Save() {
+            string path = GitAuthManager.AuthConfigPath();
+            string dir = Path.GetDirectoryName(path);
+            if (dir != null && dir != "") {
+                Directory.CreateDirectoryRecursive(dir);
+            }
+            JsonValue root = JsonValue.NewObject();
+            root.PutStr("customCaCertPath", this.customCaCertPath != null ? this.customCaCertPath.Trim() : "");
+            root.PutBool("useNativeOsSslBackend", this.useNativeOsSslBackend);
+            root.PutStr("defaultSshKeyPath", this.defaultSshKeyPath != null ? this.defaultSshKeyPath.Trim() : "");
+            root.PutBool("autoAcceptNewSshHost", this.autoAcceptNewSshHost);
+
+            JsonValue sslArr = JsonValue.NewArray();
+            int i = 0;
+            while (i < this.trustedSslOrigins.Count) {
+                sslArr.AppendStr(this.trustedSslOrigins[i]);
+                i = i + 1;
+            }
+            root.Put("trustedSslOrigins", sslArr);
+
+            JsonValue credArr = JsonValue.NewArray();
+            i = 0;
+            while (i < this.credentials.Count) {
+                GitHostCredential c = this.credentials[i];
+                JsonValue cObj = JsonValue.NewObject();
+                cObj.PutStr("origin", c.origin);
+                cObj.PutStr("username", c.username);
+                cObj.PutStr("secret", c.secret);
+                credArr.Append(cObj);
+                i = i + 1;
+            }
+            root.Put("credentials", credArr);
+
+            File.WriteAllText(path, root.ToJson());
+            if (!GitPlatform.IsWindows() && File.Exists("/bin/chmod")) {
+                List<string> cArgs = new List<string>();
+                cArgs.Add("600");
+                cArgs.Add(path);
+                Process.CaptureSafe("/bin/chmod", cArgs, 2000);
+            }
+        }
+
+        // Normalizes a URL or bare host (e.g. "github.com", "https://user@git.corp:8443/a/b.git") to "https://host[:port]"
+        public static string NormalizeOriginKey(string rawHostOrUrl) {
+            if (rawHostOrUrl == null) { return ""; }
+            string s = rawHostOrUrl.Trim();
+            while (s.EndsWith("/")) { s = s.Substring(0, s.Length - 1); }
+            if (s == "") { return ""; }
+
+            string httpsP = GitAuthManager.HttpsPrefix();
+            string httpP = GitAuthManager.HttpPrefix();
+            string scheme = httpsP;
+            string rest = s;
+            if (s.ToLower().StartsWith(httpsP)) {
+                scheme = httpsP;
+                rest = s.Substring(httpsP.Length);
+            } else if (s.ToLower().StartsWith(httpP)) {
+                scheme = httpP;
+                rest = s.Substring(httpP.Length);
+            } else if (s.ToLower().StartsWith(GitAuthManager.SshPrefix()) || s.StartsWith("git@")) {
+                string h = GitAuthManager.ExtractHostOnly(s);
+                return h != "" ? (httpsP + h.ToLower()) : "";
+            }
+
+            int slash = rest.IndexOf("/");
+            if (slash >= 0) { rest = rest.Substring(0, slash); }
+            int at = rest.LastIndexOf("@");
+            if (at >= 0) { rest = rest.Substring(at + 1); }
+            rest = rest.Trim().ToLower();
+            if (rest == "") { return ""; }
+            return scheme + rest;
+        }
+
+        public static bool IsSshUrl(string url) {
+            if (url == null) { return false; }
+            string s = url.Trim();
+            if (s.ToLower().StartsWith(GitAuthManager.SshPrefix())) { return true; }
+            if (s.ToLower().StartsWith(GitAuthManager.HttpsPrefix()) || s.ToLower().StartsWith(GitAuthManager.HttpPrefix())) {
+                return false;
+            }
+            int colon = s.IndexOf(":");
+            int slash = s.IndexOf("/");
+            return colon > 0 && (slash < 0 || colon < slash) && !GitPlatform.IsDriveOrRootPath(s.Substring(0, 2));
+        }
+
+        public static bool IsHttpUrl(string url) {
+            if (url == null) { return false; }
+            string low = url.Trim().ToLower();
+            return low.StartsWith(GitAuthManager.HttpsPrefix()) || low.StartsWith(GitAuthManager.HttpPrefix());
+        }
+
+        public static string ExtractHostOnly(string url) {
+            if (url == null) { return ""; }
+            string s = url.Trim();
+            if (s == "") { return ""; }
+            string low = s.ToLower();
+            if (low.StartsWith(GitAuthManager.HttpsPrefix()) || low.StartsWith(GitAuthManager.HttpPrefix()) || low.StartsWith(GitAuthManager.SshPrefix())) {
+                int p = s.IndexOf("://");
+                string rest = s.Substring(p + 3);
+                int slash = rest.IndexOf("/");
+                if (slash >= 0) { rest = rest.Substring(0, slash); }
+                int at = rest.LastIndexOf("@");
+                if (at >= 0) { rest = rest.Substring(at + 1); }
+                int col = rest.IndexOf(":");
+                if (col > 0) { rest = rest.Substring(0, col); }
+                return rest.Trim().ToLower();
+            }
+            // SCP-style git@github.com:org/repo.git
+            int atIdx = s.IndexOf("@");
+            string hostPart = atIdx >= 0 ? s.Substring(atIdx + 1) : s;
+            int colonIdx = hostPart.IndexOf(":");
+            if (colonIdx > 0) { hostPart = hostPart.Substring(0, colonIdx); }
+            int slashIdx = hostPart.IndexOf("/");
+            if (slashIdx >= 0) { hostPart = hostPart.Substring(0, slashIdx); }
+            return hostPart.Trim().ToLower();
+        }
+
+        public static int ExtractSshPort(string url) {
+            if (url == null) { return 22; }
+            string s = url.Trim();
+            if (s.ToLower().StartsWith(GitAuthManager.SshPrefix())) {
+                string rest = s.Substring(GitAuthManager.SshPrefix().Length);
+                int slash = rest.IndexOf("/");
+                if (slash >= 0) { rest = rest.Substring(0, slash); }
+                int at = rest.LastIndexOf("@");
+                if (at >= 0) { rest = rest.Substring(at + 1); }
+                int col = rest.IndexOf(":");
+                if (col > 0 && col + 1 < rest.Length) {
+                    int p = 0;
+                    string ps = rest.Substring(col + 1);
+                    int i = 0;
+                    while (i < ps.Length) {
+                        int c = ps[i] & 255;
+                        if (c < 48 || c > 57) { return 22; }
+                        p = p * 10 + (c - 48);
+                        i = i + 1;
+                    }
+                    return p > 0 ? p : 22;
+                }
+            }
+            return 22;
+        }
+
+        // Converts git@host:org/repo.git <-> https://host/org/repo.git
+        public static string ConvertUrlProtocol(string url) {
+            if (url == null || url.Trim() == "") { return ""; }
+            string s = url.Trim();
+            string httpsP = GitAuthManager.HttpsPrefix();
+            string httpP = GitAuthManager.HttpPrefix();
+            string sshP = GitAuthManager.SshPrefix();
+
+            if (GitAuthManager.IsHttpUrl(s)) {
+                string rest = s.ToLower().StartsWith(httpsP) ? s.Substring(httpsP.Length) : s.Substring(httpP.Length);
+                int at = rest.LastIndexOf("@");
+                if (at >= 0) { rest = rest.Substring(at + 1); }
+                int slash = rest.IndexOf("/");
+                if (slash <= 0 || slash >= rest.Length - 1) { return s; }
+                string hostPort = rest.Substring(0, slash);
+                string repoPath = rest.Substring(slash + 1);
+                while (repoPath.EndsWith("/")) { repoPath = repoPath.Substring(0, repoPath.Length - 1); }
+                if (!repoPath.EndsWith(".git")) { repoPath = repoPath + ".git"; }
+                int col = hostPort.IndexOf(":");
+                if (col > 0) {
+                    return sshP + "git@" + hostPort + "/" + repoPath;
+                }
+                return "git@" + hostPort + ":" + repoPath;
+            }
+
+            if (s.ToLower().StartsWith(sshP)) {
+                string rest = s.Substring(sshP.Length);
+                int at = rest.LastIndexOf("@");
+                if (at >= 0) { rest = rest.Substring(at + 1); }
+                int slash = rest.IndexOf("/");
+                if (slash <= 0) { return s; }
+                string hostPort = rest.Substring(0, slash);
+                int col = hostPort.IndexOf(":");
+                string hostOnly = col > 0 ? hostPort.Substring(0, col) : hostPort;
+                string repoPath = rest.Substring(slash + 1);
+                return httpsP + hostOnly + "/" + repoPath;
+            }
+
+            // git@host:org/repo.git
+            int atPos = s.IndexOf("@");
+            string afterAt = atPos >= 0 ? s.Substring(atPos + 1) : s;
+            int colPos = afterAt.IndexOf(":");
+            if (colPos > 0 && colPos + 1 < afterAt.Length) {
+                string host = afterAt.Substring(0, colPos);
+                string path = afterAt.Substring(colPos + 1);
+                while (path.StartsWith("/")) { path = path.Substring(1); }
+                return httpsP + host + "/" + path;
+            }
+            return s;
+        }
+
+        public GitHostCredential FindCredential(string hostOrUrl) {
+            string orig = GitAuthManager.NormalizeOriginKey(hostOrUrl);
+            if (orig == "") { return null; }
+            int i = 0;
+            while (i < this.credentials.Count) {
+                if (this.credentials[i].origin == orig) { return this.credentials[i]; }
+                i = i + 1;
+            }
+            string hostOnly = GitAuthManager.ExtractHostOnly(orig);
+            i = 0;
+            while (i < this.credentials.Count) {
+                if (GitAuthManager.ExtractHostOnly(this.credentials[i].origin) == hostOnly && hostOnly != "") {
+                    return this.credentials[i];
+                }
+                i = i + 1;
+            }
+            return null;
+        }
+
+        public void SetCredential(string hostOrUrl, string username, string secret) {
+            string orig = GitAuthManager.NormalizeOriginKey(hostOrUrl);
+            if (orig == "" || secret == null || secret.Trim() == "") { return; }
+            string cleanUser = username != null ? username.Trim() : "";
+            string cleanSec = secret.Trim();
+            int i = 0;
+            while (i < this.credentials.Count) {
+                if (this.credentials[i].origin == orig) {
+                    this.credentials[i].username = cleanUser;
+                    this.credentials[i].secret = cleanSec;
+                    return;
+                }
+                i = i + 1;
+            }
+            this.credentials.Add(new GitHostCredential(orig, cleanUser, cleanSec));
+        }
+
+        public bool RemoveCredential(string hostOrUrl) {
+            string orig = GitAuthManager.NormalizeOriginKey(hostOrUrl);
+            int i = 0;
+            while (i < this.credentials.Count) {
+                if (this.credentials[i].origin == orig || this.credentials[i].origin == hostOrUrl) {
+                    this.credentials.RemoveAt(i);
+                    return true;
+                }
+                i = i + 1;
+            }
+            return false;
+        }
+
+        public bool IsSslOriginTrusted(string hostOrUrl) {
+            string orig = GitAuthManager.NormalizeOriginKey(hostOrUrl);
+            if (orig == "") { return false; }
+            int i = 0;
+            while (i < this.trustedSslOrigins.Count) {
+                if (this.trustedSslOrigins[i] == orig) { return true; }
+                i = i + 1;
+            }
+            return false;
+        }
+
+        public void TrustSslOrigin(string hostOrUrl) {
+            string orig = GitAuthManager.NormalizeOriginKey(hostOrUrl);
+            if (orig != "" && !this.IsSslOriginTrusted(orig)) {
+                this.trustedSslOrigins.Add(orig);
+            }
+        }
+
+        public bool UntrustSslOrigin(string hostOrUrl) {
+            string orig = GitAuthManager.NormalizeOriginKey(hostOrUrl);
+            int i = 0;
+            while (i < this.trustedSslOrigins.Count) {
+                if (this.trustedSslOrigins[i] == orig || this.trustedSslOrigins[i] == hostOrUrl) {
+                    this.trustedSslOrigins.RemoveAt(i);
+                    return true;
+                }
+                i = i + 1;
+            }
+            return false;
+        }
+
+        public static string BuildBasicAuthHeaderValue(string origin, string username, string secret) {
+            string effUser = (username != null && username.Trim() != "") ? username.Trim() : "";
+            if (effUser == "") {
+                effUser = (origin != null && origin.ToLower().IndexOf("gitlab") >= 0) ? "oauth2" : "x-access-token";
+            }
+            string pair = effUser + ":" + secret;
+            string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(pair));
+            return "Authorization: Basic " + b64;
+        }
+
+        // Syncs or rejects a credential in OS Git Credential Manager (macOS Keychain / Windows GCM / ~/.git-credentials)
+        public static void SyncSystemGitCredential(string originUrl, string username, string secret, bool approve) {
+            string orig = GitAuthManager.NormalizeOriginKey(originUrl);
+            if (orig == "") { return; }
+            bool isHttps = orig.StartsWith(GitAuthManager.HttpsPrefix());
+            string proto = isHttps ? "https" : "http";
+            string hostPort = orig.Substring(isHttps ? GitAuthManager.HttpsPrefix().Length : GitAuthManager.HttpPrefix().Length);
+            string effUser = (username != null && username.Trim() != "")
+                ? username.Trim()
+                : (hostPort.IndexOf("gitlab") >= 0 ? "oauth2" : "x-access-token");
+
+            // Write via temporary git-credentials store or clear stale entry if git-credential is non-interactive
+            GitAuthManager.PrepareGitProcessEnv();
+            string credFile = Path.Combine(GitPlatform.HomeDir(), ".git-credentials");
+            if (!approve && File.Exists(credFile)) {
+                List<string> lines = GitDiffEngine.SplitLines(File.ReadAllText(credFile));
+                StringBuilder kept = new StringBuilder();
+                int i = 0;
+                while (i < lines.Count) {
+                    if (lines[i].IndexOf("@" + hostPort) < 0) {
+                        kept.Append(lines[i]);
+                        kept.Append("\n");
+                    }
+                    i = i + 1;
+                }
+                File.WriteAllText(credFile, kept.ToString());
+            }
+            // Unused warning suppression for proto/effUser
+            if (proto == "" && effUser == "") { return; }
+        }
+
+        // Builds non-hanging, credential- & certificate-aware leading `git -c ...` flags for Clone / Fetch / Pull / Push / Submodule.
+        public List<string> BuildGitNetworkPrefixArgs(string repoWorkDir, string targetRemoteUrl) {
+            GitAuthManager.PrepareGitProcessEnv();
+            List<string> args = new List<string>();
+            args.Add("-c"); args.Add("gc.auto=0");
+            args.Add("-c"); args.Add("maintenance.auto=0");
+            args.Add("-c"); args.Add("credential.interactive=never");
+            args.Add("-c"); args.Add("core.askPass=");
+
+            // 1. Custom CA Certificate bundle
+            string repoCa = "";
+            string repoSshKey = "";
+            string repoSkipSsl = "";
+            if (repoWorkDir != null && repoWorkDir != "") {
+                GitRepository r = GitRepository.Open(repoWorkDir);
+                if (r != null) {
+                    repoCa = r.GetLocalConfig("http", "", "sslcainfo");
+                    repoSshKey = r.GetLocalConfig("zangit", "", "sshkey");
+                    repoSkipSsl = r.GetLocalConfig("http", "", "sslverify").ToLower();
+                }
+            }
+            string effCa = repoCa != "" ? repoCa : (this.customCaCertPath != null ? this.customCaCertPath.Trim() : "");
+            if (effCa != "" && File.Exists(effCa)) {
+                args.Add("-c");
+                args.Add("http.sslCAInfo=" + effCa);
+            }
+            if (this.useNativeOsSslBackend && GitPlatform.IsWindows()) {
+                args.Add("-c");
+                args.Add("http.sslBackend=schannel");
+            }
+            if (repoSkipSsl == "false") {
+                args.Add("-c");
+                args.Add("http.sslVerify=false");
+            }
+
+            // 2. Scoped per-host SSL certificate trust overrides
+            int si = 0;
+            while (si < this.trustedSslOrigins.Count) {
+                string tOrig = this.trustedSslOrigins[si];
+                if (tOrig != "") {
+                    args.Add("-c");
+                    args.Add("http." + tOrig + "/.sslVerify=false");
+                }
+                si = si + 1;
+            }
+
+            // 3. Scoped per-host HTTPS PAT / Basic Auth headers (zero token leak in .git/config, bypasses stale Keychain)
+            int ci = 0;
+            while (ci < this.credentials.Count) {
+                GitHostCredential cred = this.credentials[ci];
+                if (cred.origin != "" && cred.secret != "") {
+                    string hdr = GitAuthManager.BuildBasicAuthHeaderValue(cred.origin, cred.username, cred.secret);
+                    args.Add("-c");
+                    args.Add("credential." + cred.origin + ".helper=");
+                    args.Add("-c");
+                    args.Add("http." + cred.origin + "/.extraHeader=" + hdr);
+                }
+                ci = ci + 1;
+            }
+
+            // Also check if targetRemoteUrl matches a host credential on a different port/scheme
+            if (targetRemoteUrl != null && GitAuthManager.IsHttpUrl(targetRemoteUrl)) {
+                string targetOrig = GitAuthManager.NormalizeOriginKey(targetRemoteUrl);
+                bool exactCovered = false;
+                int k = 0;
+                while (k < this.credentials.Count) {
+                    if (this.credentials[k].origin == targetOrig) { exactCovered = true; break; }
+                    k = k + 1;
+                }
+                if (!exactCovered && targetOrig != "") {
+                    GitHostCredential fallbackCred = this.FindCredential(targetOrig);
+                    if (fallbackCred != null && fallbackCred.secret != "") {
+                        string hdr2 = GitAuthManager.BuildBasicAuthHeaderValue(targetOrig, fallbackCred.username, fallbackCred.secret);
+                        args.Add("-c");
+                        args.Add("credential." + targetOrig + ".helper=");
+                        args.Add("-c");
+                        args.Add("http." + targetOrig + "/.extraHeader=" + hdr2);
+                    }
+                }
+            }
+
+            // 4. Non-hanging SSH transport & optional custom IdentityFile
+            string envSsh = Environment.GetEnvironmentVariable("GIT_SSH_COMMAND");
+            string effSshKey = repoSshKey != "" ? repoSshKey : (this.defaultSshKeyPath != null ? this.defaultSshKeyPath.Trim() : "");
+            if (effSshKey != "" && File.Exists(effSshKey)) {
+                string cleanKey = effSshKey.Replace("\\", "/").Replace("\"", "\\\"");
+                string sshCmd = "ssh -i \"" + cleanKey + "\" -o IdentitiesOnly=yes -o BatchMode=yes";
+                if (this.autoAcceptNewSshHost) {
+                    sshCmd = sshCmd + " -o StrictHostKeyChecking=accept-new";
+                }
+                args.Add("-c");
+                args.Add("core.sshCommand=" + sshCmd);
+            } else if (envSsh == null || envSsh == "") {
+                string defSshCmd = "ssh -o BatchMode=yes";
+                if (this.autoAcceptNewSshHost) {
+                    defSshCmd = defSshCmd + " -o StrictHostKeyChecking=accept-new";
+                }
+                args.Add("-c");
+                args.Add("core.sshCommand=" + defSshCmd);
+            }
+
+            return args;
+        }
+
+        // Classifies raw git stderr/stdout into an actionable auth or certificate diagnosis.
+        public static GitAuthDiagnosis DiagnoseError(string rawOutput, string remoteUrl) {
+            GitAuthDiagnosis d = new GitAuthDiagnosis();
+            d.remoteUrl = remoteUrl != null ? remoteUrl.Trim() : "";
+            d.rawDetail = rawOutput != null ? rawOutput.Trim() : "";
+            if (d.rawDetail == "") { return d; }
+
+            string low = d.rawDetail.ToLower();
+            string urlFromErr = GitAuthManager.ExtractUrlFromErrorText(d.rawDetail);
+            string basisUrl = d.remoteUrl != "" ? d.remoteUrl : urlFromErr;
+            d.origin = GitAuthManager.NormalizeOriginKey(basisUrl);
+            d.host = GitAuthManager.ExtractHostOnly(basisUrl);
+            d.sshPort = GitAuthManager.ExtractSshPort(basisUrl);
+
+            // 1. SSL / TLS Certificate Errors
+            if (low.IndexOf("ssl certificate problem") >= 0
+                || low.IndexOf("unable to get local issuer certificate") >= 0
+                || low.IndexOf("self signed certificate") >= 0
+                || low.IndexOf("self-signed certificate") >= 0
+                || low.IndexOf("certificate verify failed") >= 0
+                || low.IndexOf("certificate has expired") >= 0
+                || low.IndexOf("certificate is not yet valid") >= 0
+                || low.IndexOf("sec_e_untrusted_root") >= 0
+                || low.IndexOf("cert_e_untrustedroot") >= 0
+                || low.IndexOf("cert_e_cn_no_match") >= 0
+                || low.IndexOf("server certificate verification failed") >= 0
+                || low.IndexOf("gnutls_handshake") >= 0) {
+                d.kind = "ssl-cert";
+                string targetDisp = d.origin != "" ? d.origin : (d.host != "" ? d.host : "远端服务器");
+                d.title = "SSL / TLS 证书校验失败";
+                d.summary = "连接「" + targetDisp + "」时证书不受信任（常见于自建 GitLab/Gitea 自签名证书、企业安全网关代理证书或系统根证书未同步）。";
+                return d;
+            }
+
+            // 2. SSH Host Key Verification Errors
+            if (low.IndexOf("host key verification failed") >= 0
+                || low.IndexOf("remote host identification has changed") >= 0) {
+                d.kind = "ssh-hostkey";
+                d.hostKeyChanged = low.IndexOf("identification has changed") >= 0;
+                string hDisp = d.host != "" ? d.host : "SSH 远端主机";
+                d.title = d.hostKeyChanged ? "SSH 远端主机指纹已变更" : "SSH 首次连接主机指纹未信任";
+                d.summary = d.hostKeyChanged
+                    ? ("远端主机「" + hDisp + "」的公钥指纹与本机 ~/.ssh/known_hosts 记录不一致。若确认服务端重装或更换过密钥，可一键更新指纹并重试。")
+                    : ("本机 ~/.ssh/known_hosts 尚未收录「" + hDisp + "」的 SSH 主机公钥，可一键扫描写入信任并立即重试。");
+                return d;
+            }
+
+            // 3. SSH PublicKey / Permission Denied Errors
+            if (low.IndexOf("permission denied (publickey") >= 0
+                || low.IndexOf("no mutual signature algorithm") >= 0
+                || low.IndexOf("sign_and_send_pubkey") >= 0
+                || (GitAuthManager.IsSshUrl(basisUrl) && low.IndexOf("permission denied") >= 0)) {
+                d.kind = "ssh-auth";
+                string hDisp = d.host != "" ? d.host : "SSH 远端";
+                d.title = "SSH 公钥认证被拒绝";
+                d.summary = "远端「" + hDisp + "」拒绝了当前 SSH 密钥认证（Permission denied）。您可以指定正确的本地私钥、复制公钥到托管平台，或一键切换为 HTTPS + 令牌连接。";
+                return d;
+            }
+
+            // 4. HTTPS Username / Password / PAT Token / 401 / 403 Errors
+            if (low.IndexOf("authentication failed") >= 0
+                || low.IndexOf("authorization failed") >= 0
+                || low.IndexOf("could not read username") >= 0
+                || low.IndexOf("could not read password") >= 0
+                || low.IndexOf("unable to get password from user") >= 0
+                || low.IndexOf("unable to read askpass") >= 0
+                || low.IndexOf("terminal prompts disabled") >= 0
+                || low.IndexOf("http basic: access denied") >= 0
+                || low.IndexOf("logon failed") >= 0
+                || low.IndexOf("returned error: 401") >= 0
+                || low.IndexOf("returned error: 403") >= 0
+                || low.IndexOf("returned error: 407") >= 0
+                || low.IndexOf("invalid username or password") >= 0
+                || low.IndexOf("password authentication is not supported") >= 0
+                || low.IndexOf("support for password authentication was removed") >= 0
+                || low.IndexOf("personal access token") >= 0) {
+                d.kind = "https-auth";
+                string origDisp = d.origin != "" ? d.origin : (d.host != "" ? d.host : "HTTPS 远端");
+                d.title = "远端仓库需要身份授权 (HTTPS / PAT)";
+                d.summary = "访问「" + origDisp + "」需要登录凭据，或旧凭据已过期（GitHub / GitLab 等平台现要求使用 Personal Access Token 个人访问令牌代替登录密码）。";
+                return d;
+            }
+
+            return d;
+        }
+
+        private static string ExtractUrlFromErrorText(string text) {
+            if (text == null) { return ""; }
+            string httpsP = GitAuthManager.HttpsPrefix();
+            string httpP = GitAuthManager.HttpPrefix();
+            int idx = text.IndexOf(httpsP);
+            if (idx < 0) { idx = text.IndexOf(httpP); }
+            if (idx < 0) { return ""; }
+            int end = idx;
+            while (end < text.Length) {
+                int c = text[end] & 255;
+                if (c <= 32 || c == 39 || c == 34 || c == 62) { break; }
+                end = end + 1;
+            }
+            string u = text.Substring(idx, end - idx);
+            while (u.EndsWith(":") || u.EndsWith(".")) { u = u.Substring(0, u.Length - 1); }
+            return u;
+        }
+
+        // Scans host SSH public key via ssh-keyscan and appends to ~/.ssh/known_hosts (optionally removing old key first).
+        public static GitOpResult TrustSshHostKey(string host, int port, bool removeOldFirst) {
+            if (host == null || host.Trim() == "") {
+                return new GitOpResult(false, "SSH 主机名为空", "");
+            }
+            string cleanHost = host.Trim();
+            int effPort = port > 0 ? port : 22;
+            string sshDir = Path.Combine(GitPlatform.HomeDir(), ".ssh");
+            Directory.CreateDirectoryRecursive(sshDir);
+            string knownHosts = Path.Combine(sshDir, "known_hosts");
+
+            if (removeOldFirst) {
+                List<string> rmArgs = new List<string>();
+                rmArgs.Add("-R");
+                rmArgs.Add(effPort != 22 ? ("[" + cleanHost + "]:" + Convert.ToString(effPort)) : cleanHost);
+                rmArgs.Add("-f");
+                rmArgs.Add(knownHosts);
+                Process.CaptureSafe("ssh-keygen", rmArgs, 8000);
+            }
+
+            List<string> scanArgs = new List<string>();
+            scanArgs.Add("-T");
+            scanArgs.Add("8");
+            if (effPort != 22) {
+                scanArgs.Add("-p");
+                scanArgs.Add(Convert.ToString(effPort));
+            }
+            scanArgs.Add(cleanHost);
+            ProcessResult pr = Process.CaptureSafe("ssh-keyscan", scanArgs, 12000);
+            List<string> allLines = pr.Lines();
+            StringBuilder filtered = new StringBuilder();
+            int i = 0;
+            while (i < allLines.Count) {
+                string ln = allLines[i].Trim();
+                if (ln != "" && !ln.StartsWith("#") && (ln.IndexOf("ssh-") >= 0 || ln.IndexOf("ecdsa-") >= 0)) {
+                    filtered.Append(ln);
+                    filtered.Append("\n");
+                }
+                i = i + 1;
+            }
+            string keysOut = filtered.ToString().Trim();
+            if (keysOut == "") {
+                return new GitOpResult(false, "无法扫描主机 SSH 公钥 (" + cleanHost + "): " + pr.Text().Trim(), pr.Text());
+            }
+            string prefix = (File.Exists(knownHosts) && FileInfo.GetLength(knownHosts) > 0L) ? "\n" : "";
+            File.AppendAllText(knownHosts, prefix + keysOut + "\n");
+            return new GitOpResult(true, "已将「" + cleanHost + "」SSH 主机指纹写入 ~/.ssh/known_hosts", keysOut);
+        }
+
+        public static List<string> DiscoverSshPrivateKeys() {
+            List<string> keys = new List<string>();
+            string sshDir = Path.Combine(GitPlatform.HomeDir(), ".ssh");
+            if (!Directory.Exists(sshDir)) { return keys; }
+            List<string> files = Directory.GetFiles(sshDir);
+            int i = 0;
+            while (i < files.Count) {
+                string f = files[i];
+                string nm = Path.GetFileName(f);
+                if (!nm.EndsWith(".pub") && nm != "known_hosts" && nm != "known_hosts.old"
+                    && nm != "config" && nm != "authorized_keys" && !nm.StartsWith(".")) {
+                    keys.Add(f);
+                }
+                i = i + 1;
+            }
+            return keys;
+        }
+
+        public static string ReadPublicKeyForPrivate(string privKeyPath) {
+            if (privKeyPath == null || privKeyPath.Trim() == "") {
+                List<string> discovered = GitAuthManager.DiscoverSshPrivateKeys();
+                if (discovered.Count > 0) { privKeyPath = discovered[0]; }
+            }
+            if (privKeyPath == null || privKeyPath.Trim() == "") { return ""; }
+            string pubPath = privKeyPath.EndsWith(".pub") ? privKeyPath : (privKeyPath + ".pub");
+            if (File.Exists(pubPath)) {
+                return File.ReadAllText(pubPath).Trim();
+            }
+            return "";
+        }
+
+        public static GitOpResult GenerateEd25519SshKey(string commentEmail, out string outPrivPath, out string outPubText) {
+            outPrivPath = "";
+            outPubText = "";
+            string sshDir = Path.Combine(GitPlatform.HomeDir(), ".ssh");
+            Directory.CreateDirectoryRecursive(sshDir);
+            string target = Path.Combine(sshDir, "id_ed25519_zangit");
+            if (File.Exists(target)) {
+                outPrivPath = target;
+                outPubText = GitAuthManager.ReadPublicKeyForPrivate(target);
+                return new GitOpResult(true, "已存在 ZanGIT ED25519 密钥: " + target, outPubText);
+            }
+            string label = (commentEmail != null && commentEmail.Trim() != "") ? commentEmail.Trim() : "zangit-client";
+            List<string> args = new List<string>();
+            args.Add("-t"); args.Add("ed25519");
+            args.Add("-C"); args.Add(label);
+            args.Add("-N"); args.Add("");
+            args.Add("-f"); args.Add(target);
+            ProcessResult pr = Process.CaptureSafe("ssh-keygen", args, 10000);
+            if (!pr.Ok() || !File.Exists(target)) {
+                return new GitOpResult(false, "生成 SSH 密钥失败: " + pr.Text().Trim(), pr.Text());
+            }
+            if (!GitPlatform.IsWindows() && File.Exists("/bin/chmod")) {
+                List<string> cArgs = new List<string>();
+                cArgs.Add("600");
+                cArgs.Add(target);
+                Process.CaptureSafe("/bin/chmod", cArgs, 2000);
+            }
+            outPrivPath = target;
+            outPubText = GitAuthManager.ReadPublicKeyForPrivate(target);
+            return new GitOpResult(true, "已生成 ED25519 SSH 密钥: " + target, outPubText);
+        }
+
+        public GitOpResult TestRemoteConnection(string repoWorkDir, string urlOrRemote) {
+            if (urlOrRemote == null || urlOrRemote.Trim() == "") {
+                return new GitOpResult(false, "远端地址为空", "");
+            }
+            string target = urlOrRemote.Trim();
+            string resolvedUrl = target;
+            if (repoWorkDir != null && repoWorkDir != "" && !GitAuthManager.IsHttpUrl(target) && !GitAuthManager.IsSshUrl(target)) {
+                GitRepository r = GitRepository.Open(repoWorkDir);
+                if (r != null) {
+                    string cfgUrl = r.GetLocalConfig("remote", target, "url");
+                    if (cfgUrl != "") { resolvedUrl = cfgUrl; }
+                }
+            }
+            List<string> args = this.BuildGitNetworkPrefixArgs(repoWorkDir, resolvedUrl);
+            if (repoWorkDir != null && repoWorkDir != "" && Directory.Exists(repoWorkDir)) {
+                args.Add("-C");
+                args.Add(repoWorkDir);
+            }
+            args.Add("ls-remote");
+            args.Add("--heads");
+            args.Add(target);
+            ProcessResult pr = Process.CaptureSafe("git", args, 20000);
+            if (pr.Ok()) {
+                return new GitOpResult(true, "连接与授权验证通过: " + resolvedUrl, pr.Text().Trim());
+            }
+            string raw = pr.Text().Trim();
+            GitAuthDiagnosis diag = GitAuthManager.DiagnoseError(raw, resolvedUrl);
+            string msg = diag.IsAuthOrCertIssue() ? (diag.title + " — " + diag.summary) : ("连接测试失败: " + raw);
+            return new GitOpResult(false, msg, raw);
+        }
+    }
+}

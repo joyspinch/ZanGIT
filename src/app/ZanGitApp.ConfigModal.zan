@@ -79,16 +79,16 @@ public partial class ZanGitApp : Form {
             : ("全局 Git 与显示配置 — " + GitPlatform.OSName());
 
         Modal dlg = new Modal(dlgTitle);
-        dlg.Width(692);
-        dlg.Height(544);
+        dlg.Width(764);
+        dlg.Height(620);
 
         Flex root = Flex.Column();
         root.AddClass("zgit-modal-col flex-1");
         root.Grow();
 
         Segmented nav = new Segmented(hasRepo
-            ? "仓库配置|远端管理|忽略规则 .gitignore|全局配置|状态颜色"
-            : "全局配置 (~/.gitconfig)|状态颜色");
+            ? "仓库配置|远端管理|忽略规则|全局配置|状态颜色|认证与证书"
+            : "全局配置 (~/.gitconfig)|状态颜色|认证与证书");
         nav.name = "SegConfigPane";
         nav.Size.Set("small");
         nav.Block = true;
@@ -426,6 +426,70 @@ public partial class ZanGitApp : Form {
             });
             actRow.Add(btnDelRem);
 
+            Button btnProtoSwap = new Button("HTTPS↔SSH");
+            btnProtoSwap.AddClass("small ghost shrink-0");
+            btnProtoSwap.Tip = "在 HTTPS 与 SSH 远端地址格式之间一键互转并保存";
+            btnProtoSwap.Click.Add(() => {
+                string curU = remUrlInp.GetText().Trim();
+                string swapped = GitAuthManager.ConvertUrlProtocol(curU);
+                if (swapped == "" || swapped == curU) {
+                    remStatusLbl.Text = "当前地址无法自动转换协议: " + curU;
+                    app.RequestRedraw();
+                    return;
+                }
+                remUrlInp.SetText(swapped);
+                string targetNm = remNameInp.GetText().Trim();
+                int selIdx = remLv.SelectedIndex();
+                if (targetNm == "" && selIdx >= 0 && selIdx < remItems.Count) { targetNm = remItems[selIdx].name; }
+                GitRepository r0 = GitRepository.Open(canonicalPath);
+                if (r0 != null && targetNm != "" && r0.HasRemote(targetNm)) {
+                    GitOpResult res = r0.SetRemoteUrl(targetNm, swapped);
+                    remStatusLbl.Text = res.message;
+                    if (res.ok) { reloadRemotesInModal(); }
+                } else {
+                    remStatusLbl.Text = "已转换为: " + swapped + "（点击「新增远端」或「更新 URL」保存）";
+                }
+                app.RequestRedraw();
+            });
+            actRow.Add(btnProtoSwap);
+
+            Button btnTestRem = new Button("测试连接");
+            btnTestRem.name = "BtnRemoteTestConn";
+            btnTestRem.AddClass("small ghost shrink-0");
+            btnTestRem.Tip = "检测远端连接、PAT 授权与 SSL/SSH 证书是否通畅";
+            btnTestRem.Click.Add(() => {
+                int selIdx = remLv.SelectedIndex();
+                string targetNm = (selIdx >= 0 && selIdx < remItems.Count) ? remItems[selIdx].name : remNameInp.GetText().Trim();
+                string testUrl = remUrlInp.GetText().Trim();
+                if (testUrl == "" && targetNm != "") {
+                    GitRepository r0 = GitRepository.Open(canonicalPath);
+                    if (r0 != null) { testUrl = r0.RemoteUrlForName(targetNm); }
+                }
+                if (testUrl == "" && targetNm == "") {
+                    remStatusLbl.Text = "请先输入或选择要测试的远端地址";
+                    app.RequestRedraw();
+                    return;
+                }
+                remStatusLbl.Text = "正在测试远端连接与证书授权...";
+                app.RequestRedraw();
+                string probeTarget = testUrl != "" ? testUrl : targetNm;
+                ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+                    GitAuthManager am = GitAuthManager.Load();
+                    return am.TestRemoteConnection(canonicalPath, probeTarget);
+                }, (GitOpResult tr) => {
+                    remStatusLbl.Text = tr.message;
+                    app.RequestRedraw();
+                    if (!tr.ok) {
+                        dlg.Hide();
+                        bool handled = ZanGitApp.TryHandleRemoteAuthFailure("remote-test", canonicalPath, targetNm, testUrl, tr, () => {
+                            ZanGitApp.RunRemoteTargetForRepoAsync(canonicalPath, "fetch", targetNm);
+                        }, null);
+                        if (!handled) { ZanGitApp.RecordOpResult("remote-test", tr); }
+                    }
+                });
+            });
+            actRow.Add(btnTestRem);
+
             Button btnFetchRem = new Button("立即抓取");
             btnFetchRem.AddClass("small ghost shrink-0");
             btnFetchRem.Click.Add(() => {
@@ -675,6 +739,12 @@ public partial class ZanGitApp : Form {
         colorHint.AddClass("zgit-sub");
         colorPane.Add(colorHint);
 
+        // =========================================================================
+        // PANE 5: Authentication, PAT Tokens, SSL/TLS Certificates & SSH Keys
+        // =========================================================================
+        AuthPaneHandle authHandle = ZanGitApp.BuildAuthAndCertConfigPane(app, hasRepo, canonicalPath);
+        Flex authPane = authHandle.pane;
+
         if (hasRepo) {
             root.Add(repoPane);
             root.Add(remPane);
@@ -682,28 +752,34 @@ public partial class ZanGitApp : Form {
         }
         root.Add(globPane);
         root.Add(colorPane);
+        root.Add(authPane);
 
         Action<int> switchPane = (int idx) => {
             if (!hasRepo) {
-                int gIdx = (idx == 1) ? 1 : 0;
+                int gIdx = idx;
+                if (gIdx < 0 || gIdx > 2) { gIdx = 0; }
                 globPane.SetShown(gIdx == 0);
                 colorPane.SetShown(gIdx == 1);
+                authPane.SetShown(gIdx == 2);
                 app.RequestRedraw();
                 return;
             }
-            if (idx < 0 || idx > 4) { idx = 0; }
+            if (idx < 0 || idx > 5) { idx = 0; }
             repoPane.SetShown(idx == 0);
             remPane.SetShown(idx == 1);
             ignPane.SetShown(idx == 2);
             globPane.SetShown(idx == 3);
             colorPane.SetShown(idx == 4);
+            authPane.SetShown(idx == 5);
             app.RequestRedraw();
         };
 
         int startPane = initialPane;
         if (!hasRepo) {
-            startPane = (initialPane >= 1) ? 1 : 0;
-        } else if (startPane < 0 || startPane > 4) {
+            if (initialPane == 5 || initialPane == 2) { startPane = 2; }
+            else if (initialPane == 4 || initialPane == 1) { startPane = 1; }
+            else { startPane = 0; }
+        } else if (startPane < 0 || startPane > 5) {
             startPane = 0;
         }
         nav.Select(startPane);
@@ -712,6 +788,9 @@ public partial class ZanGitApp : Form {
 
         // ---- Atomic Save Action ----
         Action saveAll = () => {
+            if (authHandle != null && authHandle.onSave != null) {
+                authHandle.onSave();
+            }
             // 1. Save Customizable File Status Colors
             ZanGitApp.workspace.colorModified = GitWorkspaceStore.FormatHexRgb(cpMod.CurrentRgb());
             ZanGitApp.workspace.colorAdded = GitWorkspaceStore.FormatHexRgb(cpAdd.CurrentRgb());

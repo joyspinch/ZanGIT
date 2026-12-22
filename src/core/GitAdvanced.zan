@@ -198,10 +198,11 @@ namespace ZanGit.Core {
         }
 
         public GitOpResult SubmoduleUpdate() {
-            List<string> args = new List<string>();
+            GitAuthManager auth = GitAuthManager.Load();
+            List<string> args = auth.BuildGitNetworkPrefixArgs(this.workDir, "");
             args.Add("-C"); args.Add(this.workDir);
             args.Add("submodule"); args.Add("update"); args.Add("--init"); args.Add("--recursive");
-            return this.RunGitHelper(args, "Submodules updated", "Submodule update failed");
+            return this.RunGitHelper(args, "已同步并更新全部子模块", "更新子模块失败");
         }
 
         // Pure-Zan Worktree discovery (main + .git/worktrees/* — zero subprocesses!).

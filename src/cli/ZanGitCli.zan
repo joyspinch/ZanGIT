@@ -30,6 +30,19 @@ namespace ZanGit.Cli {
                 Console.WriteLine("Initialized empty ZanGIT repository in " + created.gitDir);
                 return 0;
             }
+            if (cmd == "clone") {
+                if (args.Length <= argStart + 1) {
+                    Console.WriteLine("usage: zangit clone <url> <target-dir>");
+                    return 1;
+                }
+                GitOpResult cr = GitRepository.Clone(args[argStart], args[argStart + 1]);
+                Console.WriteLine(cr.message);
+                if (!cr.ok && cr.output != "") { Console.WriteLine(cr.output); }
+                return cr.ok ? 0 : 1;
+            }
+            if (cmd == "auth") {
+                return ZanGitCli.CmdAuth(repoPath, args, argStart);
+            }
             if (cmd == "batch") {
                 string rootDir = args.Length > argStart ? args[argStart] : repoPath;
                 string action = args.Length > argStart + 1 ? args[argStart + 1] : "status";
@@ -308,6 +321,13 @@ namespace ZanGit.Cli {
                 Console.WriteLine(rr.message);
                 return rr.ok ? 0 : 1;
             }
+            if (cmd == "fetch" || cmd == "pull" || cmd == "push") {
+                string rem = args.Length > argStart ? args[argStart] : "";
+                GitOpResult nr = repo.RemoteSyncTarget(cmd, rem);
+                Console.WriteLine(nr.message);
+                if (!nr.ok && nr.output != "") { Console.WriteLine(nr.output); }
+                return nr.ok ? 0 : 1;
+            }
             if (cmd == "bench") {
                 return ZanGitCli.CmdBench(repo);
             }
@@ -553,10 +573,80 @@ namespace ZanGit.Cli {
             return 1;
         }
 
+        private static int CmdAuth(string repoPath, string[] args, int argStart) {
+            GitAuthManager auth = GitAuthManager.Load();
+            string sub = args.Length > argStart ? args[argStart] : "list";
+            if (sub == "list") {
+                Console.WriteLine("Credentials (" + Convert.ToString(auth.credentials.Count) + "):");
+                int i = 0;
+                while (i < auth.credentials.Count) {
+                    GitHostCredential c = auth.credentials[i];
+                    Console.WriteLine("  " + c.origin + "  user=" + (c.username != "" ? c.username : "(token)") + "  secret=" + c.MaskedSecret());
+                    i = i + 1;
+                }
+                Console.WriteLine("Trusted SSL Origins (" + Convert.ToString(auth.trustedSslOrigins.Count) + "):");
+                i = 0;
+                while (i < auth.trustedSslOrigins.Count) {
+                    Console.WriteLine("  " + auth.trustedSslOrigins[i]);
+                    i = i + 1;
+                }
+                Console.WriteLine("Custom CA Cert: " + (auth.customCaCertPath != "" ? auth.customCaCertPath : "(system default)"));
+                Console.WriteLine("Default SSH Key: " + (auth.defaultSshKeyPath != "" ? auth.defaultSshKeyPath : "(ssh default)"));
+                return 0;
+            }
+            if (sub == "add-token" && args.Length > argStart + 3) {
+                auth.SetCredential(args[argStart + 1], args[argStart + 2], args[argStart + 3]);
+                auth.Save();
+                Console.WriteLine("Saved credential for " + GitAuthManager.NormalizeOriginKey(args[argStart + 1]));
+                return 0;
+            }
+            if (sub == "remove-token" && args.Length > argStart + 1) {
+                bool ok = auth.RemoveCredential(args[argStart + 1]);
+                auth.Save();
+                Console.WriteLine(ok ? "Removed credential" : "Credential not found");
+                return ok ? 0 : 1;
+            }
+            if (sub == "trust-ssl" && args.Length > argStart + 1) {
+                auth.TrustSslOrigin(args[argStart + 1]);
+                auth.Save();
+                Console.WriteLine("Trusted SSL origin: " + GitAuthManager.NormalizeOriginKey(args[argStart + 1]));
+                return 0;
+            }
+            if (sub == "untrust-ssl" && args.Length > argStart + 1) {
+                bool ok = auth.UntrustSslOrigin(args[argStart + 1]);
+                auth.Save();
+                Console.WriteLine(ok ? "Removed SSL trust" : "Origin not found");
+                return ok ? 0 : 1;
+            }
+            if (sub == "ca-cert" && args.Length > argStart + 1) {
+                auth.customCaCertPath = args[argStart + 1];
+                auth.Save();
+                Console.WriteLine("Set custom CA bundle: " + auth.customCaCertPath);
+                return 0;
+            }
+            if (sub == "ssh-key" && args.Length > argStart + 1) {
+                auth.defaultSshKeyPath = args[argStart + 1];
+                auth.Save();
+                Console.WriteLine("Set default SSH key: " + auth.defaultSshKeyPath);
+                return 0;
+            }
+            if (sub == "convert-url" && args.Length > argStart + 1) {
+                Console.WriteLine(GitAuthManager.ConvertUrlProtocol(args[argStart + 1]));
+                return 0;
+            }
+            if (sub == "test" && args.Length > argStart + 1) {
+                GitOpResult tr = auth.TestRemoteConnection(repoPath, args[argStart + 1]);
+                Console.WriteLine(tr.message);
+                return tr.ok ? 0 : 1;
+            }
+            Console.WriteLine("usage: zangit auth [list | add-token <host> <user> <token> | remove-token <host> | trust-ssl <host> | untrust-ssl <host> | ca-cert <pem> | ssh-key <key> | convert-url <url> | test <url|remote>]");
+            return 1;
+        }
+
         private static void PrintUsage() {
             Console.WriteLine("ZanGIT - Pure-Zan Cross-Platform High-Performance Git Engine & CLI (" + GitPlatform.OSName() + ")");
             Console.WriteLine("Usage: zangit [-C <repo>] <command> [args]");
-            Console.WriteLine("Commands: init, status, log [-n N] [--grep Q], diff [ref|file], add <path|.>, unstage [path], commit -m <msg> [--amend], branch [name|-d name], checkout <branch>, tag [name], config [--global] [key [val]|--list|--unset key], remote [-v|add|set-url|rename|remove], ignore [show|add], batch, bench");
+            Console.WriteLine("Commands: init, clone <url> <dir>, status, log [-n N] [--grep Q], diff [ref|file], add <path|.>, unstage [path], commit -m <msg> [--amend], fetch, pull, push, auth [...], config [...], remote [...], ignore [...], batch, bench");
         }
     }
 }

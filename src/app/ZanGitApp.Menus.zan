@@ -203,6 +203,7 @@ public partial class ZanGitApp : Form {
         menu.AddItem("批量清理残留锁文件 (.lock)", () => { ZanGitApp.StartStreamingBatch("clean-locks", ""); });
         menu.AddItem("全量刷新所有仓库状态", () => { ZanGitApp.RefreshRepoManagerListAsync(true); });
         menu.AddItem("全局 Git 配置 (~/.gitconfig)...", () => { ZanGitApp.ShowRepoConfigModal("", 0); });
+        menu.AddItem("认证、令牌与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal("", 5); });
         menu.AddItem("文件状态颜色配置...", () => { ZanGitApp.ShowRepoConfigModal("", 4); });
         menu.AddSeparator();
         menu.AddItem("关闭全部已打开的仓库标签页", () => { ZanGitApp.CloseAllRepoTabs(); });
@@ -258,6 +259,7 @@ public partial class ZanGitApp : Form {
         menu.AddSeparator();
         menu.AddItem("仓库与全局 Git 配置 (.git/config)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 0); });
         menu.AddItem("管理远端仓库 (Remotes)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 1); });
+        menu.AddItem("认证、令牌与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 5); });
         menu.AddItem("编辑忽略规则 (.gitignore)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 2); });
         menu.AddItem("文件状态颜色配置...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 4); });
         menu.AddSeparator();
@@ -446,6 +448,7 @@ public partial class ZanGitApp : Form {
             } else if (n.path == "grp:remote") {
                 menu.AddItem("抓取所有远端更新 (Fetch)", () => { ZanGitApp.OnRepoFetch(); });
                 menu.AddItem("新增 / 管理远端配置...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 1); });
+                menu.AddItem("认证与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 5); });
             } else if (n.path == "grp:submodules") {
                 menu.AddItem("同步并更新全部子模块 (submodule update)", () => { ZanGitApp.DoSubmoduleUpdateAsync(sess); });
                 menu.AddItem("检视 Worktree 与子模块详情", () => { ZanGitApp.OnShowWorktrees(); });
@@ -507,6 +510,21 @@ public partial class ZanGitApp : Form {
                         }
                     }
                 );
+            });
+            string swappedProto = GitAuthManager.ConvertUrlProtocol(curUrl);
+            if (swappedProto != "" && swappedProto != curUrl) {
+                string swapLbl = GitAuthManager.IsHttpUrl(swappedProto) ? "一键切换此远端为 HTTPS 地址" : "一键切换此远端为 SSH 地址";
+                menu.AddItem(swapLbl, () => {
+                    GitRepository repo = GitRepository.Open(sess.repoPath);
+                    if (repo != null) {
+                        GitOpResult r = repo.SetRemoteUrl(remName, swappedProto);
+                        ZanGitApp.RecordOpResult("remote-swap-proto", r);
+                        ZanGitApp.ReloadSessionAsync(sess);
+                    }
+                });
+            }
+            menu.AddItem("认证与 SSL/SSH 证书管理...", () => {
+                ZanGitApp.ShowRepoConfigModal(sess.repoPath, 5);
             });
             menu.AddItem("管理全部远端仓库...", () => {
                 ZanGitApp.ShowRepoConfigModal(sess.repoPath, 1);

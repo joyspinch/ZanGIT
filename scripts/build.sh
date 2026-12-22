@@ -40,6 +40,7 @@ CORE_SRCS=(
   "$ROOT/src/core/GitRepository.zan"
   "$ROOT/src/core/GitRepository.Ops.zan"
   "$ROOT/src/core/GitRepository.Hunk.zan"
+  "$ROOT/src/core/GitAuthManager.zan"
   "$ROOT/src/core/GitAdvanced.zan"
   "$ROOT/src/core/GitResourceGuard.zan"
   "$ROOT/src/core/GitWorkspaceStore.zan"
@@ -73,6 +74,7 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
       "$ROOT/src/app/ZanGitApp.Menus.zan" \
       "$ROOT/src/app/ZanGitApp.Modals.zan" \
       "$ROOT/src/app/ZanGitApp.ConfigModal.zan" \
+      "$ROOT/src/app/ZanGitApp.AuthModal.zan" \
       --entry "$ROOT/src/app/ZanGitApp.zan" \
       --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
       --auto-stdlib \

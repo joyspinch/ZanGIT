@@ -905,25 +905,32 @@ namespace ZanGit.Core {
             return new GitOpResult(true, "已丢弃 " + Convert.ToString(count) + " 个文件的修改", "");
         }
 
-        // Clone remote repo into targetDir.
+        // Clone remote repo into targetDir (non-hanging, injecting saved PAT tokens, SSL trust & SSH keys).
         public static GitOpResult Clone(string url, string targetDir) {
             if (url == null || url.Trim().Length == 0) {
                 return new GitOpResult(false, "Clone URL 不能为空", "");
             }
+            string cleanUrl = url.Trim();
             string normDir = GitRepository.NormalizeUserPath(targetDir);
             if (normDir == "") {
                 return new GitOpResult(false, "目标目录不能为空", "");
             }
-            List<string> args = new List<string>();
-            args.Add("-c"); args.Add("gc.auto=0");
+            GitAuthManager auth = GitAuthManager.Load();
+            List<string> args = auth.BuildGitNetworkPrefixArgs("", cleanUrl);
             args.Add("clone");
-            args.Add(url.Trim());
+            args.Add(cleanUrl);
             args.Add(normDir);
             ProcessResult pr = Process.CaptureSafe("git", args, 120000);
+            string combined = pr.Text().Trim();
             if (pr.Ok()) {
-                return new GitOpResult(true, "克隆成功: " + normDir, pr.Text().Trim());
+                return new GitOpResult(true, "克隆成功: " + normDir, combined);
             }
-            return new GitOpResult(false, "克隆失败 (exit " + Convert.ToString(pr.ExitCode()) + ")", pr.Text().Trim());
+            GitAuthDiagnosis diag = GitAuthManager.DiagnoseError(combined, cleanUrl);
+            if (diag.IsAuthOrCertIssue()) {
+                return new GitOpResult(false, "克隆失败 — " + diag.title, combined);
+            }
+            string firstErr = combined != "" ? GitRepository.FirstLine(combined) : "";
+            return new GitOpResult(false, "克隆失败" + (firstErr != "" ? (": " + firstErr) : (" (exit " + Convert.ToString(pr.ExitCode()) + ")")), combined);
         }
 
         // SourceGit-parity Merge / Rebase / Cherry-Pick / Revert
@@ -1040,19 +1047,25 @@ namespace ZanGit.Core {
             return rems.Count > 0 ? rems[0].name : "";
         }
 
-        // Remote network sync (fetch/pull/push) with gc.auto=0 & maintenance.auto=0 and automatic upstream setup on new-branch push.
+        public string RemoteUrlForName(string remoteName) {
+            string nm = this.PreferredRemoteName(remoteName);
+            if (nm == "") { return ""; }
+            return this.GetLocalConfig("remote", nm, "url");
+        }
+
+        // Remote network sync (fetch/pull/push) with non-hanging auth/cert injection, gc.auto=0 & automatic upstream setup.
         public GitOpResult RemoteSync(string action) {
             return this.RemoteSyncTarget(action, "");
         }
 
         public GitOpResult RemoteSyncTarget(string action, string targetRemote) {
-            List<string> args = new List<string>();
-            args.Add("-c"); args.Add("gc.auto=0");
-            args.Add("-c"); args.Add("maintenance.auto=0");
+            string rem = this.PreferredRemoteName(targetRemote);
+            string remUrl = rem != "" ? this.GetLocalConfig("remote", rem, "url") : "";
+            GitAuthManager auth = GitAuthManager.Load();
+            List<string> args = auth.BuildGitNetworkPrefixArgs(this.workDir, remUrl);
             args.Add("-C");
             args.Add(this.workDir);
             string cnName = action;
-            string rem = this.PreferredRemoteName(targetRemote);
             bool hasBranch = this.currentBranch != "" && !this.currentBranch.StartsWith("(");
             string trackedRem = hasBranch ? this.GetLocalConfig("branch", this.currentBranch, "remote") : "";
 
@@ -1086,7 +1099,12 @@ namespace ZanGit.Core {
                 return new GitOpResult(false, "不支持的远端操作: " + action, "");
             }
             GitOpResult r = this.RunGitHelper(args, cnName + " 完成", cnName + " 失败");
-            if (r.ok && r.output != "") {
+            if (!r.ok && r.output != "") {
+                GitAuthDiagnosis diag = GitAuthManager.DiagnoseError(r.output, remUrl);
+                if (diag.IsAuthOrCertIssue()) {
+                    r.message = cnName + " 失败 — " + diag.title;
+                }
+            } else if (r.ok && r.output != "") {
                 if (r.output.IndexOf("Already up to date") >= 0 || r.output.IndexOf("Already up-to-date") >= 0) {
                     r.message = cnName + " 完成（已是最新）";
                 } else if (r.output.IndexOf("Everything up-to-date") >= 0) {

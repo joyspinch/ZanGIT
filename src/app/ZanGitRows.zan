@@ -357,3 +357,44 @@ public class RemoteConfigRow : Control {
         prefW = app.Scale(520);
     }
 }
+
+public class AuthCredentialRow : Control {
+    public GitHostCredential item;
+
+    public static Control Of(GitHostCredential it) { return new AuthCredentialRow(it); }
+
+    public AuthCredentialRow(GitHostCredential it) {
+        this.InitControl("zgit_authrow");
+        this.Class = "zgit-row";
+        this.item = it;
+
+        Flex row = Flex.Row();
+        row.AddClass("zgit-commit-line flex-1");
+        row.Align("center");
+        row.Grow();
+
+        Label hostLbl = new Label(ZanGitStyle.SanitizeLine(it.origin));
+        hostLbl.AddClass("zgit-ref-pill strong shrink-0");
+        row.Add(hostLbl);
+
+        string userTxt = (it.username != null && it.username != "") ? ("账号: " + it.username) : "令牌直连 (PAT)";
+        Label userLbl = new Label(ZanGitStyle.SanitizeLine(userTxt));
+        userLbl.AddClass("zgit-commit-msg flex-1");
+        userLbl.Grow();
+        row.Add(userLbl);
+
+        Label maskLbl = new Label(it.MaskedSecret());
+        maskLbl.AddClass("zgit-sha-pill shrink-0");
+        row.Add(maskLbl);
+
+        this.Add(row);
+    }
+
+    public override string StyleType() { return "listrow"; }
+
+    public override void OnMeasure(App app) {
+        StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
+        prefH = s.HeightOr(app.Scale(32));
+        prefW = app.Scale(520);
+    }
+}

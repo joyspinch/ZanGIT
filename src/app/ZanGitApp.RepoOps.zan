@@ -204,8 +204,8 @@ public partial class ZanGitApp : Form {
             return new GitOpResult(pr.ok, cr.message + " | " + pr.message, pr.output);
         }, (GitOpResult r) => {
             ZanGitApp.busy = false;
-            ZanGitApp.RecordOpResult(alsoPush ? "commit+push" : "commit", r);
-            if (r.ok) {
+            bool commitDone = r.ok || (alsoPush && r.message.StartsWith("Committed "));
+            if (commitDone) {
                 sess.draftCommitMsg = "";
                 sess.amendChecked = false;
                 ZanGitApp.commitMsgArea.SetText("");
@@ -213,6 +213,17 @@ public partial class ZanGitApp : Form {
                 ZanGitApp.UpdateSubjectCounter();
             }
             ZanGitApp.ReloadSessionAsync(sess);
+            if (!r.ok && alsoPush && commitDone) {
+                GitRepository rCheck = GitRepository.Open(repoPath);
+                string remNm = rCheck != null ? rCheck.PreferredRemoteName("") : "origin";
+                string remUrl = rCheck != null ? rCheck.RemoteUrlForName(remNm) : "";
+                if (ZanGitApp.TryHandleRemoteAuthFailure("commit+push", repoPath, remNm, remUrl, r, () => {
+                    ZanGitApp.RunRemoteForRepoAsync(repoPath, "push");
+                }, null)) {
+                    return;
+                }
+            }
+            ZanGitApp.RecordOpResult(alsoPush ? "commit+push" : "commit", r);
         });
     }
 
@@ -247,6 +258,8 @@ public partial class ZanGitApp : Form {
             ZanGitApp.ShowRepoConfigModal(repoPath, 1);
             return;
         }
+        string effRemName = preCheck != null ? preCheck.PreferredRemoteName(remoteName) : remoteName;
+        string effRemUrl = preCheck != null ? preCheck.RemoteUrlForName(effRemName) : "";
         ZanGitApp.busy = true;
         string remSuffix = (remoteName != null && remoteName != "") ? (" (" + remoteName + ")") : "";
         ZanGitApp.SetStatus("正在对 " + Path.GetFileName(repoPath) + " 执行 " + action + remSuffix + " ...", "Network Sync...");
@@ -256,10 +269,16 @@ public partial class ZanGitApp : Form {
             return repo.RemoteSyncTarget(action, remoteName);
         }, (GitOpResult r) => {
             ZanGitApp.busy = false;
-            ZanGitApp.RecordOpResult("remote-" + action, r);
             RepoTabSession openSess = ZanGitApp.FindOpenSession(repoPath);
             if (openSess != null) { ZanGitApp.ReloadSessionAsync(openSess); }
             else { ZanGitApp.RefreshRepoManagerListAsync(false); }
+            if (!r.ok) {
+                bool handled = ZanGitApp.TryHandleRemoteAuthFailure("remote-" + action, repoPath, effRemName, effRemUrl, r, () => {
+                    ZanGitApp.RunRemoteTargetForRepoAsync(repoPath, action, remoteName);
+                }, null);
+                if (handled) { return; }
+            }
+            ZanGitApp.RecordOpResult("remote-" + action, r);
         });
     }
 

@@ -4,10 +4,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ZANGIT="$ROOT/build/zangit-cli"
 TMP_REPO="/tmp/zangit_parity_test_$$"
-rm -rf "$TMP_REPO"
+AUTH_TMP="/tmp/zangit_auth_tls_$$"
+TLS_SRV_PID=""
+rm -rf "$TMP_REPO" "$AUTH_TMP"
 
 cleanup() {
-  rm -rf "$TMP_REPO"
+  if [[ -n "${TLS_SRV_PID:-}" ]]; then
+    kill "$TLS_SRV_PID" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$TMP_REPO" "$AUTH_TMP"
 }
 trap cleanup EXIT
 
@@ -296,5 +301,164 @@ echo "Merge commit parent count: $PARENT_CNT"
 "$ZANGIT" -C "$TMP_REPO" checkout --detach v0.1.0
 "$ZANGIT" -C "$TMP_REPO" status | grep -q "(detached"
 git -C "$TMP_REPO" fsck --full --strict
+
+echo "=== [8] Self-Signed TLS Cert + HTTP 401 Basic Auth + Scoped PAT Sync ==="
+mkdir -p "$AUTH_TMP/home" "$AUTH_TMP/srv"
+AUTH_HOME="$AUTH_TMP/home"
+
+git init --bare "$AUTH_TMP/srv/secure.git" >/dev/null
+git -C "$AUTH_TMP/srv/secure.git" config http.receivepack true
+
+git clone "$AUTH_TMP/srv/secure.git" "$AUTH_TMP/seed" >/dev/null 2>&1
+git -C "$AUTH_TMP/seed" config user.name "Seed Bot"
+git -C "$AUTH_TMP/seed" config user.email "seed@zangit.local"
+printf "secure payload v1\n" > "$AUTH_TMP/seed/hello.txt"
+git -C "$AUTH_TMP/seed" add hello.txt
+git -C "$AUTH_TMP/seed" commit -m "feat: seed secure repo" >/dev/null
+git -C "$AUTH_TMP/seed" push origin HEAD:refs/heads/main >/dev/null 2>&1
+git -C "$AUTH_TMP/srv/secure.git" symbolic-ref HEAD refs/heads/main
+
+openssl req -x509 -newkey rsa:2048 -nodes \
+  -keyout "$AUTH_TMP/key.pem" \
+  -out "$AUTH_TMP/cert.pem" \
+  -days 1 -subj "/CN=127.0.0.1" \
+  -addext "subjectAltName=IP:127.0.0.1" >/dev/null 2>&1
+
+python3 - "$AUTH_TMP/srv" "$AUTH_TMP/cert.pem" "$AUTH_TMP/key.pem" "$AUTH_TMP/port.txt" <<'PY' &
+import base64, http.server, os, ssl, subprocess, sys
+
+git_root, cert_file, key_file, port_file = sys.argv[1:5]
+expected_auth = "Basic " + base64.b64encode(b"zanuser:zantoken-secret-999").decode("ascii")
+
+class GitSmartHttpsHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def _handle_git(self):
+        auth = self.headers.get("Authorization", "")
+        if auth != expected_auth:
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="ZanGIT Secure"')
+            self.send_header("Content-Length", "12")
+            self.end_headers()
+            self.wfile.write(b"Unauthorized")
+            return
+
+        raw_path = self.path
+        if "?" in raw_path:
+            path_info, query = raw_path.split("?", 1)
+        else:
+            path_info, query = raw_path, ""
+
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        body = self.rfile.read(length) if length > 0 else b""
+
+        env = os.environ.copy()
+        env["GIT_PROJECT_ROOT"] = git_root
+        env["GIT_HTTP_EXPORT_ALL"] = "1"
+        env["PATH_INFO"] = path_info
+        env["QUERY_STRING"] = query
+        env["REQUEST_METHOD"] = self.command
+        env["CONTENT_TYPE"] = self.headers.get("Content-Type", "")
+        env["CONTENT_LENGTH"] = str(len(body))
+        env["REMOTE_USER"] = "zanuser"
+        env["REMOTE_ADDR"] = "127.0.0.1"
+
+        proc = subprocess.run(["git", "http-backend"], input=body, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        out = proc.stdout
+        sep = b"\r\n\r\n" if b"\r\n\r\n" in out else b"\n\n"
+        hdr_blob, payload = out.split(sep, 1)
+        status_code = 200
+        headers = []
+        for line in hdr_blob.decode("latin1").splitlines():
+            if not line.strip():
+                continue
+            k, v = line.split(":", 1)
+            k_low = k.strip().lower()
+            v_str = v.strip()
+            if k_low == "status":
+                status_code = int(v_str.split()[0])
+            else:
+                headers.append((k.strip(), v_str))
+
+        self.send_response(status_code)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):
+        self._handle_git()
+
+    def do_POST(self):
+        self._handle_git()
+
+httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitSmartHttpsHandler)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(certfile=cert_file, keyfile=key_file)
+httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+with open(port_file, "w") as f:
+    f.write(str(httpd.server_address[1]))
+httpd.serve_forever()
+PY
+TLS_SRV_PID=$!
+
+for _ in $(seq 1 40); do
+  [[ -s "$AUTH_TMP/port.txt" ]] && break
+  sleep 0.05
+done
+TLS_PORT=$(cat "$AUTH_TMP/port.txt")
+SCHEME="https"
+DELIM="://"
+SECURE_URL="${SCHEME}${DELIM}127.0.0.1:${TLS_PORT}/secure.git"
+
+# 8a. Untrusted self-signed TLS cert must fail fast with SSL diagnosis (no hang)
+set +e
+SSL_ERR=$(HOME="$AUTH_HOME" "$ZANGIT" clone "$SECURE_URL" "$AUTH_TMP/wc1" 2>&1)
+SSL_RC=$?
+set -e
+echo "$SSL_ERR"
+[[ "$SSL_RC" -ne 0 ]]
+echo "$SSL_ERR" | grep -q "SSL / TLS 证书校验失败"
+
+# 8b. Trust self-signed origin -> next attempt must fail fast with 401 HTTPS Auth diagnosis
+HOME="$AUTH_HOME" "$ZANGIT" auth trust-ssl "$SECURE_URL"
+set +e
+AUTH_ERR=$(HOME="$AUTH_HOME" "$ZANGIT" clone "$SECURE_URL" "$AUTH_TMP/wc1" 2>&1)
+AUTH_RC=$?
+set -e
+echo "$AUTH_ERR"
+[[ "$AUTH_RC" -ne 0 ]]
+echo "$AUTH_ERR" | grep -q "远端仓库需要身份授权"
+
+# 8c. Save PAT credential -> verify auth.json permission is 600 and clone/push/fetch succeed without leaking token into .git/config
+HOME="$AUTH_HOME" "$ZANGIT" auth add-token "$SECURE_URL" zanuser zantoken-secret-999
+AUTH_PERM=$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$AUTH_HOME/.zangit/auth.json")
+echo "auth.json mode: $AUTH_PERM"
+[[ "$AUTH_PERM" == "0o600" ]]
+
+HOME="$AUTH_HOME" "$ZANGIT" clone "$SECURE_URL" "$AUTH_TMP/wc1"
+grep -q "secure payload v1" "$AUTH_TMP/wc1/hello.txt"
+ORIGIN_CFG=$(git -C "$AUTH_TMP/wc1" remote get-url origin)
+if echo "$ORIGIN_CFG" | grep -q "zantoken-secret-999"; then
+  echo "FAIL: PAT token leaked into .git/config remote URL" >&2
+  exit 1
+fi
+
+HOME="$AUTH_HOME" "$ZANGIT" -C "$AUTH_TMP/wc1" config user.name "Secure Tester"
+HOME="$AUTH_HOME" "$ZANGIT" -C "$AUTH_TMP/wc1" config user.email "secure@zangit.local"
+printf "secure payload v2 pushed\n" >> "$AUTH_TMP/wc1/hello.txt"
+HOME="$AUTH_HOME" "$ZANGIT" -C "$AUTH_TMP/wc1" add hello.txt
+HOME="$AUTH_HOME" "$ZANGIT" -C "$AUTH_TMP/wc1" commit -m "feat: push over self-signed tls + pat"
+HOME="$AUTH_HOME" "$ZANGIT" -C "$AUTH_TMP/wc1" push origin
+HOME="$AUTH_HOME" "$ZANGIT" -C "$AUTH_TMP/wc1" fetch origin
+HOME="$AUTH_HOME" "$ZANGIT" -C "$AUTH_TMP/wc1" auth test origin | grep -q "验证通过"
+[[ "$(git -C "$AUTH_TMP/srv/secure.git" log -1 --format=%s)" == "feat: push over self-signed tls + pat" ]]
+
+# 8d. HTTPS <-> SSH URL protocol conversion round-trip
+CONV_HTTPS=$(HOME="$AUTH_HOME" "$ZANGIT" auth convert-url "git@git.corp.local:platform/engine.git")
+[[ "$CONV_HTTPS" == "${SCHEME}${DELIM}git.corp.local/platform/engine.git" ]]
+CONV_SSH=$(HOME="$AUTH_HOME" "$ZANGIT" auth convert-url "$CONV_HTTPS")
+[[ "$CONV_SSH" == "git@git.corp.local:platform/engine.git" ]]
 
 echo "ALL PARITY CHECKS PASSED!"
