@@ -233,6 +233,19 @@ public partial class ZanGitApp : Form {
             return;
         }
         bool doAmend = ZanGitApp.amendCheckbox != null && ZanGitApp.amendCheckbox.IsChecked();
+        if (!doAmend && sess.loaded) {
+            int stgCnt = 0;
+            int si = 0;
+            while (si < sess.snap.statusItems.Count) {
+                if (sess.snap.statusItems[si].IsStaged()) { stgCnt = stgCnt + 1; }
+                si = si + 1;
+            }
+            if (stgCnt == 0) {
+                ZanGitApp.SetStatus("暂存区为空，请先暂存要提交的文件", "Nothing staged");
+                Message.Warning(app, "暂存区为空，请先暂存要提交的文件");
+                return;
+            }
+        }
         ZanGitApp.busy = true;
         ZanGitApp.SetCommitButtonsBusy(true, alsoPush);
         ZanGitApp.SetStatus(alsoPush ? "正在提交并推送..." : "正在提交更改...", alsoPush ? "Commit & Push..." : "Committing...");

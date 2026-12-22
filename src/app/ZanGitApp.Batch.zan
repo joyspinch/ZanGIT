@@ -11,6 +11,34 @@ using Zan.Gui.Dialogs;
 using Zan.Gui.DataTable;
 using ZanGit.Core;
 
+public class BatchRunState {
+    public List<string> targets;
+    public string action;
+    public string arg1;
+    public int maxConcurrency;
+    public int nextIdx;
+    public int inFlight;
+    public int completed;
+    public int okCnt;
+    public int skipCnt;
+    public int failCnt;
+    public bool finished;
+
+    public BatchRunState(List<string> t, string act, string a1, int conc) {
+        this.targets = t;
+        this.action = act;
+        this.arg1 = a1;
+        this.maxConcurrency = conc > 0 ? conc : 5;
+        this.nextIdx = 0;
+        this.inFlight = 0;
+        this.completed = 0;
+        this.okCnt = 0;
+        this.skipCnt = 0;
+        this.failCnt = 0;
+        this.finished = false;
+    }
+}
+
 public partial class ZanGitApp : Form {
     // ---- Clean Multi-Repository DataGrid<RepoSummary> & Streaming Batch Engine ----
 
@@ -232,7 +260,18 @@ public partial class ZanGitApp : Form {
         ZanGitApp.ui.GetApp().RequestRedraw();
     }
 
+    static void SetRepoRefreshButtonBusy(bool isBusy) {
+        if (ZanGitApp.ui == null) { return; }
+        Button refBtn = (Button)ZanGitApp.ui.Ctl("BtnRefreshRepoList");
+        if (refBtn != null) {
+            refBtn.SetText(isBusy ? "刷新中..." : "刷新");
+            refBtn.Disabled.Set(isBusy);
+        }
+        ZanGitApp.ui.GetApp().RequestRedraw();
+    }
+
     static void RefreshRepoManagerListAsync(bool deepStatus) {
+        ZanGitApp.SetRepoRefreshButtonBusy(true);
         List<string> pathsCopy = new List<string>();
         Dictionary<string, bool> prevSelected = new Dictionary<string, bool>();
         Dictionary<string, string> prevBatch = new Dictionary<string, string>();
@@ -264,6 +303,7 @@ public partial class ZanGitApp : Form {
             }
             return list;
         }, (List<RepoSummary> summaries) => {
+            ZanGitApp.SetRepoRefreshButtonBusy(false);
             int si = 0;
             while (si < summaries.Count) {
                 summaries[si].isOpenTab = (ZanGitApp.FindOpenSession(summaries[si].path) != null);
@@ -414,37 +454,107 @@ public partial class ZanGitApp : Form {
         ZanGitApp.StartStreamingBatchOnTargets(ZanGitApp.CollectBatchTargetPaths(), action, arg1);
     }
 
+    static void SetBatchButtonsBusy(bool isBusy) {
+        if (ZanGitApp.ui == null) { return; }
+        Button bPull = (Button)ZanGitApp.ui.Ctl("BtnBatchPull");
+        Button bPush = (Button)ZanGitApp.ui.Ctl("BtnBatchPush");
+        Button bFetch = (Button)ZanGitApp.ui.Ctl("BtnBatchFetch");
+        Button bMore = (Button)ZanGitApp.ui.Ctl("BtnBatchMore");
+        if (bPull != null) { bPull.Disabled.Set(isBusy); }
+        if (bPush != null) { bPush.Disabled.Set(isBusy); }
+        if (bFetch != null) { bFetch.Disabled.Set(isBusy); }
+        if (bMore != null) { bMore.Disabled.Set(isBusy); }
+        ZanGitApp.ui.GetApp().RequestRedraw();
+    }
+
     static void StartStreamingBatchOnTargets(List<string> targets, string action, string arg1) {
+        App app = ZanGitApp.ui.GetApp();
         if (ZanGitApp.batchRunning) {
             ZanGitApp.SetStatus("已有批量任务正在运行，请等待完成或点击「停止批量」", "Batch Busy");
+            Message.Info(app, "已有批量任务正在运行，请等待完成或点击「停止批量」");
             return;
         }
         if (targets == null || targets.Count == 0) {
             ZanGitApp.SetStatus("仓库列表为空，请先点击「打开仓库」或「扫描目录」", "No Repos");
+            Message.Warning(app, "仓库列表为空，请先打开仓库或扫描目录");
             return;
         }
+        int concurrency = 5;
         ZanGitApp.batchRunning = true;
         ZanGitApp.batchCancelRequested = false;
+        ZanGitApp.SetBatchButtonsBusy(true);
         Control stopBtn = ZanGitApp.ui.Ctl("BtnStopBatch");
         if (stopBtn != null) { stopBtn.SetShown(true); }
 
         ZanGitApp.batchReportLines = new List<GitDiffLine>();
-        ZanGitApp.batchReportLines.Add(new GitDiffLine("M", 0, 0, ">>> 开始批量执行 [" + action + "] — 共 " + Convert.ToString(targets.Count) + " 个仓库（单队列串行防 CPU/SSH 风暴）"));
+        ZanGitApp.batchReportLines.Add(new GitDiffLine("M", 0, 0,
+            ">>> 开始批量执行 [" + action + "] — 共 " + Convert.ToString(targets.Count) + " 个仓库（最多 " + Convert.ToString(concurrency) + " 并发）"));
         if (ZanGitApp.batchReportListView != null) {
             ZanGitApp.batchReportListView.Bind(ZanGitApp.batchReportLines);
         }
 
-        ZanGitApp.RunBatchStepRecursive(targets, 0, action, arg1, 0, 0, 0);
+        BatchRunState state = new BatchRunState(targets, action, arg1, concurrency);
+        ZanGitApp.PumpBatchWorkers(state);
     }
 
-    static void RunBatchStepRecursive(List<string> targets, int idx, string action, string arg1, int okCnt, int skipCnt, int failCnt) {
-        if (ZanGitApp.batchCancelRequested || idx >= targets.Count) {
+    static void PumpBatchWorkers(BatchRunState st) {
+        if (st == null || st.finished) { return; }
+
+        bool launchedAny = false;
+        while (!ZanGitApp.batchCancelRequested && st.inFlight < st.maxConcurrency && st.nextIdx < st.targets.Count) {
+            int myIdx = st.nextIdx;
+            st.nextIdx = st.nextIdx + 1;
+            st.inFlight = st.inFlight + 1;
+            launchedAny = true;
+
+            string targetPath = st.targets[myIdx];
+            RepoSummary rsPre = ZanGitApp.FindRepoSummary(targetPath);
+            if (rsPre != null) {
+                rsPre.lastBatchStatus = "执行中...";
+            }
+
+            ZanGitApp.ui.RunBackground<GitBatchReportItem>((CancellationToken ct) => {
+                return GitResourceGuard.ExecuteSingleBatchStep(targetPath, st.action, st.arg1);
+            }, (GitBatchReportItem rep) => {
+                st.inFlight = st.inFlight - 1;
+                st.completed = st.completed + 1;
+                if (rep.skipped) { st.skipCnt = st.skipCnt + 1; }
+                else if (rep.ok) { st.okCnt = st.okCnt + 1; }
+                else { st.failCnt = st.failCnt + 1; }
+
+                string badge = rep.skipped ? "跳过" : (rep.ok ? "成功" : "失败");
+                string kind = rep.skipped ? " " : (rep.ok ? "+" : "-");
+                ZanGitApp.batchReportLines.Add(new GitDiffLine(kind, 0, st.completed,
+                    "(" + Convert.ToString(st.completed) + "/" + Convert.ToString(st.targets.Count) + ") [" + badge + "] " + rep.repoName + " (" + rep.branch + ") — " + rep.message));
+                if (ZanGitApp.batchReportListView != null) {
+                    ZanGitApp.batchReportListView.Bind(ZanGitApp.batchReportLines);
+                }
+
+                RepoSummary rs = ZanGitApp.FindRepoSummary(rep.repoPath);
+                if (rs != null) {
+                    rs.lastBatchStatus = badge + ": " + rep.message;
+                }
+                if (ZanGitApp.repoManagerGrid != null) {
+                    ZanGitApp.repoManagerGrid.Refresh();
+                }
+
+                ZanGitApp.PumpBatchWorkers(st);
+            });
+        }
+
+        if (launchedAny && ZanGitApp.repoManagerGrid != null) {
+            ZanGitApp.repoManagerGrid.Refresh();
+        }
+
+        if (st.inFlight == 0 && (ZanGitApp.batchCancelRequested || st.nextIdx >= st.targets.Count)) {
+            st.finished = true;
             ZanGitApp.batchRunning = false;
+            ZanGitApp.SetBatchButtonsBusy(false);
             Control stopBtn = ZanGitApp.ui.Ctl("BtnStopBatch");
             if (stopBtn != null) { stopBtn.SetShown(false); }
 
-            string doneTag = ZanGitApp.batchCancelRequested ? "批量已中止" : ("批量 " + action + " 全部完成");
-            string summary = doneTag + " — 成功 " + Convert.ToString(okCnt) + " · 跳过 " + Convert.ToString(skipCnt) + " · 失败 " + Convert.ToString(failCnt);
+            string doneTag = ZanGitApp.batchCancelRequested ? "批量已中止" : ("批量 " + st.action + " 全部完成");
+            string summary = doneTag + " — 成功 " + Convert.ToString(st.okCnt) + " · 跳过 " + Convert.ToString(st.skipCnt) + " · 失败 " + Convert.ToString(st.failCnt);
             Label progLbl = (Label)ZanGitApp.ui.Ctl("BatchProgressTitle");
             if (progLbl != null) { progLbl.Text = summary; }
             ZanGitApp.batchReportLines.Add(new GitDiffLine("M", 0, 0, "=== " + summary + " ==="));
@@ -452,6 +562,13 @@ public partial class ZanGitApp : Form {
                 ZanGitApp.batchReportListView.Bind(ZanGitApp.batchReportLines);
             }
             ZanGitApp.SetStatus(summary, "Batch Done");
+            if (ZanGitApp.ui != null) {
+                if (st.failCnt > 0 || ZanGitApp.batchCancelRequested) {
+                    Message.Warning(ZanGitApp.ui.GetApp(), summary);
+                } else {
+                    Message.Success(ZanGitApp.ui.GetApp(), summary);
+                }
+            }
             ZanGitApp.RefreshRepoManagerListAsync(true);
 
             int ti = 0;
@@ -464,38 +581,13 @@ public partial class ZanGitApp : Form {
             return;
         }
 
-        string targetPath = targets[idx];
-        string progressText = "正在批量 " + action + " (" + Convert.ToString(idx + 1) + "/" + Convert.ToString(targets.Count) + "): " + Path.GetFileName(targetPath) + " ...";
+        string progressText = "正在批量 " + st.action + " — 已完成 " + Convert.ToString(st.completed) + "/" + Convert.ToString(st.targets.Count) + " · 进行中 " + Convert.ToString(st.inFlight) + "（" + Convert.ToString(st.maxConcurrency) + " 并发）";
         Label pLbl = (Label)ZanGitApp.ui.Ctl("BatchProgressTitle");
         if (pLbl != null) { pLbl.Text = progressText; }
-        ZanGitApp.SetStatus(progressText, "Batch Step " + Convert.ToString(idx + 1) + "/" + Convert.ToString(targets.Count));
-
-        ZanGitApp.ui.RunBackground<GitBatchReportItem>((CancellationToken ct) => {
-            return GitResourceGuard.ExecuteSingleBatchStep(targetPath, action, arg1);
-        }, (GitBatchReportItem rep) => {
-            int nextOk = okCnt;
-            int nextSkip = skipCnt;
-            int nextFail = failCnt;
-            if (rep.skipped) { nextSkip = nextSkip + 1; }
-            else if (rep.ok) { nextOk = nextOk + 1; }
-            else { nextFail = nextFail + 1; }
-
-            string badge = rep.skipped ? "跳过" : (rep.ok ? "成功" : "失败");
-            string kind = rep.skipped ? " " : (rep.ok ? "+" : "-");
-            ZanGitApp.batchReportLines.Add(new GitDiffLine(kind, 0, idx + 1,
-                "(" + Convert.ToString(idx + 1) + "/" + Convert.ToString(targets.Count) + ") [" + badge + "] " + rep.repoName + " (" + rep.branch + ") — " + rep.message));
-            if (ZanGitApp.batchReportListView != null) {
-                ZanGitApp.batchReportListView.Bind(ZanGitApp.batchReportLines);
-            }
-
-            RepoSummary rs = ZanGitApp.FindRepoSummary(rep.repoPath);
-            if (rs != null) {
-                rs.lastBatchStatus = badge + ": " + rep.message;
-                ZanGitApp.RebuildFilteredRepos();
-            }
-
-            ZanGitApp.RunBatchStepRecursive(targets, idx + 1, action, arg1, nextOk, nextSkip, nextFail);
-        });
+        ZanGitApp.SetStatus(progressText, "Batch " + Convert.ToString(st.completed) + "/" + Convert.ToString(st.targets.Count));
+        if (ZanGitApp.ui != null) {
+            ZanGitApp.ui.GetApp().RequestRedraw();
+        }
     }
 
     // ---- Shared Helpers & Folder Pickers ----

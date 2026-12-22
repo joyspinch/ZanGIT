@@ -257,11 +257,12 @@ public partial class ZanGitApp : Form {
         menu.AddItem("新建标签 (Tag)...", () => { ZanGitApp.PromptNewTagAt("", "HEAD (" + sess.snap.branch + ")"); });
         menu.AddItem("贮藏当前修改 (Stash)...", () => { ZanGitApp.PromptNewStash(); });
         menu.AddSeparator();
-        menu.AddItem("仓库与全局 Git 配置 (.git/config)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 0); });
+        menu.AddItem("仓库配置 (.git/config)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 0); });
         menu.AddItem("管理远端仓库 (Remotes)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 1); });
-        menu.AddItem("认证、令牌与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 5); });
         menu.AddItem("编辑忽略规则 (.gitignore)...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 2); });
-        menu.AddItem("文件状态颜色配置...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 4); });
+        menu.AddSeparator();
+        menu.AddItem("全局认证与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal("", 5); });
+        menu.AddItem("全局文件状态颜色配置...", () => { ZanGitApp.ShowRepoConfigModal("", 4); });
         menu.AddSeparator();
         menu.AddItem("Worktree 与子模块检视", () => { ZanGitApp.OnShowWorktrees(); });
         menu.AddItem("贡献者提交统计", () => { ZanGitApp.OnShowAuthorStats(); });
@@ -448,7 +449,7 @@ public partial class ZanGitApp : Form {
             } else if (n.path == "grp:remote") {
                 menu.AddItem("抓取所有远端更新 (Fetch)", () => { ZanGitApp.OnRepoFetch(); });
                 menu.AddItem("新增 / 管理远端配置...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 1); });
-                menu.AddItem("认证与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal(sess.repoPath, 5); });
+                menu.AddItem("全局认证与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal("", 5); });
             } else if (n.path == "grp:submodules") {
                 menu.AddItem("同步并更新全部子模块 (submodule update)", () => { ZanGitApp.DoSubmoduleUpdateAsync(sess); });
                 menu.AddItem("检视 Worktree 与子模块详情", () => { ZanGitApp.OnShowWorktrees(); });
@@ -523,8 +524,8 @@ public partial class ZanGitApp : Form {
                     }
                 });
             }
-            menu.AddItem("认证与 SSL/SSH 证书管理...", () => {
-                ZanGitApp.ShowRepoConfigModal(sess.repoPath, 5);
+            menu.AddItem("全局认证与 SSL/SSH 证书管理...", () => {
+                ZanGitApp.ShowRepoConfigModal("", 5);
             });
             menu.AddItem("管理全部远端仓库...", () => {
                 ZanGitApp.ShowRepoConfigModal(sess.repoPath, 1);

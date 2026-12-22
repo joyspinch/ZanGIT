@@ -392,7 +392,7 @@
       <panel id="RepoToolbar" data-label="仓库快捷工具栏">
         <button id="BtnOpenFinder" class="small ghost shrink-0" icon="folder" tip="在系统文件管理器中显示" data-label="文件管理" @click="OnOpenFinder"></button>
         <button id="BtnOpenTerm" class="small ghost shrink-0" icon="list" tip="在系统终端打开当前仓库" data-label="终端" @click="OnOpenTerminal"></button>
-        <button id="BtnRepoConfig" class="small ghost shrink-0" icon="settings" tip="仓库与全局 Git 配置 (.git/config、远端管理、.gitignore)" data-label="配置" @click="OnShowRepoConfig"></button>
+        <button id="BtnRepoConfig" class="small ghost shrink-0" icon="settings" tip="当前仓库配置 (.git/config、远端管理、.gitignore)" data-label="仓库配置" @click="OnShowRepoConfig"></button>
         <button id="BtnMoreTools" class="small ghost shrink-0" tip="Worktree、统计、补丁、操作日志与资源哨兵" data-label="工具 ▾" @click="OnShowToolsMenu"></button>
         <label id="ToolbarLeftSpacer" class="flex-1" data-label=""></label>
         <button id="BtnRepoFetch" class="small ghost shrink-0" icon="world" tip="抓取所有远端最新引用 (Fetch)" data-label="抓取" @click="OnRepoFetch"></button>

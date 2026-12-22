@@ -379,7 +379,7 @@ public partial class ZanGitApp : Form {
         App app = ZanGitApp.ui.GetApp();
         GitAuthManager auth = GitAuthManager.Load();
         string orig = diag.origin != "" ? diag.origin : GitAuthManager.NormalizeOriginKey(diag.remoteUrl);
-        GitHostCredential existing = auth.FindCredential(orig);
+        GitHostCredential? existing = auth.FindCredential(orig);
 
         Modal dlg = new Modal(diag.title);
         dlg.Width(520);

@@ -349,12 +349,12 @@ public partial class ZanGitApp : Form {
         quickOpenBtn.Click.Add(() => { ZanGitApp.OnPickFolder(); });
         extra.Add(quickOpenBtn);
 
-        Button quickCfgBtn = new Button("配置");
+        Button quickCfgBtn = new Button("全局配置");
         quickCfgBtn.name = "BtnQuickConfig";
         quickCfgBtn.Icon = "settings";
         quickCfgBtn.AddClass("tiny ghost shrink-0");
-        quickCfgBtn.Tip = "仓库与全局 Git 配置中心 (Cmd/Ctrl+,)";
-        quickCfgBtn.Click.Add(() => { ZanGitApp.ShowRepoConfigModal(ZanGitApp.ActiveRepoPath(), 0); });
+        quickCfgBtn.Tip = "全局 Git、状态颜色与认证证书配置";
+        quickCfgBtn.Click.Add(() => { ZanGitApp.ShowRepoConfigModal("", 0); });
         extra.Add(quickCfgBtn);
 
         Button guardBtn = new Button("哨兵");

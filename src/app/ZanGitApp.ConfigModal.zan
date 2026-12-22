@@ -75,8 +75,8 @@ public partial class ZanGitApp : Form {
             : "";
 
         string dlgTitle = hasRepo
-            ? ("仓库与全局配置 — " + repoName + (currBranch != "" ? (" [" + currBranch + "]") : ""))
-            : ("全局 Git 与显示配置 — " + GitPlatform.OSName());
+            ? ("仓库配置 — " + repoName + (currBranch != "" ? (" [" + currBranch + "]") : ""))
+            : ("全局配置 — " + GitPlatform.OSName());
 
         Modal dlg = new Modal(dlgTitle);
         dlg.Width(764);
@@ -87,7 +87,7 @@ public partial class ZanGitApp : Form {
         root.Grow();
 
         Segmented nav = new Segmented(hasRepo
-            ? "仓库配置|远端管理|忽略规则|全局配置|状态颜色|认证与证书"
+            ? "仓库配置|远端管理|忽略规则"
             : "全局配置 (~/.gitconfig)|状态颜色|认证与证书");
         nav.name = "SegConfigPane";
         nav.Size.Set("small");
@@ -740,19 +740,20 @@ public partial class ZanGitApp : Form {
         colorPane.Add(colorHint);
 
         // =========================================================================
-        // PANE 5: Authentication, PAT Tokens, SSL/TLS Certificates & SSH Keys
+        // PANE 5: Authentication, PAT Tokens, SSL/TLS Certificates & SSH Keys (Global Only)
         // =========================================================================
-        AuthPaneHandle authHandle = ZanGitApp.BuildAuthAndCertConfigPane(app, hasRepo, canonicalPath);
-        Flex authPane = authHandle.pane;
+        AuthPaneHandle authHandle = !hasRepo ? ZanGitApp.BuildAuthAndCertConfigPane(app, false, "") : null;
+        Flex authPane = authHandle != null ? authHandle.pane : null;
 
         if (hasRepo) {
             root.Add(repoPane);
             root.Add(remPane);
             root.Add(ignPane);
+        } else {
+            root.Add(globPane);
+            root.Add(colorPane);
+            if (authPane != null) { root.Add(authPane); }
         }
-        root.Add(globPane);
-        root.Add(colorPane);
-        root.Add(authPane);
 
         Action<int> switchPane = (int idx) => {
             if (!hasRepo) {
@@ -760,17 +761,14 @@ public partial class ZanGitApp : Form {
                 if (gIdx < 0 || gIdx > 2) { gIdx = 0; }
                 globPane.SetShown(gIdx == 0);
                 colorPane.SetShown(gIdx == 1);
-                authPane.SetShown(gIdx == 2);
+                if (authPane != null) { authPane.SetShown(gIdx == 2); }
                 app.RequestRedraw();
                 return;
             }
-            if (idx < 0 || idx > 5) { idx = 0; }
+            if (idx < 0 || idx > 2) { idx = 0; }
             repoPane.SetShown(idx == 0);
             remPane.SetShown(idx == 1);
             ignPane.SetShown(idx == 2);
-            globPane.SetShown(idx == 3);
-            colorPane.SetShown(idx == 4);
-            authPane.SetShown(idx == 5);
             app.RequestRedraw();
         };
 
@@ -779,7 +777,7 @@ public partial class ZanGitApp : Form {
             if (initialPane == 5 || initialPane == 2) { startPane = 2; }
             else if (initialPane == 4 || initialPane == 1) { startPane = 1; }
             else { startPane = 0; }
-        } else if (startPane < 0 || startPane > 5) {
+        } else if (startPane < 0 || startPane > 2) {
             startPane = 0;
         }
         nav.Select(startPane);
@@ -788,44 +786,8 @@ public partial class ZanGitApp : Form {
 
         // ---- Atomic Save Action ----
         Action saveAll = () => {
-            if (authHandle != null && authHandle.onSave != null) {
-                authHandle.onSave();
-            }
-            // 1. Save Customizable File Status Colors
-            ZanGitApp.workspace.colorModified = GitWorkspaceStore.FormatHexRgb(cpMod.CurrentRgb());
-            ZanGitApp.workspace.colorAdded = GitWorkspaceStore.FormatHexRgb(cpAdd.CurrentRgb());
-            ZanGitApp.workspace.colorDeleted = GitWorkspaceStore.FormatHexRgb(cpDel.CurrentRgb());
-            ZanGitApp.workspace.colorUntracked = GitWorkspaceStore.FormatHexRgb(cpUnt.CurrentRgb());
-            ZanGitApp.workspace.colorRenamed = GitWorkspaceStore.FormatHexRgb(cpRen.CurrentRgb());
-            ZanGitApp.workspace.colorConflict = GitWorkspaceStore.FormatHexRgb(cpCon.CurrentRgb());
-            ZanGitApp.workspace.Save();
-            ZanGitApp.SyncRepoGridStatusColors();
-
-            // 2. Save Global Config (~/.gitconfig)
-            GitConfig.Set(gCfgPath, "user", "", "name", globNameInp.GetText().Trim());
-            GitConfig.Set(gCfgPath, "user", "", "email", globEmailInp.GetText().Trim());
-            string dbVal = globDefBrInp.GetText().Trim();
-            GitConfig.Set(gCfgPath, "init", "", "defaultBranch", dbVal != "" ? dbVal : "main");
-
-            int grSel = globRebaseSeg.Selected();
-            GitConfig.Set(gCfgPath, "pull", "", "rebase", grSel == 1 ? "false" : (grSel == 2 ? "true" : ""));
-
-            int gcSel = globCrlfSeg.Selected();
-            string gcVal = gcSel == 1 ? "input" : (gcSel == 2 ? "true" : (gcSel == 3 ? "false" : ""));
-            GitConfig.Set(gCfgPath, "core", "", "autocrlf", gcVal);
-
-            if (globUtf8Chk.IsChecked()) {
-                GitConfig.Set(gCfgPath, "core", "", "quotepath", "false");
-            } else if (gQuotePath == "false") {
-                GitConfig.Unset(gCfgPath, "core", "", "quotepath");
-            }
-
-            string gpVal = globProxyInp.GetText().Trim();
-            GitConfig.Set(gCfgPath, "http", "", "proxy", gpVal);
-            GitConfig.Set(gCfgPath, "https", "", "proxy", gpVal);
-
-            // 3. Save Local Repo Config (.git/config) & .gitignore if a repo is bound
             if (hasRepo) {
+                // Save Local Repo Config (.git/config) & .gitignore only
                 GitRepository fresh = GitRepository.Open(canonicalPath);
                 if (fresh != null) {
                     fresh.SetLocalConfig("user", "", "name", locNameInp.GetText().Trim());
@@ -870,36 +832,85 @@ public partial class ZanGitApp : Form {
                         }
                     }
                 }
+            } else {
+                // Save Global Config (~/.gitconfig), Status Colors & Auth/Certificates
+                if (authHandle != null && authHandle.onSave != null) {
+                    authHandle.onSave();
+                }
+                ZanGitApp.workspace.colorModified = GitWorkspaceStore.FormatHexRgb(cpMod.CurrentRgb());
+                ZanGitApp.workspace.colorAdded = GitWorkspaceStore.FormatHexRgb(cpAdd.CurrentRgb());
+                ZanGitApp.workspace.colorDeleted = GitWorkspaceStore.FormatHexRgb(cpDel.CurrentRgb());
+                ZanGitApp.workspace.colorUntracked = GitWorkspaceStore.FormatHexRgb(cpUnt.CurrentRgb());
+                ZanGitApp.workspace.colorRenamed = GitWorkspaceStore.FormatHexRgb(cpRen.CurrentRgb());
+                ZanGitApp.workspace.colorConflict = GitWorkspaceStore.FormatHexRgb(cpCon.CurrentRgb());
+                ZanGitApp.workspace.Save();
+                ZanGitApp.SyncRepoGridStatusColors();
+
+                GitConfig.Set(gCfgPath, "user", "", "name", globNameInp.GetText().Trim());
+                GitConfig.Set(gCfgPath, "user", "", "email", globEmailInp.GetText().Trim());
+                string dbVal = globDefBrInp.GetText().Trim();
+                GitConfig.Set(gCfgPath, "init", "", "defaultBranch", dbVal != "" ? dbVal : "main");
+
+                int grSel = globRebaseSeg.Selected();
+                GitConfig.Set(gCfgPath, "pull", "", "rebase", grSel == 1 ? "false" : (grSel == 2 ? "true" : ""));
+
+                int gcSel = globCrlfSeg.Selected();
+                string gcVal = gcSel == 1 ? "input" : (gcSel == 2 ? "true" : (gcSel == 3 ? "false" : ""));
+                GitConfig.Set(gCfgPath, "core", "", "autocrlf", gcVal);
+
+                if (globUtf8Chk.IsChecked()) {
+                    GitConfig.Set(gCfgPath, "core", "", "quotepath", "false");
+                } else if (gQuotePath == "false") {
+                    GitConfig.Unset(gCfgPath, "core", "", "quotepath");
+                }
+
+                string gpVal = globProxyInp.GetText().Trim();
+                GitConfig.Set(gCfgPath, "http", "", "proxy", gpVal);
+                GitConfig.Set(gCfgPath, "https", "", "proxy", gpVal);
             }
 
             dlg.Hide();
-            ZanGitApp.LogCommand("config", hasRepo ? ("saved config & colors for " + repoName) : "saved global ~/.gitconfig & colors");
-            ZanGitApp.SetStatus(hasRepo ? ("已保存「" + repoName + "」配置与状态配色") : "已保存全局 Git 配置与状态配色", "Pure Zan Config");
+            string savedMsg = hasRepo ? ("已保存「" + repoName + "」仓库配置") : "已保存全局 Git 配置与显示设置";
+            ZanGitApp.LogCommand("config", hasRepo ? ("saved repo config for " + repoName) : "saved global ~/.gitconfig & colors");
+            ZanGitApp.SetStatus(savedMsg, "Pure Zan Config");
+            Message.Success(app, savedMsg);
 
-            RepoTabSession curAct = ZanGitApp.ActiveSession();
-            if (curAct != null) {
-                ZanGitApp.RefreshStageFileTrees(curAct);
-                ZanGitApp.UpdateHistoryDetailFiles(curAct, ZanGitApp.currentDetailFiles, "");
-            }
-            if (hasRepo) {
+            if (!hasRepo) {
+                RepoTabSession curAct = ZanGitApp.ActiveSession();
+                if (curAct != null) {
+                    ZanGitApp.RefreshStageFileTrees(curAct);
+                    ZanGitApp.UpdateHistoryDetailFiles(curAct, ZanGitApp.currentDetailFiles, "");
+                }
+            } else {
                 RepoTabSession openSess = ZanGitApp.FindOpenSession(canonicalPath);
                 if (openSess != null) { ZanGitApp.ReloadSessionAsync(openSess); }
             }
             ZanGitApp.RefreshRepoManagerListAsync(false);
         };
 
+        List<Control> acts = new List<Control>();
+        if (hasRepo) {
+            Button openGlobBtn = new Button("全局配置...");
+            openGlobBtn.AddClass("small ghost");
+            openGlobBtn.Tip = "打开全局 Git、状态颜色与认证证书配置";
+            openGlobBtn.Click.Add(() => {
+                dlg.Hide();
+                ZanGitApp.ShowRepoConfigModal("", 0);
+            });
+            acts.Add(openGlobBtn);
+        }
+
         Button cancelBtn = new Button("取消");
         cancelBtn.AddClass("small ghost");
         cancelBtn.Click.Add(() => { dlg.Hide(); });
+        acts.Add(cancelBtn);
 
         Button saveBtn = new Button("保存配置");
         saveBtn.name = "BtnSaveRepoConfig";
         saveBtn.AddClass("small primary");
         saveBtn.Click.Add(saveAll);
-
-        List<Control> acts = new List<Control>();
-        acts.Add(cancelBtn);
         acts.Add(saveBtn);
+
         dlg.Actions(acts);
         dlg.Content(root);
         dlg.Show(app);
