@@ -662,6 +662,26 @@ public partial class ZanGitApp : Form {
         gfProxy.Add(globProxyInp);
         globPane.Add(gfProxy);
 
+        Checkbox globAutoRefreshFocusChk = new Checkbox("切回 ZanGIT 窗口时自动静默刷新仓库列表与当前标签页（4 秒防抖）", ZanGitApp.workspace.autoRefreshOnFocus);
+        globAutoRefreshFocusChk.AddClass("small");
+        globPane.Add(globAutoRefreshFocusChk);
+
+        Flex gfAutoRef = Flex.Column();
+        gfAutoRef.AddClass("zgit-modal-field");
+        Label glAutoRef = new Label("空闲定时自动刷新间隔（批量执行或拖拽多选期间自动暂停）");
+        glAutoRef.AddClass("zgit-sub");
+        gfAutoRef.Add(glAutoRef);
+        Segmented globAutoRefreshSeg = new Segmented("关闭定时|每 30 秒|每 60 秒|每 5 分钟");
+        globAutoRefreshSeg.Size.Set("small");
+        globAutoRefreshSeg.Block = true;
+        int curAutoIv = GitWorkspaceStore.NormalizeAutoRefreshInterval(ZanGitApp.workspace.autoRefreshIntervalSec);
+        if (curAutoIv == 30) { globAutoRefreshSeg.Select(1); }
+        else if (curAutoIv == 60) { globAutoRefreshSeg.Select(2); }
+        else if (curAutoIv == 300) { globAutoRefreshSeg.Select(3); }
+        else { globAutoRefreshSeg.Select(0); }
+        gfAutoRef.Add(globAutoRefreshSeg);
+        globPane.Add(gfAutoRef);
+
         // =========================================================================
         // PANE 4: Customizable Git File Status Colors (M / A / D / ? / R / U)
         // =========================================================================
@@ -851,7 +871,11 @@ public partial class ZanGitApp : Form {
                 ZanGitApp.workspace.colorUntracked = GitWorkspaceStore.FormatHexRgb(cpUnt.CurrentRgb());
                 ZanGitApp.workspace.colorRenamed = GitWorkspaceStore.FormatHexRgb(cpRen.CurrentRgb());
                 ZanGitApp.workspace.colorConflict = GitWorkspaceStore.FormatHexRgb(cpCon.CurrentRgb());
+                ZanGitApp.workspace.autoRefreshOnFocus = globAutoRefreshFocusChk.IsChecked();
+                int arSel = globAutoRefreshSeg.Selected();
+                ZanGitApp.workspace.autoRefreshIntervalSec = arSel == 1 ? 30 : (arSel == 2 ? 60 : (arSel == 3 ? 300 : 0));
                 ZanGitApp.workspace.Save();
+                ZanGitApp.ResetAutoRefreshSchedule();
                 ZanGitApp.SyncRepoGridStatusColors();
 
                 GitConfig.Set(gCfgPath, "user", "", "name", globNameInp.GetText().Trim());

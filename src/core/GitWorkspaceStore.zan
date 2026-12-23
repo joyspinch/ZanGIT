@@ -26,6 +26,8 @@ namespace ZanGit.Core {
         public string colorUntracked;
         public string colorRenamed;
         public string colorConflict;
+        public bool autoRefreshOnFocus;
+        public int autoRefreshIntervalSec;
 
         public GitWorkspaceStore() {
             this.skinName = "obsidian";
@@ -33,7 +35,16 @@ namespace ZanGit.Core {
             this.activeTabPath = "";
             this.repoPaths = new List<string>();
             this.openTabPaths = new List<string>();
+            this.autoRefreshOnFocus = true;
+            this.autoRefreshIntervalSec = 60;
             this.ResetStatusColors();
+        }
+
+        public static int NormalizeAutoRefreshInterval(int sec) {
+            if (sec <= 0) { return 0; }
+            if (sec <= 30) { return 30; }
+            if (sec <= 60) { return 60; }
+            return 300;
         }
 
         public void ResetStatusColors() {
@@ -136,6 +147,11 @@ namespace ZanGit.Core {
 
             JsonValue sk = root.Get("skin");
             if (sk != null && sk.Str() != "") { ws.skinName = sk.Str(); }
+
+            JsonValue arf = root.Get("autoRefreshOnFocus");
+            if (arf != null && arf.IsBool()) { ws.autoRefreshOnFocus = arf.Bool(); }
+            JsonValue ari = root.Get("autoRefreshIntervalSec");
+            if (ari != null) { ws.autoRefreshIntervalSec = GitWorkspaceStore.NormalizeAutoRefreshInterval(ari.Int()); }
 
             JsonValue sc = root.Get("statusColors");
             if (sc != null && sc.IsObject()) {
@@ -279,6 +295,8 @@ namespace ZanGit.Core {
             root.PutStr("skin", this.skinName);
             root.PutStr("activeRepo", this.activeRepoPath);
             root.PutStr("activeTab", this.activeTabPath == "" ? "__REPO_LIST__" : this.activeTabPath);
+            root.PutBool("autoRefreshOnFocus", this.autoRefreshOnFocus);
+            root.PutInt("autoRefreshIntervalSec", GitWorkspaceStore.NormalizeAutoRefreshInterval(this.autoRefreshIntervalSec));
 
             JsonValue sc = JsonValue.NewObject();
             sc.PutStr("modified", GitWorkspaceStore.NormalizeHexColor(this.colorModified, GitWorkspaceStore.DefaultColorModified));

@@ -5,11 +5,80 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using Zan.Gui;
+using Zan.Gui.Backend;
 using Zan.Gui.Widget;
 using Zan.Gui.Widgets;
 using Zan.Gui.Dialogs;
 using Zan.Gui.DataTable;
 using ZanGit.Core;
+
+public class RepoAutoRefreshLoop : AppLoopParticipant {
+    public bool wasFocused;
+    public int lastRefreshTick;
+    public int nextPeriodicTick;
+
+    public RepoAutoRefreshLoop() {
+        int now = BackendWindow.GetTickMs();
+        this.wasFocused = true;
+        this.lastRefreshTick = now;
+        this.nextPeriodicTick = -1;
+        this.ResetSchedule(now);
+    }
+
+    public void OnBlur() {
+        this.wasFocused = false;
+    }
+
+    public void ResetSchedule(int now) {
+        int ivSec = GitWorkspaceStore.NormalizeAutoRefreshInterval(ZanGitApp.GetAutoRefreshIntervalSec());
+        this.nextPeriodicTick = ivSec > 0 ? (now + ivSec * 1000) : -1;
+    }
+
+    public int NextDeadline() {
+        int ivSec = GitWorkspaceStore.NormalizeAutoRefreshInterval(ZanGitApp.GetAutoRefreshIntervalSec());
+        if (ivSec <= 0) { return -1; }
+        if (this.nextPeriodicTick < 0) {
+            this.nextPeriodicTick = BackendWindow.GetTickMs() + ivSec * 1000;
+        }
+        return this.nextPeriodicTick;
+    }
+
+    public void Tick(App app, int now) {
+        if (app == null || app.window == null) { return; }
+        bool visible = app.window.IsVisible();
+        bool focused = app.window.IsFocused();
+        bool shouldRefresh = false;
+
+        if (focused && !this.wasFocused) {
+            this.wasFocused = true;
+            if (ZanGitApp.GetAutoRefreshOnFocus() && visible && (now - this.lastRefreshTick >= 4000)) {
+                shouldRefresh = true;
+            }
+        } else if (!focused) {
+            this.wasFocused = false;
+        }
+
+        int ivSec = GitWorkspaceStore.NormalizeAutoRefreshInterval(ZanGitApp.GetAutoRefreshIntervalSec());
+        if (ivSec > 0) {
+            if (this.nextPeriodicTick < 0) {
+                this.nextPeriodicTick = now + ivSec * 1000;
+            } else if (now >= this.nextPeriodicTick) {
+                this.nextPeriodicTick = now + ivSec * 1000;
+                if (visible && (now - this.lastRefreshTick >= 4000)) {
+                    shouldRefresh = true;
+                }
+            }
+        } else {
+            this.nextPeriodicTick = -1;
+        }
+
+        if (shouldRefresh) {
+            this.lastRefreshTick = now;
+            if (ivSec > 0) { this.nextPeriodicTick = now + ivSec * 1000; }
+            ZanGitApp.TriggerAutoRefreshNow();
+        }
+    }
+}
 
 public class BatchRunState {
     public List<string> targets;
@@ -42,13 +111,37 @@ public class BatchRunState {
 public partial class ZanGitApp : Form {
     // ---- Clean Multi-Repository DataGrid<RepoSummary> & Streaming Batch Engine ----
 
+    private static RepoAutoRefreshLoop autoRefreshLoop;
+    private static AppLoopRegistration autoRefreshReg;
+    private static bool repoRefreshInFlight = false;
+
+    public static bool GetAutoRefreshOnFocus() {
+        return ZanGitApp.workspace != null && ZanGitApp.workspace.autoRefreshOnFocus;
+    }
+
+    public static int GetAutoRefreshIntervalSec() {
+        return ZanGitApp.workspace != null ? ZanGitApp.workspace.autoRefreshIntervalSec : 0;
+    }
+
+    static void ResetAutoRefreshSchedule() {
+        if (ZanGitApp.autoRefreshLoop != null) {
+            ZanGitApp.autoRefreshLoop.ResetSchedule(BackendWindow.GetTickMs());
+        }
+    }
+
+    static bool IsRepoGridDragging() {
+        DataGrid<RepoSummary> grid = ZanGitApp.repoManagerGrid;
+        if (grid == null || grid.st == null) { return false; }
+        return grid.st.rangeDrag || grid.st.rowSelDrag || grid.st.resizeCol >= 0 || grid.st.dragCol >= 0;
+    }
+
     static DataGrid<RepoSummary> BuildRepoManagerDataGrid() {
         DataGrid<RepoSummary> grid = new DataGrid<RepoSummary>();
         grid.name = "RepoManagerDataGrid";
         grid.Class = "zgit-datatable flex-1";
         grid.Grow();
         grid.ShowSelection = true;
-        grid.ShowRowNumbers = false;
+        grid.ShowRowNumbers = true;
         grid.ShowStripes = true;
         grid.ShowStatusBar = false;
         grid.ShowSummary = false;
@@ -208,7 +301,7 @@ public partial class ZanGitApp : Form {
 
     static void SyncModelSelectionToGrid() {
         DataGrid<RepoSummary> grid = ZanGitApp.repoManagerGrid;
-        if (grid == null) { return; }
+        if (grid == null || ZanGitApp.IsRepoGridDragging()) { return; }
         ZanGitApp.suppressGridSelectionSync = true;
         grid.SyncDescs();
         DataTable.EnsureInit(grid.st, grid.descs, grid.source);
@@ -271,7 +364,29 @@ public partial class ZanGitApp : Form {
     }
 
     static void RefreshRepoManagerListAsync(bool deepStatus) {
-        ZanGitApp.SetRepoRefreshButtonBusy(true);
+        ZanGitApp.RefreshRepoManagerListCoreAsync(deepStatus, false);
+    }
+
+    static void TriggerAutoRefreshNow() {
+        if (ZanGitApp.batchRunning || ZanGitApp.busy || ZanGitApp.repoRefreshInFlight || ZanGitApp.IsRepoGridDragging()) {
+            return;
+        }
+        if (ZanGitApp.activeTabIdx == 0) {
+            if (ZanGitApp.workspace != null && ZanGitApp.workspace.repoPaths.Count > 0) {
+                ZanGitApp.RefreshRepoManagerListCoreAsync(true, true);
+            }
+        } else {
+            RepoTabSession sess = ZanGitApp.ActiveSession();
+            if (sess != null && !sess.loading) {
+                ZanGitApp.ReloadSessionAsync(sess);
+            }
+        }
+    }
+
+    static void RefreshRepoManagerListCoreAsync(bool deepStatus, bool silent) {
+        if (ZanGitApp.repoRefreshInFlight) { return; }
+        ZanGitApp.repoRefreshInFlight = true;
+        if (!silent) { ZanGitApp.SetRepoRefreshButtonBusy(true); }
         List<string> pathsCopy = new List<string>();
         Dictionary<string, bool> prevSelected = new Dictionary<string, bool>();
         Dictionary<string, string> prevBatch = new Dictionary<string, string>();
@@ -303,10 +418,23 @@ public partial class ZanGitApp : Form {
             }
             return list;
         }, (List<RepoSummary> summaries) => {
-            ZanGitApp.SetRepoRefreshButtonBusy(false);
+            ZanGitApp.repoRefreshInFlight = false;
+            if (!silent) { ZanGitApp.SetRepoRefreshButtonBusy(false); }
+            if (ZanGitApp.autoRefreshLoop != null) {
+                ZanGitApp.autoRefreshLoop.lastRefreshTick = BackendWindow.GetTickMs();
+            }
+            // Re-apply latest selection state in case the user checked or dragged rows while probing.
+            Dictionary<string, bool> liveSelected = new Dictionary<string, bool>();
+            int li = 0;
+            while (li < ZanGitApp.allRepoItems.Count) {
+                liveSelected[ZanGitApp.allRepoItems[li].path] = ZanGitApp.allRepoItems[li].selected;
+                li = li + 1;
+            }
             int si = 0;
             while (si < summaries.Count) {
                 summaries[si].isOpenTab = (ZanGitApp.FindOpenSession(summaries[si].path) != null);
+                bool curSel = false;
+                if (liveSelected.TryGetValue(summaries[si].path, out curSel)) { summaries[si].selected = curSel; }
                 si = si + 1;
             }
             ZanGitApp.allRepoItems = summaries;
@@ -356,7 +484,7 @@ public partial class ZanGitApp : Form {
         if (selLbl != null) {
             string txt = sel > 0
                 ? ("已勾选 " + Convert.ToString(sel) + " / " + Convert.ToString(total) + " 个仓库")
-                : ("共 " + Convert.ToString(ZanGitApp.filteredRepoItems.Count) + " 个仓库（双击打开标签页 · 表头勾选支持批量右键操作）");
+                : ("共 " + Convert.ToString(ZanGitApp.filteredRepoItems.Count) + " 个仓库（双击打开标签页 · 拖动区域/行号或勾选框可多选，右键批量操作）");
             selLbl.Text = txt;
         }
         StatusBar sb = (StatusBar)ZanGitApp.ui.Ctl("MainStatusBar");
@@ -788,6 +916,15 @@ public partial class ZanGitApp : Form {
         app.OnFileDrop((List<string> files) => {
             ZanGitApp.ImportDroppedPathsAsync(files);
         });
+        if (ZanGitApp.autoRefreshLoop == null) {
+            ZanGitApp.autoRefreshLoop = new RepoAutoRefreshLoop();
+            ZanGitApp.autoRefreshReg = app.RegisterLoopParticipant(app, ZanGitApp.autoRefreshLoop);
+            app.OnWindowBlur(() => {
+                if (ZanGitApp.autoRefreshLoop != null) {
+                    ZanGitApp.autoRefreshLoop.OnBlur();
+                }
+            });
+        }
     }
 
     static void ImportDroppedPathsAsync(List<string> droppedPaths) {

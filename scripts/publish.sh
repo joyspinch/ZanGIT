@@ -88,10 +88,11 @@ mkdir -p "$DIST"
 build_macos_arm64() {
   local out_dir="$DIST/ZanGIT-macos-arm64"
   local app_dir="$out_dir/ZanGIT.app"
+  local cli_dir="$app_dir/Contents/Resources/bin"
   rm -rf "$out_dir"
-  mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
+  mkdir -p "$app_dir/Contents/MacOS" "$cli_dir"
 
-  echo "[publish] macOS arm64 — zangit-cli..."
+  echo "[publish] macOS arm64 — zangit-cli (bundled inside ZanGIT.app/Contents/Resources/bin)..."
   "$ZANC" \
     "${CORE_SRCS[@]}" \
     "$ROOT/src/cli/ZanGitCli.zan" \
@@ -101,7 +102,7 @@ build_macos_arm64() {
     --pkg-dir "$PKG_DIR" \
     -O2 \
     --strip \
-    -o "$out_dir/zangit-cli"
+    -o "$cli_dir/zangit-cli"
 
   echo "[publish] macOS arm64 — ZanGIT.app..."
   "$ZANC" \
@@ -151,8 +152,8 @@ build_macos_arm64() {
 EOF
 
   PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/scripts/verify_compliance.py" --stage-dir "$out_dir" --require-staged-legal --quiet
-  python3 "$PIPELINE" verify-mac "$out_dir/zangit-cli" --arch macos-arm64
-  python3 "$PIPELINE" sign-mac "$out_dir/zangit-cli" --identity "${ZAN_CODESIGN_IDENTITY:--}"
+  python3 "$PIPELINE" verify-mac "$cli_dir/zangit-cli" --arch macos-arm64
+  python3 "$PIPELINE" sign-mac "$cli_dir/zangit-cli" --identity "${ZAN_CODESIGN_IDENTITY:--}"
   python3 "$PIPELINE" verify-mac "$app_dir" --arch macos-arm64 --manifest-out "$out_dir/release-manifest.json"
   local sign_args=(--identity "${ZAN_CODESIGN_IDENTITY:--}")
   if [[ -n "${ZAN_ENTITLEMENTS:-}" ]]; then sign_args+=(--entitlements "$ZAN_ENTITLEMENTS"); fi
