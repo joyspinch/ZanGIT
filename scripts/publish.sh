@@ -100,7 +100,8 @@ build_macos_arm64() {
     --target macos-arm64 \
     --auto-stdlib \
     --pkg-dir "$PKG_DIR" \
-    -O2 \
+    -Oz \
+    --runtime-from-source \
     --strip \
     -o "$cli_dir/zangit-cli"
 
@@ -112,7 +113,8 @@ build_macos_arm64() {
     --target macos-arm64 \
     --auto-stdlib \
     --pkg-dir "$PKG_DIR" \
-    -O2 \
+    -Os \
+    --runtime-from-source \
     --strip \
     -o "$app_dir/Contents/MacOS/ZanGIT"
 
@@ -184,7 +186,8 @@ build_win_x64() {
     "${extra_link[@]}" \
     --auto-stdlib \
     --pkg-dir "$PKG_DIR" \
-    -O2 \
+    -Oz \
+    --runtime-from-source \
     --strip \
     -o "$out_dir/zangit-cli.exe"
 
@@ -199,7 +202,8 @@ build_win_x64() {
     "${extra_link[@]}" \
     --auto-stdlib \
     --pkg-dir "$PKG_DIR" \
-    -O2 \
+    -Os \
+    --runtime-from-source \
     --strip \
     -o "$out_dir/ZanGIT.exe"
 
