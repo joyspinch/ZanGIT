@@ -114,6 +114,9 @@ public partial class ZanGitApp : Form {
     private static RepoAutoRefreshLoop autoRefreshLoop;
     private static AppLoopRegistration autoRefreshReg;
     private static bool repoRefreshInFlight = false;
+    private static bool pendingRepoRefresh = false;
+    private static bool pendingRepoRefreshDeep = false;
+    private static bool pendingRepoRefreshSilent = true;
 
     public static bool GetAutoRefreshOnFocus() {
         return ZanGitApp.workspace != null && ZanGitApp.workspace.autoRefreshOnFocus;
@@ -383,8 +386,45 @@ public partial class ZanGitApp : Form {
         }
     }
 
+    static void SyncImmediateWorkspacePlaceholders(bool refreshUi) {
+        if (ZanGitApp.workspace == null) { return; }
+        Dictionary<string, bool> present = new Dictionary<string, bool>();
+        int i = 0;
+        while (i < ZanGitApp.allRepoItems.Count) {
+            present[ZanGitApp.allRepoItems[i].path] = true;
+            i = i + 1;
+        }
+        bool changed = false;
+        i = 0;
+        while (i < ZanGitApp.workspace.repoPaths.Count) {
+            string p = ZanGitApp.workspace.repoPaths[i];
+            bool exists = false;
+            if (!present.TryGetValue(p, out exists)) {
+                RepoSummary ph = new RepoSummary(p, Path.GetFileName(p));
+                ph.branch = "读取中...";
+                ph.isOpenTab = (ZanGitApp.FindOpenSession(p) != null);
+                ZanGitApp.allRepoItems.Add(ph);
+                present[p] = true;
+                changed = true;
+            }
+            i = i + 1;
+        }
+        if (refreshUi && changed) {
+            ZanGitApp.RebuildFilteredRepos();
+            ZanGitApp.RebuildTopTabItems(ZanGitApp.activeTabIdx);
+        }
+    }
+
     static void RefreshRepoManagerListCoreAsync(bool deepStatus, bool silent) {
-        if (ZanGitApp.repoRefreshInFlight) { return; }
+        if (ZanGitApp.repoRefreshInFlight) {
+            ZanGitApp.pendingRepoRefresh = true;
+            if (deepStatus) { ZanGitApp.pendingRepoRefreshDeep = true; }
+            if (!silent) {
+                ZanGitApp.pendingRepoRefreshSilent = false;
+                ZanGitApp.SetRepoRefreshButtonBusy(true);
+            }
+            return;
+        }
         ZanGitApp.repoRefreshInFlight = true;
         if (!silent) { ZanGitApp.SetRepoRefreshButtonBusy(true); }
         List<string> pathsCopy = new List<string>();
@@ -419,7 +459,14 @@ public partial class ZanGitApp : Form {
             return list;
         }, (List<RepoSummary> summaries) => {
             ZanGitApp.repoRefreshInFlight = false;
-            if (!silent) { ZanGitApp.SetRepoRefreshButtonBusy(false); }
+            bool runNext = ZanGitApp.pendingRepoRefresh;
+            bool nextDeep = ZanGitApp.pendingRepoRefreshDeep;
+            bool nextSilent = ZanGitApp.pendingRepoRefreshSilent;
+            ZanGitApp.pendingRepoRefresh = false;
+            ZanGitApp.pendingRepoRefreshDeep = false;
+            ZanGitApp.pendingRepoRefreshSilent = true;
+
+            if (!runNext || nextSilent) { ZanGitApp.SetRepoRefreshButtonBusy(false); }
             if (ZanGitApp.autoRefreshLoop != null) {
                 ZanGitApp.autoRefreshLoop.lastRefreshTick = BackendWindow.GetTickMs();
             }
@@ -438,8 +485,12 @@ public partial class ZanGitApp : Form {
                 si = si + 1;
             }
             ZanGitApp.allRepoItems = summaries;
+            ZanGitApp.SyncImmediateWorkspacePlaceholders(false);
             ZanGitApp.RebuildFilteredRepos();
             ZanGitApp.RebuildTopTabItems(ZanGitApp.activeTabIdx);
+            if (runNext) {
+                ZanGitApp.RefreshRepoManagerListCoreAsync(nextDeep, nextSilent);
+            }
         });
     }
 
@@ -906,6 +957,7 @@ public partial class ZanGitApp : Form {
             } else {
                 Message.Warning(app, "未在该目录下发现 Git 仓库（可尝试调大扫描层级深度）");
             }
+            ZanGitApp.SyncImmediateWorkspacePlaceholders(true);
             ZanGitApp.SwitchTopTab(0);
             ZanGitApp.RefreshRepoManagerListAsync(true);
         });
@@ -992,6 +1044,7 @@ public partial class ZanGitApp : Form {
             string msg = "拖入导入完成: 识别 " + Convert.ToString(found.Count) + " 个仓库，新增 " + Convert.ToString(added) + " 个";
             ZanGitApp.SetStatus(msg, "Drop Imported");
             Message.Success(app, msg);
+            ZanGitApp.SyncImmediateWorkspacePlaceholders(true);
             if (found.Count == 1) {
                 ZanGitApp.OpenOrActivateRepoTab(found[0]);
             } else {
