@@ -5,7 +5,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ZAN_LANG_DIR="${ZAN_LANG_DIR:-$ROOT/../zan-lang}"
 ZANC="${ZANC:-$ZAN_LANG_DIR/build/zanc}"
 PKG_DIR="${ZAN_PKG_DIR:-$ROOT/../zan-packages-split}"
+if [[ ! -d "$PKG_DIR" && -d "$ZAN_LANG_DIR/packages" ]]; then
+  PKG_DIR="$ZAN_LANG_DIR/packages"
+fi
 PIPELINE="$ZAN_LANG_DIR/scripts/zan_release_pipeline.py"
+if [[ -z "${VERSION:-}" && -f "$ROOT/VERSION" ]]; then
+  VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+fi
 VERSION="${VERSION:-0.1.0}"
 DIST="$ROOT/dist"
 
@@ -32,6 +38,7 @@ if ! command -v lld-link >/dev/null 2>&1; then
     "/Users/qq/.homebrew/opt/lld/bin" \
     "/Users/qq/.homebrew/opt/lld@23/bin" \
     "/opt/homebrew/opt/lld/bin" \
+    "/opt/homebrew/opt/lld@20/bin" \
     "/usr/local/opt/lld/bin"; do
     if [[ -n "$lld_cand" && -x "$lld_cand/lld-link" ]]; then
       export PATH="$lld_cand:$PATH"
@@ -89,6 +96,7 @@ CORE_SRCS=(
   "$ROOT/src/core/GitAdvanced.zan"
   "$ROOT/src/core/GitResourceGuard.zan"
   "$ROOT/src/core/GitWorkspaceStore.zan"
+  "$ROOT/src/core/GitUpdateService.zan"
   "$ROOT/src/diagnostics/GitDiagnosticsService.zan"
 )
 
@@ -101,6 +109,7 @@ GUI_SRCS=(
   "$ROOT/src/app/ZanGitApp.Batch.zan"
   "$ROOT/src/app/ZanGitApp.AutoFetch.zan"
   "$ROOT/src/app/ZanGitApp.QuickUx.zan"
+  "$ROOT/src/app/ZanGitApp.Update.zan"
   "$ROOT/src/app/ZanGitApp.Menus.zan"
   "$ROOT/src/app/ZanGitApp.Modals.zan"
   "$ROOT/src/app/ZanGitApp.ConfigModal.zan"
@@ -225,3 +234,17 @@ fi
 if [[ "$TARGETS" == "win" || "$TARGETS" == "windows" || "$TARGETS" == "all" ]]; then
   build_win_x64
 fi
+
+(
+  cd "$DIST"
+  shopt -s nullglob
+  zips=( "ZanGIT-v${VERSION}-"*.zip )
+  if (( ${#zips[@]} > 0 )); then
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum "${zips[@]}" > SHA256SUMS.txt
+    else
+      shasum -a 256 "${zips[@]}" > SHA256SUMS.txt
+    fi
+    echo "[publish] Checksums written to $DIST/SHA256SUMS.txt"
+  fi
+)

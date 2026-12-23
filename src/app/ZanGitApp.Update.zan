@@ -1,0 +1,350 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Threading;
+using Zan.Gui;
+using Zan.Gui.Widget;
+using Zan.Gui.Widgets;
+using Zan.Gui.Dialogs;
+using ZanGit.Core;
+
+public class UpdateInstallOutcome {
+    public GitUpdateDownloadResult dl;
+    public GitUpdateApplyResult apply;
+
+    public UpdateInstallOutcome(GitUpdateDownloadResult d, GitUpdateApplyResult a) {
+        this.dl = d;
+        this.apply = a;
+    }
+}
+
+public partial class ZanGitApp : Form {
+    private static bool updateCheckStartedOnBoot = false;
+    private static bool updateCheckInFlight = false;
+    private static bool updateInstallInFlight = false;
+    private static GitUpdateInfo latestUpdateInfo = null;
+    private static Button topUpdateBadgeBtn = null;
+
+    static void AddUpdateBadgeTabButton(Flex extra) {
+        if (extra == null) { return; }
+        Button updBtn = new Button("检查更新");
+        updBtn.name = "BtnUpdateAvailable";
+        updBtn.Icon = "download";
+        updBtn.AddClass("tiny primary shrink-0");
+        updBtn.Tip = "发现新版本，点击查看更新日志并一键自动更新";
+        updBtn.Visible = false;
+        updBtn.Click.Add(() => { ZanGitApp.ShowUpdateModal(false); });
+        extra.Add(updBtn);
+        ZanGitApp.topUpdateBadgeBtn = updBtn;
+        ZanGitApp.SyncTopUpdateBadge();
+    }
+
+    static void SyncTopUpdateBadge() {
+        Button b = ZanGitApp.topUpdateBadgeBtn;
+        if (b == null) { return; }
+        GitUpdateInfo info = ZanGitApp.latestUpdateInfo;
+        bool show = false;
+        if (info != null && info.ok && info.hasUpdate) {
+            string skipped = (ZanGitApp.workspace != null && ZanGitApp.workspace.skippedUpdateVersion != null)
+                ? ZanGitApp.workspace.skippedUpdateVersion
+                : "";
+            if (skipped == "" || skipped != info.latestVersion) {
+                show = true;
+            }
+        }
+        b.Visible = show;
+        if (show && info != null) {
+            b.SetText("更新 v" + info.latestVersion);
+            b.Tip = "发现新版本 v" + info.latestVersion + "（当前 v" + info.currentVersion + "），点击自动更新";
+        }
+        if (ZanGitApp.ui != null) {
+            ZanGitApp.ui.GetApp().RequestRedraw();
+        }
+    }
+
+    // Triggered once from RepoAutoRefreshLoop after startup; respects 24h throttle & user preference.
+    static void MaybeStartAutoUpdateCheck() {
+        if (ZanGitApp.updateCheckStartedOnBoot || ZanGitApp.updateCheckInFlight) { return; }
+        ZanGitApp.updateCheckStartedOnBoot = true;
+        if (ZanGitApp.workspace == null || !ZanGitApp.workspace.autoCheckUpdates) { return; }
+        long nowSec = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+        if (ZanGitApp.workspace.lastUpdateCheckUnixSec > 0L
+            && (nowSec - ZanGitApp.workspace.lastUpdateCheckUnixSec) < GitUpdateService.AutoCheckIntervalSec) {
+            return;
+        }
+        ZanGitApp.RunSilentUpdateCheckAsync();
+    }
+
+    static void RunSilentUpdateCheckAsync() {
+        if (ZanGitApp.updateCheckInFlight || ZanGitApp.ui == null) { return; }
+        ZanGitApp.updateCheckInFlight = true;
+        ZanGitApp.ui.RunBackground<GitUpdateInfo>((CancellationToken ct) => {
+            if (ct.IsCancellationRequested) { return null; }
+            return GitUpdateService.CheckForUpdate();
+        }, (GitUpdateInfo info) => {
+            ZanGitApp.updateCheckInFlight = false;
+            if (info == null) { return; }
+            if (info.ok && ZanGitApp.workspace != null) {
+                ZanGitApp.workspace.lastUpdateCheckUnixSec = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+                ZanGitApp.workspace.Save();
+            }
+            if (info.ok) {
+                ZanGitApp.latestUpdateInfo = info;
+                ZanGitApp.SyncTopUpdateBadge();
+                if (info.hasUpdate) {
+                    string skipped = (ZanGitApp.workspace != null && ZanGitApp.workspace.skippedUpdateVersion != null)
+                        ? ZanGitApp.workspace.skippedUpdateVersion
+                        : "";
+                    if (skipped != info.latestVersion) {
+                        string msg = "发现 ZanGIT 新版本 v" + info.latestVersion + "（当前 v" + info.currentVersion + "），可点击顶部「更新」按钮一键升级";
+                        ZanGitApp.SetStatus(msg, "Update Available");
+                    }
+                }
+            }
+        }, (Exception ex) => {
+            ZanGitApp.updateCheckInFlight = false;
+            GitDiagnosticsService.RecordException("auto_update_check", ex, false);
+        });
+    }
+
+    static void ShowUpdateModal(bool forceCheckNow) {
+        App app = ZanGitApp.ui.GetApp();
+        Modal dlg = new Modal("软件更新 — ZanGIT");
+        dlg.Width(580);
+        dlg.Height(460);
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col flex-1");
+        body.Grow();
+
+        Label curLbl = new Label(
+            "当前版本: v" + GitUpdateService.AppVersion
+            + "   ·   发布源: GitHub (" + GitUpdateService.RepoOwner + "/" + GitUpdateService.RepoName + ")"
+        );
+        curLbl.AddClass("zgit-sub shrink-0");
+        body.Add(curLbl);
+
+        Label statusLbl = new Label("点击「重新检查」获取 GitHub Releases 最新版本信息...");
+        statusLbl.AddClass("zgit-title strong shrink-0");
+        body.Add(statusLbl);
+
+        Label assetLbl = new Label("");
+        assetLbl.AddClass("zgit-sub shrink-0");
+        body.Add(assetLbl);
+
+        TextArea notesArea = new TextArea("更新日志将显示在这里...");
+        notesArea.AddClass("zgit-commit-input flex-1");
+        notesArea.Grow();
+        notesArea.ReadOnly(true);
+        body.Add(notesArea);
+
+        bool initAuto = ZanGitApp.workspace != null && ZanGitApp.workspace.autoCheckUpdates;
+        Checkbox autoChk = new Checkbox("启动时自动检查 GitHub 新版本（每 24 小时静默检查一次）", initAuto);
+        autoChk.Change.Add(() => {
+            if (ZanGitApp.workspace != null) {
+                ZanGitApp.workspace.autoCheckUpdates = autoChk.IsChecked();
+                ZanGitApp.workspace.Save();
+            }
+        });
+        body.Add(autoChk);
+
+        Button recheckBtn = new Button("重新检查");
+        recheckBtn.AddClass("small ghost");
+
+        Button openReleaseBtn = new Button("打开 Release 页面");
+        openReleaseBtn.AddClass("small ghost");
+
+        Button skipBtn = new Button("跳过此版本");
+        skipBtn.AddClass("small ghost");
+
+        Button installBtn = new Button("立即下载并自动更新");
+        installBtn.AddClass("small primary");
+
+        Button closeBtn = new Button("关闭");
+        closeBtn.AddClass("small ghost");
+
+        Action renderInfo = () => {
+            GitUpdateInfo info = ZanGitApp.latestUpdateInfo;
+            if (ZanGitApp.updateInstallInFlight) {
+                installBtn.Disabled = true;
+                recheckBtn.Disabled = true;
+                skipBtn.Disabled = true;
+                app.RequestRedraw();
+                return;
+            }
+            if (ZanGitApp.updateCheckInFlight) {
+                statusLbl.Text = "正在连接 GitHub Releases 检查最新版本...";
+                assetLbl.Text = "";
+                installBtn.Disabled = true;
+                recheckBtn.Disabled = true;
+                skipBtn.Disabled = true;
+                app.RequestRedraw();
+                return;
+            }
+            recheckBtn.Disabled = false;
+            if (info == null) {
+                statusLbl.Text = "尚未检查更新";
+                assetLbl.Text = "";
+                notesArea.SetText("点击「重新检查」从 GitHub Releases 查询最新版本。");
+                installBtn.Disabled = true;
+                skipBtn.Disabled = true;
+            } else if (!info.ok) {
+                statusLbl.Text = "检查更新失败";
+                assetLbl.Text = info.error;
+                notesArea.SetText(info.error + "\n\n也可以点击「打开 Release 页面」在浏览器中手动查看。");
+                installBtn.Disabled = true;
+                skipBtn.Disabled = true;
+            } else if (info.hasUpdate) {
+                statusLbl.Text = "发现新版本: v" + info.latestVersion + "（当前 v" + info.currentVersion + "）";
+                string szTxt = info.assetSize > 0L ? (" · " + GitUpdateService.FormatBytes(info.assetSize)) : "";
+                string shaTag = info.checksumsUrl != "" ? " · 含 SHA-256 校验" : "";
+                if (info.assetDownloadUrl != "") {
+                    assetLbl.Text = "安装包: " + info.assetName + szTxt + shaTag;
+                    installBtn.Disabled = false;
+                } else {
+                    assetLbl.Text = "当前平台未在 Release 中找到自动安装包，请前往浏览器手动下载";
+                    installBtn.Disabled = true;
+                }
+                notesArea.SetText(info.releaseNotes != "" ? info.releaseNotes : ("发布版本 " + info.releaseName + "（无额外更新说明）"));
+                skipBtn.Disabled = false;
+            } else {
+                statusLbl.Text = info.error != "" ? info.error : ("已是最新版本 (v" + info.currentVersion + ")");
+                assetLbl.Text = info.tagName != "" ? ("远端最新 Release: " + info.tagName) : "";
+                notesArea.SetText(info.releaseNotes != "" ? info.releaseNotes : "当前版本已是最新，无需更新。");
+                installBtn.Disabled = true;
+                skipBtn.Disabled = true;
+            }
+            app.RequestRedraw();
+        };
+
+        Action triggerCheck = () => {
+            if (ZanGitApp.updateCheckInFlight || ZanGitApp.updateInstallInFlight) { return; }
+            ZanGitApp.updateCheckInFlight = true;
+            renderInfo();
+            ZanGitApp.ui.RunBackground<GitUpdateInfo>((CancellationToken ct) => {
+                if (ct.IsCancellationRequested) { return null; }
+                return GitUpdateService.CheckForUpdate();
+            }, (GitUpdateInfo res) => {
+                ZanGitApp.updateCheckInFlight = false;
+                if (res != null) {
+                    ZanGitApp.latestUpdateInfo = res;
+                    if (res.ok && ZanGitApp.workspace != null) {
+                        ZanGitApp.workspace.lastUpdateCheckUnixSec = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+                        if (res.hasUpdate && ZanGitApp.workspace.skippedUpdateVersion == res.latestVersion) {
+                            ZanGitApp.workspace.skippedUpdateVersion = "";
+                        }
+                        ZanGitApp.workspace.Save();
+                    }
+                    ZanGitApp.SyncTopUpdateBadge();
+                }
+                renderInfo();
+            }, (Exception ex) => {
+                ZanGitApp.updateCheckInFlight = false;
+                GitDiagnosticsService.RecordException("manual_update_check", ex, false);
+                GitUpdateInfo err = new GitUpdateInfo();
+                err.error = "检查更新异常: " + ex.Message;
+                ZanGitApp.latestUpdateInfo = err;
+                renderInfo();
+            });
+        };
+
+        recheckBtn.Click.Add(triggerCheck);
+
+        openReleaseBtn.Click.Add(() => {
+            string url = (ZanGitApp.latestUpdateInfo != null && ZanGitApp.latestUpdateInfo.htmlUrl != "")
+                ? ZanGitApp.latestUpdateInfo.htmlUrl
+                : GitUpdateService.ReleasesPageUrl();
+            GitUpdateService.OpenReleasesUrl(url);
+        });
+
+        skipBtn.Click.Add(() => {
+            if (ZanGitApp.latestUpdateInfo != null && ZanGitApp.latestUpdateInfo.latestVersion != "" && ZanGitApp.workspace != null) {
+                ZanGitApp.workspace.skippedUpdateVersion = ZanGitApp.latestUpdateInfo.latestVersion;
+                ZanGitApp.workspace.Save();
+                ZanGitApp.SyncTopUpdateBadge();
+                Message.Info(app, "已跳过版本 v" + ZanGitApp.latestUpdateInfo.latestVersion + " 的顶部提示");
+                dlg.Hide();
+            }
+        });
+
+        installBtn.Click.Add(() => {
+            GitUpdateInfo target = ZanGitApp.latestUpdateInfo;
+            if (target == null || !target.ok || !target.hasUpdate || target.assetDownloadUrl == "" || ZanGitApp.updateInstallInFlight) {
+                return;
+            }
+            ZanGitApp.updateInstallInFlight = true;
+            statusLbl.Text = "正在下载 v" + target.latestVersion + " 并校验 SHA-256，请稍候...";
+            assetLbl.Text = "正在下载 " + target.assetName + " ...";
+            renderInfo();
+
+            ZanGitApp.ui.RunBackground<UpdateInstallOutcome>((CancellationToken ct) => {
+                GitUpdateDownloadResult dl = GitUpdateService.DownloadAndVerifyUpdate(target);
+                if (!dl.ok) {
+                    return new UpdateInstallOutcome(dl, null);
+                }
+                GitUpdateApplyResult ap = GitUpdateService.StageAndScheduleInstall(dl.zipPath, target.latestVersion);
+                return new UpdateInstallOutcome(dl, ap);
+            }, (UpdateInstallOutcome res) => {
+                ZanGitApp.updateInstallInFlight = false;
+                if (res == null || res.dl == null) {
+                    statusLbl.Text = "下载更新失败";
+                    renderInfo();
+                    return;
+                }
+                if (!res.dl.ok) {
+                    statusLbl.Text = "下载或校验失败";
+                    assetLbl.Text = res.dl.error;
+                    Message.Warning(app, res.dl.error);
+                    renderInfo();
+                    return;
+                }
+                if (res.apply == null || !res.apply.ok) {
+                    string errMsg = res.apply != null ? res.apply.message : "准备安装更新失败";
+                    statusLbl.Text = "安装准备失败";
+                    assetLbl.Text = errMsg;
+                    Message.Warning(app, errMsg);
+                    renderInfo();
+                    return;
+                }
+                if (res.apply.willRelaunch) {
+                    statusLbl.Text = res.apply.message;
+                    assetLbl.Text = res.dl.checksumVerified ? "SHA-256 校验通过，正在自动替换并重启..." : "正在自动替换并重启...";
+                    if (ZanGitApp.workspace != null) {
+                        ZanGitApp.workspace.Save();
+                    }
+                    dlg.Hide();
+                    app.RequestClose();
+                    return;
+                }
+                statusLbl.Text = "新版本已下载并解压完成";
+                assetLbl.Text = res.apply.message;
+                Message.Success(app, res.apply.message);
+                renderInfo();
+            }, (Exception ex) => {
+                ZanGitApp.updateInstallInFlight = false;
+                GitDiagnosticsService.RecordException("auto_update_install", ex, false);
+                statusLbl.Text = "自动更新过程出现异常";
+                assetLbl.Text = ex.Message;
+                Message.Warning(app, "自动更新失败: " + ex.Message);
+                renderInfo();
+            });
+        });
+
+        closeBtn.Click.Add(() => { dlg.Hide(); });
+
+        List<Control> acts = new List<Control>();
+        acts.Add(recheckBtn);
+        acts.Add(openReleaseBtn);
+        acts.Add(skipBtn);
+        acts.Add(closeBtn);
+        acts.Add(installBtn);
+        dlg.Actions(acts);
+        dlg.Content(body);
+        renderInfo();
+        dlg.Show(app);
+
+        if (forceCheckNow || ZanGitApp.latestUpdateInfo == null) {
+            triggerCheck();
+        }
+    }
+}

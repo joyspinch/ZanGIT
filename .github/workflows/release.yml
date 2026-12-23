@@ -1,0 +1,164 @@
+name: Release ZanGIT
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (without leading v, defaults to VERSION file)'
+        required: false
+        default: ''
+      zan_lang_ref:
+        description: 'joyspinch/zan-lang git ref (branch or tag)'
+        required: false
+        default: 'main'
+      publish_release:
+        description: 'Publish GitHub Release on manual dispatch'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build macOS arm64 & Windows x64
+    runs-on: macos-15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout ZanGIT
+        uses: actions/checkout@v4
+        with:
+          path: ZanGIT
+
+      - name: Checkout public zan-lang (stdlib, packages, release pipeline)
+        uses: actions/checkout@v4
+        with:
+          repository: joyspinch/zan-lang
+          ref: ${{ inputs.zan_lang_ref || 'main' }}
+          path: zan-lang
+
+      - name: Resolve version & stamp binary metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            VER="${{ inputs.version }}"
+            VER="${VER#v}"
+            TAG="v${VER}"
+          else
+            VER="$(tr -d '[:space:]' < ZanGIT/VERSION)"
+            TAG="v${VER}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${VER}" > ZanGIT/VERSION
+          python3 - "$VER" <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          p = pathlib.Path("ZanGIT/src/core/GitUpdateService.zan")
+          if p.exists():
+              txt = p.read_text(encoding="utf-8")
+              new_txt = re.sub(
+                  r'public const string AppVersion = "[^"]+";',
+                  f'public const string AppVersion = "{ver}";',
+                  txt,
+                  count=1,
+              )
+              if new_txt != txt:
+                  p.write_text(new_txt, encoding="utf-8")
+                  print(f"[ci] Stamped GitUpdateService.AppVersion = {ver}")
+          PY
+
+      - name: Install LLVM 20 & LLD 20
+        run: |
+          set -euo pipefail
+          brew install llvm@20 lld@20
+          llvm_prefix="$(brew --prefix llvm@20)"
+          lld_prefix="$(brew --prefix lld@20)"
+          echo "LLVM_LIB_DIR=${llvm_prefix}/lib" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=${llvm_prefix}/lib" >> "$GITHUB_ENV"
+          echo "LLD_BIN_DIR=${lld_prefix}/bin" >> "$GITHUB_ENV"
+          echo "${llvm_prefix}/bin" >> "$GITHUB_PATH"
+          echo "${lld_prefix}/bin" >> "$GITHUB_PATH"
+
+      - name: Download prebuilt zanc (macos-arm64) from public zan-lang release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p zan-lang/build
+          if gh release download --repo joyspinch/zan-lang \
+            --pattern 'zanc-macos-arm64' \
+            --dir zan-lang/build --clobber; then
+            echo "[ci] Downloaded zanc-macos-arm64 from zan-lang latest release"
+          else
+            echo "[ci] Falling back to zan-lang bootstrap-seed release..."
+            gh release download bootstrap-seed --repo joyspinch/zan-lang \
+              --pattern 'zanc-macos-arm64' \
+              --dir zan-lang/build --clobber
+          fi
+          mv -f zan-lang/build/zanc-macos-arm64 zan-lang/build/zanc
+          chmod +x zan-lang/build/zanc
+          zan-lang/build/zanc --version || true
+
+      - name: Run compliance check & build cross-platform release packages
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          ZAN_LANG_DIR: ${{ github.workspace }}/zan-lang
+          ZAN_PKG_DIR: ${{ github.workspace }}/zan-lang/packages
+          ZANC: ${{ github.workspace }}/zan-lang/build/zanc
+        run: |
+          set -euo pipefail
+          bash ZanGIT/scripts/publish.sh all
+          ls -lh ZanGIT/dist/ZanGIT-v${VERSION}-*.zip ZanGIT/dist/SHA256SUMS.txt
+          cat ZanGIT/dist/SHA256SUMS.txt
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zangit-release-${{ steps.meta.outputs.version }}
+          path: |
+            ZanGIT/dist/ZanGIT-v${{ steps.meta.outputs.version }}-macos-arm64.zip
+            ZanGIT/dist/ZanGIT-v${{ steps.meta.outputs.version }}-win-x64.zip
+            ZanGIT/dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: zangit-release-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Verify SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: ZanGIT ${{ needs.build.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/ZanGIT-v${{ needs.build.outputs.version }}-macos-arm64.zip
+            dist/ZanGIT-v${{ needs.build.outputs.version }}-win-x64.zip
+            dist/SHA256SUMS.txt

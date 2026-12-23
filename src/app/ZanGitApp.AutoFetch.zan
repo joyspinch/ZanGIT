@@ -66,6 +66,10 @@ public class RepoAutoRefreshLoop : AppLoopParticipant {
         bool focused = app.window.IsFocused();
         bool shouldRefresh = false;
 
+        if (visible && (now - this.lastRefreshTick >= 5000)) {
+            ZanGitApp.MaybeStartAutoUpdateCheck();
+        }
+
         if (focused && !this.wasFocused) {
             this.wasFocused = true;
             if (ZanGitApp.GetAutoRefreshOnFocus() && visible && (now - this.lastRefreshTick >= 4000)) {

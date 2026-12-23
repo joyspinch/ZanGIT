@@ -1,0 +1,624 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Diagnostics;
+using Zan.Json;
+using Zan.Security.Cryptography;
+
+namespace ZanGit.Core {
+    public class GitUpdateInfo {
+        public bool ok;
+        public bool hasUpdate;
+        public string currentVersion;
+        public string latestVersion;
+        public string tagName;
+        public string releaseName;
+        public string releaseNotes;
+        public string publishedAt;
+        public string htmlUrl;
+        public string assetName;
+        public string assetDownloadUrl;
+        public long assetSize;
+        public string checksumsUrl;
+        public string error;
+
+        public GitUpdateInfo() {
+            this.ok = false;
+            this.hasUpdate = false;
+            this.currentVersion = GitUpdateService.AppVersion;
+            this.latestVersion = "";
+            this.tagName = "";
+            this.releaseName = "";
+            this.releaseNotes = "";
+            this.publishedAt = "";
+            this.htmlUrl = "";
+            this.assetName = "";
+            this.assetDownloadUrl = "";
+            this.assetSize = 0L;
+            this.checksumsUrl = "";
+            this.error = "";
+        }
+    }
+
+    public class GitUpdateDownloadResult {
+        public bool ok;
+        public string zipPath;
+        public string sha256;
+        public bool checksumVerified;
+        public string error;
+
+        public GitUpdateDownloadResult(bool ok, string zipPath, string sha256, bool verified, string error) {
+            this.ok = ok;
+            this.zipPath = zipPath != null ? zipPath : "";
+            this.sha256 = sha256 != null ? sha256 : "";
+            this.checksumVerified = verified;
+            this.error = error != null ? error : "";
+        }
+    }
+
+    public class GitUpdateApplyResult {
+        public bool ok;
+        public bool willRelaunch;
+        public string message;
+        public string extractedDir;
+
+        public GitUpdateApplyResult(bool ok, bool willRelaunch, string message, string extractedDir) {
+            this.ok = ok;
+            this.willRelaunch = willRelaunch;
+            this.message = message != null ? message : "";
+            this.extractedDir = extractedDir != null ? extractedDir : "";
+        }
+    }
+
+    // Pure-Zan GitHub Releases update checker, SHA-256 verifier, downloader, and atomic staged self-updater.
+    public class GitUpdateService {
+        public const string AppVersion = "0.1.0";
+        public const string RepoOwner = "joyspinch";
+        public const string RepoName = "ZanGIT";
+        public const long AutoCheckIntervalSec = 86400L;
+
+        public static string LatestReleaseApiUrl() {
+            return "https://" + "api.github.com/repos/" + GitUpdateService.RepoOwner + "/" + GitUpdateService.RepoName + "/releases/latest";
+        }
+
+        public static string ReleasesPageUrl() {
+            return "https://" + "github.com/" + GitUpdateService.RepoOwner + "/" + GitUpdateService.RepoName + "/releases";
+        }
+
+        public static string UpdatesRootDir() {
+            return Path.Combine(Path.Combine(GitPlatform.HomeDir(), ".zangit"), "updates");
+        }
+
+        public static string NormalizeVersion(string raw) {
+            if (raw == null) { return ""; }
+            string s = raw.Trim();
+            if (s.StartsWith("v") || s.StartsWith("V")) {
+                s = s.Substring(1).Trim();
+            }
+            return s;
+        }
+
+        private static int ParseLeadingInt(string s) {
+            if (s == null || s == "") { return 0; }
+            int val = 0;
+            int i = 0;
+            while (i < s.Length) {
+                int c = s[i] & 255;
+                if (c < 48 || c > 57) { break; }
+                val = val * 10 + (c - 48);
+                i = i + 1;
+            }
+            return val;
+        }
+
+        private static void SplitSemverCore(string ver, out int maj, out int min, out int pat, out string pre) {
+            maj = 0;
+            min = 0;
+            pat = 0;
+            pre = "";
+            string norm = GitUpdateService.NormalizeVersion(ver);
+            int plus = norm.IndexOf("+");
+            if (plus >= 0) { norm = norm.Substring(0, plus); }
+            int dash = norm.IndexOf("-");
+            if (dash >= 0) {
+                pre = norm.Substring(dash + 1);
+                norm = norm.Substring(0, dash);
+            }
+            List<string> parts = norm.Split(".");
+            if (parts.Count > 0) { maj = GitUpdateService.ParseLeadingInt(parts[0]); }
+            if (parts.Count > 1) { min = GitUpdateService.ParseLeadingInt(parts[1]); }
+            if (parts.Count > 2) { pat = GitUpdateService.ParseLeadingInt(parts[2]); }
+        }
+
+        // Compares two semver strings: returns -1 if a < b, 0 if a == b, 1 if a > b.
+        public static int CompareSemver(string a, string b) {
+            int aMaj = 0; int aMin = 0; int aPat = 0; string aPre = "";
+            int bMaj = 0; int bMin = 0; int bPat = 0; string bPre = "";
+            GitUpdateService.SplitSemverCore(a, out aMaj, out aMin, out aPat, out aPre);
+            GitUpdateService.SplitSemverCore(b, out bMaj, out bMin, out bPat, out bPre);
+            if (aMaj != bMaj) { return aMaj < bMaj ? -1 : 1; }
+            if (aMin != bMin) { return aMin < bMin ? -1 : 1; }
+            if (aPat != bPat) { return aPat < bPat ? -1 : 1; }
+            bool aHasPre = aPre != "";
+            bool bHasPre = bPre != "";
+            if (!aHasPre && !bHasPre) { return 0; }
+            if (!aHasPre && bHasPre) { return 1; }
+            if (aHasPre && !bHasPre) { return -1; }
+            if (aPre == bPre) { return 0; }
+            return aPre.CompareTo(bPre) < 0 ? -1 : 1;
+        }
+
+        public static bool IsNewerVersion(string candidate, string current) {
+            string cn = GitUpdateService.NormalizeVersion(candidate);
+            if (cn == "") { return false; }
+            return GitUpdateService.CompareSemver(cn, current) > 0;
+        }
+
+        public static string ExpectedAssetSuffix(string platformOverride) {
+            if (platformOverride == "macos") { return "-macos-arm64.zip"; }
+            if (platformOverride == "windows") { return "-win-x64.zip"; }
+            if (GitPlatform.IsMacOS()) { return "-macos-arm64.zip"; }
+            if (GitPlatform.IsWindows()) { return "-win-x64.zip"; }
+            return "-linux-x64.tar.gz";
+        }
+
+        public static string FormatBytes(long bytes) {
+            if (bytes <= 0L) { return ""; }
+            if (bytes < 1024L) { return Convert.ToString(bytes) + " B"; }
+            if (bytes < 1048576L) {
+                long kb10 = (bytes * 10L) / 1024L;
+                return Convert.ToString(kb10 / 10L) + "." + Convert.ToString(kb10 % 10L) + " KB";
+            }
+            long mb10 = (bytes * 10L) / 1048576L;
+            return Convert.ToString(mb10 / 10L) + "." + Convert.ToString(mb10 % 10L) + " MB";
+        }
+
+        public static GitUpdateInfo ParseReleaseJson(string json, string currentVer, string platformOverride) {
+            GitUpdateInfo info = new GitUpdateInfo();
+            info.currentVersion = GitUpdateService.NormalizeVersion(currentVer != "" ? currentVer : GitUpdateService.AppVersion);
+            if (json == null || json.Trim() == "") {
+                info.error = "GitHub Releases 返回空响应";
+                return info;
+            }
+            JsonValue root = null;
+            try {
+                root = JsonValue.Parse(json);
+            } catch (Exception ex) {
+                info.error = "解析版本信息失败: " + ex.Message;
+                return info;
+            }
+            if (root == null || !root.IsObject()) {
+                info.error = "版本响应格式无效";
+                return info;
+            }
+
+            JsonValue msgVal = root.Get("message");
+            JsonValue tagVal = root.Get("tag_name");
+            if ((tagVal == null || tagVal.Str().Trim() == "") && msgVal != null && msgVal.Str() != "") {
+                string apiMsg = msgVal.Str();
+                if (apiMsg.ToLower().IndexOf("not found") >= 0) {
+                    info.ok = true;
+                    info.hasUpdate = false;
+                    info.latestVersion = info.currentVersion;
+                    info.htmlUrl = GitUpdateService.ReleasesPageUrl();
+                    info.error = "GitHub 仓库暂未发布正式 Release 版本";
+                    return info;
+                }
+                info.error = "GitHub API 返回错误: " + apiMsg;
+                return info;
+            }
+
+            string tag = tagVal != null ? tagVal.Str().Trim() : "";
+            string latest = GitUpdateService.NormalizeVersion(tag);
+            if (latest == "") {
+                info.error = "Release 缺少有效版本号 (tag_name)";
+                return info;
+            }
+
+            info.ok = true;
+            info.tagName = tag;
+            info.latestVersion = latest;
+
+            JsonValue nameVal = root.Get("name");
+            info.releaseName = (nameVal != null && nameVal.Str().Trim() != "") ? nameVal.Str().Trim() : ("ZanGIT " + tag);
+            JsonValue bodyVal = root.Get("body");
+            info.releaseNotes = bodyVal != null ? bodyVal.Str().Trim() : "";
+            JsonValue pubVal = root.Get("published_at");
+            info.publishedAt = pubVal != null ? pubVal.Str().Trim() : "";
+            JsonValue htmlVal = root.Get("html_url");
+            info.htmlUrl = (htmlVal != null && htmlVal.Str().Trim() != "") ? htmlVal.Str().Trim() : GitUpdateService.ReleasesPageUrl();
+
+            bool isDraft = false;
+            JsonValue draftVal = root.Get("draft");
+            if (draftVal != null && draftVal.IsBool()) { isDraft = draftVal.Bool(); }
+            bool isPre = false;
+            JsonValue preVal = root.Get("prerelease");
+            if (preVal != null && preVal.IsBool()) { isPre = preVal.Bool(); }
+
+            info.hasUpdate = !isDraft && !isPre && GitUpdateService.IsNewerVersion(latest, info.currentVersion);
+
+            string wantSuffix = GitUpdateService.ExpectedAssetSuffix(platformOverride).ToLower();
+            JsonValue assetsVal = root.Get("assets");
+            if (assetsVal != null && assetsVal.IsArray()) {
+                int cnt = assetsVal.Count();
+                int i = 0;
+                while (i < cnt) {
+                    JsonValue a = assetsVal.At(i);
+                    if (a != null && a.IsObject()) {
+                        JsonValue an = a.Get("name");
+                        JsonValue au = a.Get("browser_download_url");
+                        JsonValue asz = a.Get("size");
+                        string aName = an != null ? an.Str().Trim() : "";
+                        string aUrl = au != null ? au.Str().Trim() : "";
+                        long aSize = asz != null ? asz.Long() : 0L;
+                        string low = aName.ToLower();
+                        if (aName != "" && aUrl != "") {
+                            if (low == "sha256sums.txt" || low == "sha256sums") {
+                                info.checksumsUrl = aUrl;
+                            } else if (low.EndsWith(wantSuffix)) {
+                                info.assetName = aName;
+                                info.assetDownloadUrl = aUrl;
+                                info.assetSize = aSize;
+                            }
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+            return info;
+        }
+
+        public static string ExtractExpectedSha256(string sumsText, string assetName) {
+            if (sumsText == null || assetName == null || assetName.Trim() == "") { return ""; }
+            string targetLow = assetName.Trim().ToLower();
+            List<string> lines = sumsText.Replace("\r\n", "\n").Split("\n");
+            int i = 0;
+            while (i < lines.Count) {
+                string ln = lines[i].Trim();
+                if (ln.Length >= 66) {
+                    string hexPart = ln.Substring(0, 64).ToLower();
+                    string rest = ln.Substring(64).Trim();
+                    if (rest.StartsWith("*")) { rest = rest.Substring(1).Trim(); }
+                    string restLow = rest.ToLower();
+                    if (restLow == targetLow || restLow.EndsWith("/" + targetLow) || restLow.EndsWith("\\" + targetLow)) {
+                        return hexPart;
+                    }
+                }
+                i = i + 1;
+            }
+            return "";
+        }
+
+        public static string ComputeFileSha256(string filePath) {
+            if (filePath == null || filePath == "" || !File.Exists(filePath)) { return ""; }
+            try {
+                byte[] digest = Sha256.HashFile(filePath);
+                if (digest == null || digest.Length < 32) { return ""; }
+                return Hex.Encode(digest, 32).ToLower();
+            } catch (Exception) {
+                return "";
+            }
+        }
+
+        public static bool VerifyFileSha256(string filePath, string expectedHex, out string actualHex) {
+            actualHex = GitUpdateService.ComputeFileSha256(filePath);
+            if (actualHex == "" || expectedHex == null || expectedHex.Trim() == "") { return false; }
+            return actualHex == expectedHex.Trim().ToLower();
+        }
+
+        private static string CurlExecutable() {
+            if (GitPlatform.IsWindows()) { return "curl.exe"; }
+            if (File.Exists("/usr/bin/curl")) { return "/usr/bin/curl"; }
+            return "curl";
+        }
+
+        public static GitUpdateInfo CheckForUpdate() {
+            List<string> args = new List<string>();
+            args.Add("-sSL");
+            args.Add("--connect-timeout");
+            args.Add("8");
+            args.Add("--max-time");
+            args.Add("15");
+            args.Add("-H");
+            args.Add("Accept: application/vnd.github+json");
+            args.Add("-H");
+            args.Add("User-Agent: ZanGIT/" + GitUpdateService.AppVersion);
+            args.Add(GitUpdateService.LatestReleaseApiUrl());
+
+            ProcessResult pr = Process.CaptureSafe(GitUpdateService.CurlExecutable(), args, 20000);
+            if (!pr.Ok()) {
+                GitUpdateInfo errInfo = new GitUpdateInfo();
+                string detail = pr.Text().Trim();
+                errInfo.error = detail != "" ? ("检查更新失败: " + detail) : "无法连接到 GitHub Releases，请检查网络或代理设置";
+                return errInfo;
+            }
+            return GitUpdateService.ParseReleaseJson(pr.Text(), GitUpdateService.AppVersion, "");
+        }
+
+        public static GitUpdateDownloadResult DownloadAndVerifyUpdate(GitUpdateInfo info) {
+            if (info == null || !info.ok || info.assetDownloadUrl == "" || info.assetName == "") {
+                return new GitUpdateDownloadResult(false, "", "", false, "当前平台暂无可直接下载的安装包，请前往 GitHub Release 页面手动下载");
+            }
+            string safeVer = GitUpdateService.NormalizeVersion(info.latestVersion);
+            if (safeVer == "") { safeVer = "latest"; }
+            string verDir = Path.Combine(GitUpdateService.UpdatesRootDir(), safeVer);
+            try {
+                Directory.CreateDirectoryRecursive(verDir);
+            } catch (Exception ex) {
+                return new GitUpdateDownloadResult(false, "", "", false, "创建更新缓存目录失败: " + ex.Message);
+            }
+
+            string zipPath = Path.Combine(verDir, info.assetName);
+            string partPath = zipPath + ".part";
+            try {
+                if (File.Exists(partPath)) { File.Delete(partPath); }
+            } catch (Exception) { }
+
+            List<string> dlArgs = new List<string>();
+            dlArgs.Add("-fL");
+            dlArgs.Add("--retry");
+            dlArgs.Add("3");
+            dlArgs.Add("--connect-timeout");
+            dlArgs.Add("15");
+            dlArgs.Add("--max-time");
+            dlArgs.Add("600");
+            dlArgs.Add("-H");
+            dlArgs.Add("User-Agent: ZanGIT/" + GitUpdateService.AppVersion);
+            dlArgs.Add("-o");
+            dlArgs.Add(partPath);
+            dlArgs.Add(info.assetDownloadUrl);
+
+            ProcessResult dl = Process.CaptureSafe(GitUpdateService.CurlExecutable(), dlArgs, 610000);
+            if (!dl.Ok() || !File.Exists(partPath)) {
+                try { if (File.Exists(partPath)) { File.Delete(partPath); } } catch (Exception) { }
+                string detail = dl.Text().Trim();
+                return new GitUpdateDownloadResult(false, "", "", false, detail != "" ? ("下载安装包失败: " + detail) : "下载安装包失败，请重试");
+            }
+
+            try {
+                File.Move(partPath, zipPath, true);
+            } catch (Exception ex) {
+                return new GitUpdateDownloadResult(false, "", "", false, "保存下载文件失败: " + ex.Message);
+            }
+
+            string actualSha = GitUpdateService.ComputeFileSha256(zipPath);
+            if (actualSha == "") {
+                return new GitUpdateDownloadResult(false, "", "", false, "计算安装包 SHA-256 失败");
+            }
+
+            bool verified = false;
+            if (info.checksumsUrl != "") {
+                List<string> sumArgs = new List<string>();
+                sumArgs.Add("-fsSL");
+                sumArgs.Add("--connect-timeout");
+                sumArgs.Add("10");
+                sumArgs.Add("--max-time");
+                sumArgs.Add("30");
+                sumArgs.Add("-H");
+                sumArgs.Add("User-Agent: ZanGIT/" + GitUpdateService.AppVersion);
+                sumArgs.Add(info.checksumsUrl);
+
+                ProcessResult sumPr = Process.CaptureSafe(GitUpdateService.CurlExecutable(), sumArgs, 35000);
+                string sumTxt = sumPr.Ok() ? sumPr.Text().Trim() : "";
+                if (sumTxt != "") {
+                    string expectedSha = GitUpdateService.ExtractExpectedSha256(sumTxt, info.assetName);
+                    if (expectedSha != "") {
+                        if (actualSha != expectedSha) {
+                            try { File.Delete(zipPath); } catch (Exception) { }
+                            return new GitUpdateDownloadResult(false, "", actualSha, false, "安装包 SHA-256 校验不匹配，已自动删除以策安全");
+                        }
+                        verified = true;
+                    }
+                }
+            }
+
+            return new GitUpdateDownloadResult(true, zipPath, actualSha, verified, "");
+        }
+
+        private static string ShellQuotePosix(string s) {
+            if (s == null) { return "''"; }
+            return "'" + s.Replace("'", "'\"'\"'") + "'";
+        }
+
+        private static string PsQuoteWin(string s) {
+            if (s == null) { return "''"; }
+            return "'" + s.Replace("'", "''") + "'";
+        }
+
+        // Finds the enclosing .app bundle path if exePath is inside <Something>.app/Contents/MacOS/<Bin>.
+        public static string DetectMacAppBundlePath(string exePath) {
+            if (exePath == null || exePath == "") { return ""; }
+            string marker = ".app/Contents/MacOS/";
+            int idx = exePath.IndexOf(marker);
+            if (idx <= 0) { return ""; }
+            return exePath.Substring(0, idx + 4);
+        }
+
+        private static string FindStagedMacApp(string stageDir) {
+            string direct = Path.Combine(stageDir, "ZanGIT.app");
+            if (Directory.Exists(direct)) { return direct; }
+            try {
+                List<string> dirs = Directory.GetDirectories(stageDir);
+                int i = 0;
+                while (i < dirs.Count) {
+                    string cand = Path.Combine(dirs[i], "ZanGIT.app");
+                    if (Directory.Exists(cand)) { return cand; }
+                    i = i + 1;
+                }
+            } catch (Exception) { }
+            return "";
+        }
+
+        private static string FindStagedWinDir(string stageDir) {
+            if (File.Exists(Path.Combine(stageDir, "ZanGIT.exe"))) { return stageDir; }
+            try {
+                List<string> dirs = Directory.GetDirectories(stageDir);
+                int i = 0;
+                while (i < dirs.Count) {
+                    if (File.Exists(Path.Combine(dirs[i], "ZanGIT.exe"))) { return dirs[i]; }
+                    i = i + 1;
+                }
+            } catch (Exception) { }
+            return "";
+        }
+
+        public static GitUpdateApplyResult StageAndScheduleInstall(string zipPath, string targetVersion) {
+            if (zipPath == null || zipPath == "" || !File.Exists(zipPath)) {
+                return new GitUpdateApplyResult(false, false, "更新安装包不存在", "");
+            }
+            string safeVer = GitUpdateService.NormalizeVersion(targetVersion);
+            if (safeVer == "") { safeVer = "latest"; }
+            string verDir = Path.Combine(GitUpdateService.UpdatesRootDir(), safeVer);
+            string stageDir = Path.Combine(verDir, "stage");
+            try {
+                if (Directory.Exists(stageDir)) {
+                    Directory.DeleteRecursive(stageDir);
+                }
+                Directory.CreateDirectoryRecursive(stageDir);
+            } catch (Exception ex) {
+                return new GitUpdateApplyResult(false, false, "准备解压目录失败: " + ex.Message, "");
+            }
+
+            if (GitPlatform.IsMacOS()) {
+                return GitUpdateService.StageMacInstall(zipPath, verDir, stageDir);
+            }
+            if (GitPlatform.IsWindows()) {
+                return GitUpdateService.StageWindowsInstall(zipPath, verDir, stageDir);
+            }
+            GitPlatform.OpenInFileManager(verDir);
+            return new GitUpdateApplyResult(true, false, "已下载更新包，请手动解压安装", verDir);
+        }
+
+        private static GitUpdateApplyResult StageMacInstall(string zipPath, string verDir, string stageDir) {
+            List<string> exArgs = new List<string>();
+            exArgs.Add("-xk");
+            exArgs.Add(zipPath);
+            exArgs.Add(stageDir);
+            ProcessResult exPr = Process.CaptureSafe("/usr/bin/ditto", exArgs, 60000);
+            if (!exPr.Ok()) {
+                return new GitUpdateApplyResult(false, false, "解压 macOS 更新包失败: " + exPr.Text().Trim(), stageDir);
+            }
+
+            string stagedApp = GitUpdateService.FindStagedMacApp(stageDir);
+            if (stagedApp == "" || !File.Exists(Path.Combine(Path.Combine(Path.Combine(stagedApp, "Contents"), "MacOS"), "ZanGIT"))) {
+                return new GitUpdateApplyResult(false, false, "更新包中未找到有效的 ZanGIT.app", stageDir);
+            }
+
+            string exePath = Environment.ProcessPath;
+            string currentApp = GitUpdateService.DetectMacAppBundlePath(exePath);
+            if (currentApp == "" || !Directory.Exists(currentApp)) {
+                GitPlatform.OpenInFileManager(stageDir);
+                return new GitUpdateApplyResult(true, false, "当前为开发态单文件运行，未覆盖本地编译产物。已解压新版 ZanGIT.app 并打开访达，可直接拖入「应用程序」", stageDir);
+            }
+
+            int pid = Environment.ProcessId;
+            string scriptPath = Path.Combine(verDir, "apply_update.sh");
+            StringBuilder sh = new StringBuilder();
+            sh.Append("#!/bin/sh\n");
+            sh.Append("set -e\n");
+            sh.Append("OLD_PID=" + Convert.ToString(pid) + "\n");
+            sh.Append("TARGET_APP=" + GitUpdateService.ShellQuotePosix(currentApp) + "\n");
+            sh.Append("STAGED_APP=" + GitUpdateService.ShellQuotePosix(stagedApp) + "\n");
+            sh.Append("BACKUP_APP=\"${TARGET_APP}.bak\"\n");
+            sh.Append("i=0\n");
+            sh.Append("while kill -0 \"$OLD_PID\" 2>/dev/null; do\n");
+            sh.Append("  i=$((i + 1))\n");
+            sh.Append("  if [ \"$i\" -ge 60 ]; then break; fi\n");
+            sh.Append("  sleep 0.5\n");
+            sh.Append("done\n");
+            sh.Append("rm -rf \"$BACKUP_APP\"\n");
+            sh.Append("mv \"$TARGET_APP\" \"$BACKUP_APP\"\n");
+            sh.Append("if mv \"$STAGED_APP\" \"$TARGET_APP\"; then\n");
+            sh.Append("  /usr/bin/xattr -dr com.apple.quarantine \"$TARGET_APP\" 2>/dev/null || true\n");
+            sh.Append("  rm -rf \"$BACKUP_APP\"\n");
+            sh.Append("else\n");
+            sh.Append("  mv \"$BACKUP_APP\" \"$TARGET_APP\" 2>/dev/null || true\n");
+            sh.Append("  exit 1\n");
+            sh.Append("fi\n");
+            sh.Append("/usr/bin/open -n \"$TARGET_APP\"\n");
+
+            if (!GitPlatform.WriteTextAtomic(scriptPath, sh.ToString(), false)) {
+                return new GitUpdateApplyResult(false, false, "写入自动更新脚本失败", stageDir);
+            }
+
+            List<string> runArgs = new List<string>();
+            runArgs.Add(scriptPath);
+            if (Process.StartDetachedSafe("/bin/sh", runArgs) != 0) {
+                return new GitUpdateApplyResult(false, false, "启动自动更新助手失败", stageDir);
+            }
+            return new GitUpdateApplyResult(true, true, "更新已就绪，ZanGIT 将立即退出并自动替换为新版本后重启...", stageDir);
+        }
+
+        private static GitUpdateApplyResult StageWindowsInstall(string zipPath, string verDir, string stageDir) {
+            List<string> exArgs = new List<string>();
+            exArgs.Add("-NoProfile");
+            exArgs.Add("-ExecutionPolicy");
+            exArgs.Add("Bypass");
+            exArgs.Add("-Command");
+            exArgs.Add("Expand-Archive -LiteralPath " + GitUpdateService.PsQuoteWin(zipPath) + " -DestinationPath " + GitUpdateService.PsQuoteWin(stageDir) + " -Force");
+            ProcessResult exPr = Process.CaptureSafe("powershell.exe", exArgs, 60000);
+            if (!exPr.Ok()) {
+                return new GitUpdateApplyResult(false, false, "解压 Windows 更新包失败: " + exPr.Text().Trim(), stageDir);
+            }
+
+            string stagedWinDir = GitUpdateService.FindStagedWinDir(stageDir);
+            if (stagedWinDir == "") {
+                return new GitUpdateApplyResult(false, false, "更新包中未找到有效的 ZanGIT.exe", stageDir);
+            }
+
+            string exePath = Environment.ProcessPath;
+            string installDir = exePath != null && exePath != "" ? Path.GetDirectoryName(exePath) : "";
+            if (installDir == "" || !File.Exists(exePath) || exePath.ToLower().IndexOf("\\build\\") >= 0) {
+                GitPlatform.OpenInFileManager(stagedWinDir);
+                return new GitUpdateApplyResult(true, false, "已解压新版 ZanGIT.exe 并打开资源管理器，可直接替换运行", stagedWinDir);
+            }
+
+            int pid = Environment.ProcessId;
+            string scriptPath = Path.Combine(verDir, "apply_update.ps1");
+            StringBuilder ps = new StringBuilder();
+            ps.Append("$ErrorActionPreference = 'Stop'\n");
+            ps.Append("$oldPid = " + Convert.ToString(pid) + "\n");
+            ps.Append("$installDir = " + GitUpdateService.PsQuoteWin(installDir) + "\n");
+            ps.Append("$stagedDir = " + GitUpdateService.PsQuoteWin(stagedWinDir) + "\n");
+            ps.Append("$exePath = " + GitUpdateService.PsQuoteWin(exePath) + "\n");
+            ps.Append("for ($i = 0; $i -lt 60; $i++) {\n");
+            ps.Append("  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }\n");
+            ps.Append("  Start-Sleep -Milliseconds 500\n");
+            ps.Append("}\n");
+            ps.Append("$bakExe = $exePath + '.bak'\n");
+            ps.Append("if (Test-Path $bakExe) { Remove-Item -Force $bakExe }\n");
+            ps.Append("Move-Item -LiteralPath $exePath -Destination $bakExe -Force\n");
+            ps.Append("try {\n");
+            ps.Append("  Copy-Item -Path (Join-Path $stagedDir '*') -Destination $installDir -Recurse -Force\n");
+            ps.Append("  if (Test-Path $bakExe) { Remove-Item -Force $bakExe }\n");
+            ps.Append("} catch {\n");
+            ps.Append("  if (Test-Path $bakExe) { Move-Item -LiteralPath $bakExe -Destination $exePath -Force }\n");
+            ps.Append("  exit 1\n");
+            ps.Append("}\n");
+            ps.Append("Start-Process -FilePath $exePath\n");
+
+            if (!GitPlatform.WriteTextAtomic(scriptPath, ps.ToString(), false)) {
+                return new GitUpdateApplyResult(false, false, "写入 Windows 自动更新脚本失败", stagedWinDir);
+            }
+
+            List<string> runArgs = new List<string>();
+            runArgs.Add("-NoProfile");
+            runArgs.Add("-WindowStyle");
+            runArgs.Add("Hidden");
+            runArgs.Add("-ExecutionPolicy");
+            runArgs.Add("Bypass");
+            runArgs.Add("-File");
+            runArgs.Add(scriptPath);
+            if (Process.StartDetachedSafe("powershell.exe", runArgs) != 0) {
+                return new GitUpdateApplyResult(false, false, "启动 Windows 自动更新助手失败", stagedWinDir);
+            }
+            return new GitUpdateApplyResult(true, true, "更新已就绪，ZanGIT 将立即退出并自动替换为新版本后重启...", stagedWinDir);
+        }
+
+        public static bool OpenReleasesUrl(string url) {
+            string target = (url != null && url.Trim() != "") ? url.Trim() : GitUpdateService.ReleasesPageUrl();
+            return Process.OpenPath(target);
+        }
+    }
+}

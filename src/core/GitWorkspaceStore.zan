@@ -30,6 +30,9 @@ namespace ZanGit.Core {
         public bool autoRefreshOnFocus;
         public int autoRefreshIntervalSec;
         public int autoFetchIntervalSec;
+        public bool autoCheckUpdates;
+        public long lastUpdateCheckUnixSec;
+        public string skippedUpdateVersion;
         public bool loadedFromDisk;
         public bool loadCorrupted;
 
@@ -43,6 +46,9 @@ namespace ZanGit.Core {
             this.autoRefreshOnFocus = true;
             this.autoRefreshIntervalSec = 60;
             this.autoFetchIntervalSec = 300;
+            this.autoCheckUpdates = true;
+            this.lastUpdateCheckUnixSec = 0L;
+            this.skippedUpdateVersion = "";
             this.loadedFromDisk = false;
             this.loadCorrupted = false;
             this.ResetStatusColors();
@@ -236,6 +242,18 @@ namespace ZanGit.Core {
             if (ari != null) { ws.autoRefreshIntervalSec = GitWorkspaceStore.NormalizeAutoRefreshInterval(ari.Int()); }
             JsonValue afi = root.Get("autoFetchIntervalSec");
             if (afi != null) { ws.autoFetchIntervalSec = GitWorkspaceStore.NormalizeAutoFetchInterval(afi.Int()); }
+            JsonValue acu = root.Get("autoCheckUpdates");
+            if (acu != null && acu.IsBool()) { ws.autoCheckUpdates = acu.Bool(); }
+            JsonValue luc = root.Get("lastUpdateCheckUnixSec");
+            if (luc != null) {
+                long parsedTs = luc.Long();
+                if (parsedTs <= 0L && luc.Str() != "") {
+                    try { parsedTs = Convert.ToInt64(luc.Str()); } catch (Exception) { parsedTs = 0L; }
+                }
+                ws.lastUpdateCheckUnixSec = parsedTs;
+            }
+            JsonValue suv = root.Get("skippedUpdateVersion");
+            if (suv != null && suv.Str() != "") { ws.skippedUpdateVersion = suv.Str().Trim(); }
 
             JsonValue sc = root.Get("statusColors");
             if (sc != null && sc.IsObject()) {
@@ -456,6 +474,9 @@ namespace ZanGit.Core {
             root.PutBool("autoRefreshOnFocus", this.autoRefreshOnFocus);
             root.PutInt("autoRefreshIntervalSec", GitWorkspaceStore.NormalizeAutoRefreshInterval(this.autoRefreshIntervalSec));
             root.PutInt("autoFetchIntervalSec", GitWorkspaceStore.NormalizeAutoFetchInterval(this.autoFetchIntervalSec));
+            root.PutBool("autoCheckUpdates", this.autoCheckUpdates);
+            root.PutStr("lastUpdateCheckUnixSec", Convert.ToString(this.lastUpdateCheckUnixSec));
+            root.PutStr("skippedUpdateVersion", this.skippedUpdateVersion != null ? this.skippedUpdateVersion : "");
 
             JsonValue sc = JsonValue.NewObject();
             sc.PutStr("modified", GitWorkspaceStore.NormalizeHexColor(this.colorModified, GitWorkspaceStore.DefaultColorModified));

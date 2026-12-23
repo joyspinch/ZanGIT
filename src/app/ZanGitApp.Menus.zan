@@ -186,6 +186,7 @@ public partial class ZanGitApp : Form {
         menu.AddItem("认证、令牌与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal("", 5); });
         menu.AddItem("AI 提交助手配置...", () => { ZanGitApp.ShowRepoConfigModal("", 6); });
         menu.AddItem("文件状态颜色配置...", () => { ZanGitApp.ShowRepoConfigModal("", 4); });
+        menu.AddItem("检查软件更新 (v" + GitUpdateService.AppVersion + ")...", () => { ZanGitApp.ShowUpdateModal(true); });
         menu.AddSeparator();
         menu.AddItem("关闭全部已打开的仓库标签页", () => { ZanGitApp.CloseAllRepoTabs(); });
         menu.AddItem("从列表移除已勾选仓库（不删本地文件）...", () => {
@@ -297,6 +298,7 @@ public partial class ZanGitApp : Form {
         menu.AddSeparator();
         menu.AddItem("AI 资源哨兵与 Pure-Zan 性能对拍...", () => { ZanGitApp.ShowResourceGuardModal(); });
         menu.AddItem("清理当前仓库残留锁 (.lock)", () => { ZanGitApp.CleanLocksForRepo(sess.repoPath); });
+        menu.AddItem("检查软件更新 (v" + GitUpdateService.AppVersion + ")...", () => { ZanGitApp.ShowUpdateModal(true); });
         menu.AddSeparator();
         menu.AddItem("关闭当前仓库标签页", () => { ZanGitApp.CloseRepoTabAt(ZanGitApp.activeTabIdx); });
         ZanGitApp.ShowMenuUnderControl(menu, "BtnMoreTools");

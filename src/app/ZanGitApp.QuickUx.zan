@@ -86,6 +86,7 @@ public partial class ZanGitApp : Form {
 
     static void AddQuickSwitcherTabButton(Flex extra) {
         if (extra == null) { return; }
+        ZanGitApp.AddUpdateBadgeTabButton(extra);
         Button swBtn = new Button("切换 ⌘K");
         swBtn.name = "BtnQuickSwitchRepo";
         swBtn.Icon = "search";

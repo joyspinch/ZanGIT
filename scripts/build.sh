@@ -74,6 +74,7 @@ CORE_SRCS=(
   "$ROOT/src/core/GitAdvanced.zan"
   "$ROOT/src/core/GitResourceGuard.zan"
   "$ROOT/src/core/GitWorkspaceStore.zan"
+  "$ROOT/src/core/GitUpdateService.zan"
   "$ROOT/src/diagnostics/GitDiagnosticsService.zan"
 )
 
@@ -90,6 +91,7 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
     "$ROOT/src/app/ZanGitApp.Batch.zan" \
     "$ROOT/src/app/ZanGitApp.AutoFetch.zan" \
     "$ROOT/src/app/ZanGitApp.QuickUx.zan" \
+    "$ROOT/src/app/ZanGitApp.Update.zan" \
     "$ROOT/src/app/ZanGitApp.Menus.zan" \
     "$ROOT/src/app/ZanGitApp.Modals.zan" \
     "$ROOT/src/app/ZanGitApp.ConfigModal.zan" \
