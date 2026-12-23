@@ -12,7 +12,9 @@ using Zan.Gui.Dialogs;
 using Zan.Gui.DataTable;
 using Zan.Gui.Markup;
 using Zan.Gui.Markup.Forms;
+#if ZANGIT_UI_TEST
 using Zan.Gui.Testing;
+#endif
 using ZanGit.Core;
 
 public class RepoSnapshot {
@@ -215,7 +217,9 @@ public partial class ZanGitApp : Form {
         App app = form.GetApp();
         app.EnableWindowStatePersistence("ZanGIT");
         ThemeSettings.Enable(app);
+#if ZANGIT_UI_TEST
         Zan.Gui.Testing.UiDriver.Enable(app);
+#endif
 
         ZanGitApp.workspace = GitWorkspaceStore.Load();
         if (ZanGitApp.workspace.skinName == "") {

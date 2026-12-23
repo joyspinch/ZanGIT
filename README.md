@@ -1,6 +1,6 @@
 # ZanGIT
 
-基于 **Zan** 原生构建的跨平台（Windows / macOS / Linux）高性能 Git 核心引擎与商业级多仓库桌面工作台（`ZanGIT` GUI + `zangit-cli`）。
+基于 **Zan** 原生构建的跨平台（Windows / macOS / Linux）高性能 Git 核心引擎与商业级多仓库桌面工作台（`ZanGIT`）。
 
 核心能力：
 - **精简 `DataTable` 仓库列表 + SourceGit 多标签工作台**：
@@ -33,40 +33,26 @@
   - `GitPlatform` 统一封装三端路径规范化（Windows 盘符根 `C:\` 保护、`/`↔`\` 原生转换、`~` 与 `USERPROFILE` / `XDG_CONFIG_HOME`）、初始化平台默认项（Windows 自动写入 `filemode=false` / `symlinks=false` / `ignorecase=true`）、非阻塞打开系统文件管理器（访达 / 资源管理器 / 文件管理）与系统终端（Terminal / Windows Terminal & PowerShell / Linux 桌面终端探测），以及跨平台 `git*` 进程扫描（Windows `tasklist` CSV + POSIX `ps`）。
   - 远端同步与批量操作强制注入 `-c gc.auto=0 -c maintenance.auto=0` 并串行队列化，首次推送无上游分支自动补 `-u <remote> <branch>`；通过 `ThemeSettings.Enable(app)` 直接复用 Zan 标题栏原生皮肤切换器。
 
-## 编译与运行
+## 编译、发布与运行
 
 ```bash
-# 编译 CLI 与 GUI
-bash scripts/build.sh all
+# 编译多仓库桌面 GUI（开发构建默认启用 UI 自动化驱动）
+bash scripts/build.sh
 
-# 启动多仓库桌面 GUI（自动加载 ~/.zangit/workspace.json 与上次打开的仓库标签页）
+# 启动多仓库桌面 GUI（自动恢复 ~/.zangit/workspace.json 已扫描仓库列表与上次打开的标签页）
+./build/ZanGIT
 ./build/ZanGIT /path/to/your/repo
 
-# CLI 配置、认证与证书、代码块操作、冲突解决与批量管理示例
-./build/zangit-cli -C /path/to/repo status
-./build/zangit-cli auth add-token git.corp.local my-user my-pat-token
-./build/zangit-cli auth trust-ssl git.corp.local:8443
-./build/zangit-cli auth ca-cert /path/to/corp-root-ca.pem
-./build/zangit-cli auth ssh-key ~/.ssh/id_ed25519
-./build/zangit-cli -C /path/to/repo auth test origin
-./build/zangit-cli auth convert-url git@github.com:org/repo.git
-./build/zangit-cli -C /path/to/repo fetch origin
-./build/zangit-cli -C /path/to/repo push origin
-./build/zangit-cli -C /path/to/repo stage-hunk src/main.zan 1
-./build/zangit-cli -C /path/to/repo unstage-hunk src/main.zan 1
-./build/zangit-cli -C /path/to/repo discard-hunk src/main.zan 1
-./build/zangit-cli -C /path/to/repo resolve --theirs src/conflict.zan
-./build/zangit-cli -C /path/to/repo checkout --detach v1.0.0
-./build/zangit-cli -C /path/to/repo config --list
-./build/zangit-cli -C /path/to/repo remote -v
-./build/zangit-cli -C /path/to/repo ignore add "build/"
-./build/zangit-cli batch /path/to/workspace status
-./build/zangit-cli batch /path/to/workspace clean-locks
-./build/zangit-cli -C /path/to/repo bench
+# 导出脱敏崩溃与运行诊断包
+./build/ZanGIT --export-diagnostics /tmp/zangit_diag.zip
+
+# 构建跨平台最小体积发布包（macOS arm64 + Windows x64 单二进制归档）
+bash scripts/publish.sh all
 ```
 
 ## 验证
 
 ```bash
+python3 scripts/verify_compliance.py
 bash tests/verify_parity.sh
 ```

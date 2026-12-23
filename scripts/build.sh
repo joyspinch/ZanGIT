@@ -22,7 +22,36 @@ if [[ -z "${DYLD_LIBRARY_PATH:-}" ]]; then
   done
 fi
 
+CLEAN_PKG_SNAP=""
+cleanup_pkg_snap() {
+  if [[ -n "$CLEAN_PKG_SNAP" && -d "$CLEAN_PKG_SNAP" ]]; then
+    rm -rf "$CLEAN_PKG_SNAP"
+  fi
+}
+trap cleanup_pkg_snap EXIT
+
+PKG_ARGS=()
+if [[ -d "$PKG_DIR" ]]; then
+  while IFS= read -r pkg_git; do
+    pkg_sub="$(dirname "$pkg_git")"
+    st="$(git -C "$pkg_sub" status --porcelain 2>/dev/null | grep -v '^??' || true)"
+    if [[ -n "$st" ]]; then
+      if [[ -z "$CLEAN_PKG_SNAP" ]]; then
+        CLEAN_PKG_SNAP="$(mktemp -d "${TMPDIR:-/tmp}/zangit_clean_pkgs.XXXXXX")"
+      fi
+      pkg_name="$(basename "$pkg_sub")"
+      mkdir -p "$CLEAN_PKG_SNAP/$pkg_name"
+      git -C "$pkg_sub" archive HEAD | tar -x -C "$CLEAN_PKG_SNAP/$pkg_name"
+    fi
+  done < <(find "$PKG_DIR" -mindepth 2 -maxdepth 2 -name ".git" 2>/dev/null)
+  if [[ -n "$CLEAN_PKG_SNAP" ]]; then
+    PKG_ARGS+=(--pkg-dir "$CLEAN_PKG_SNAP")
+  fi
+  PKG_ARGS+=(--pkg-dir "$PKG_DIR")
+fi
+
 mkdir -p "$ROOT/build"
+rm -f "$ROOT/build/zangit-cli"
 
 CORE_SRCS=(
   "$ROOT/src/core/GitPlatform.zan"
@@ -42,48 +71,36 @@ CORE_SRCS=(
   "$ROOT/src/core/GitRepository.Hunk.zan"
   "$ROOT/src/core/GitAuthManager.zan"
   "$ROOT/src/core/GitAiCommitService.zan"
-  "$ROOT/src/core/GitCommercialService.zan"
   "$ROOT/src/core/GitAdvanced.zan"
   "$ROOT/src/core/GitResourceGuard.zan"
   "$ROOT/src/core/GitWorkspaceStore.zan"
   "$ROOT/src/diagnostics/GitDiagnosticsService.zan"
 )
 
-TARGET="${1:-all}"
-
-if [[ "$TARGET" == "cli" || "$TARGET" == "all" ]]; then
-  echo "[build] Compiling zangit-cli..."
-  "$ZANC" \
-    "${CORE_SRCS[@]}" \
-    "$ROOT/src/cli/ZanGitCli.zan" \
-    --entry "$ROOT/src/cli/ZanGitCli.zan" \
-    --auto-stdlib \
-    --pkg-dir "$PKG_DIR" \
-    -O2 \
-    -o "$ROOT/build/zangit-cli"
-  echo "[build] Built $ROOT/build/zangit-cli"
-fi
+TARGET="${1:-gui}"
 
 if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
-  if [[ -f "$ROOT/src/app/ZanGitApp.zan" ]]; then
-    echo "[build] Compiling ZanGIT GUI..."
-    "$ZANC" \
-      "${CORE_SRCS[@]}" \
-      "$ROOT/src/app/GitFileTreeBuilder.zan" \
-      "$ROOT/src/app/ZanGitRows.zan" \
-      "$ROOT/src/app/ZanGitApp.zan" \
-      "$ROOT/src/app/ZanGitApp.RepoOps.zan" \
-      "$ROOT/src/app/ZanGitApp.Batch.zan" \
-      "$ROOT/src/app/ZanGitApp.Menus.zan" \
-      "$ROOT/src/app/ZanGitApp.Modals.zan" \
-      "$ROOT/src/app/ZanGitApp.ConfigModal.zan" \
-      "$ROOT/src/app/ZanGitApp.AuthModal.zan" \
-      --entry "$ROOT/src/app/ZanGitApp.zan" \
-      --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
-      --auto-stdlib \
-      --pkg-dir "$PKG_DIR" \
-      -O2 \
-      -o "$ROOT/build/ZanGIT"
-    echo "[build] Built $ROOT/build/ZanGIT"
-  fi
+  echo "[build] Compiling ZanGIT GUI..."
+  "$ZANC" \
+    "${CORE_SRCS[@]}" \
+    "$ROOT/src/app/GitFileTreeBuilder.zan" \
+    "$ROOT/src/app/ZanGitRows.zan" \
+    "$ROOT/src/app/ZanGitApp.zan" \
+    "$ROOT/src/app/ZanGitApp.RepoOps.zan" \
+    "$ROOT/src/app/ZanGitApp.Batch.zan" \
+    "$ROOT/src/app/ZanGitApp.Menus.zan" \
+    "$ROOT/src/app/ZanGitApp.Modals.zan" \
+    "$ROOT/src/app/ZanGitApp.ConfigModal.zan" \
+    "$ROOT/src/app/ZanGitApp.AuthModal.zan" \
+    --entry "$ROOT/src/app/ZanGitApp.zan" \
+    --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
+    -D ZANGIT_UI_TEST \
+    --auto-stdlib \
+    "${PKG_ARGS[@]}" \
+    -O2 \
+    -o "$ROOT/build/ZanGIT"
+  echo "[build] Built $ROOT/build/ZanGIT"
+else
+  echo "Usage: bash scripts/build.sh [gui|all]" >&2
+  exit 1
 fi

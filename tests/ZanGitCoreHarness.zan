@@ -2,11 +2,10 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Diagnostics;
-using Zan.Commercial;
 using ZanGit.Core;
 
-namespace ZanGit.Cli {
-    public class ZanGitCli {
+namespace ZanGit.Tests {
+    public class ZanGitCoreHarness {
         public static int Main(string[] args) {
             GitDiagnosticsService.Bootstrap();
             int diagExit = 0;
@@ -15,7 +14,7 @@ namespace ZanGit.Cli {
                 return diagExit;
             }
             if (args == null || args.Length == 0) {
-                ZanGitCli.PrintUsage();
+                ZanGitCoreHarness.PrintUsage();
                 GitDiagnosticsService.Shutdown();
                 return 0;
             }
@@ -29,7 +28,7 @@ namespace ZanGit.Cli {
             }
 
             if (cmd == "diagnostics") {
-                int rc = ZanGitCli.CmdDiagnostics(args, argStart);
+                int rc = ZanGitCoreHarness.CmdDiagnostics(args, argStart);
                 GitDiagnosticsService.Shutdown();
                 return rc;
             }
@@ -54,13 +53,7 @@ namespace ZanGit.Cli {
                 return cr.ok ? 0 : 1;
             }
             if (cmd == "auth") {
-                return ZanGitCli.CmdAuth(repoPath, args, argStart);
-            }
-            if (cmd == "license") {
-                return ZanGitCli.CmdLicense(args, argStart);
-            }
-            if (cmd == "update") {
-                return ZanGitCli.CmdUpdate(args, argStart);
+                return ZanGitCoreHarness.CmdAuth(repoPath, args, argStart);
             }
             if (cmd == "batch") {
                 string rootDir = args.Length > argStart ? args[argStart] : repoPath;
@@ -79,8 +72,8 @@ namespace ZanGit.Cli {
                 }
                 return fails == 0 ? 0 : 1;
             }
-            if (cmd == "config" && ZanGitCli.HasFlag(args, argStart, "--global")) {
-                return ZanGitCli.CmdConfig(null, args, argStart);
+            if (cmd == "config" && ZanGitCoreHarness.HasFlag(args, argStart, "--global")) {
+                return ZanGitCoreHarness.CmdConfig(null, args, argStart);
             }
 
             GitRepository? repo = GitRepository.Open(repoPath);
@@ -90,17 +83,17 @@ namespace ZanGit.Cli {
             }
 
             if (cmd == "config") {
-                return ZanGitCli.CmdConfig(repo, args, argStart);
+                return ZanGitCoreHarness.CmdConfig(repo, args, argStart);
             }
             if (cmd == "remote") {
-                return ZanGitCli.CmdRemote(repo, args, argStart);
+                return ZanGitCoreHarness.CmdRemote(repo, args, argStart);
             }
             if (cmd == "ignore") {
-                return ZanGitCli.CmdIgnore(repo, args, argStart);
+                return ZanGitCoreHarness.CmdIgnore(repo, args, argStart);
             }
 
             if (cmd == "status") {
-                return ZanGitCli.CmdStatus(repo);
+                return ZanGitCoreHarness.CmdStatus(repo);
             }
             if (cmd == "log") {
                 int maxCount = 20;
@@ -108,7 +101,7 @@ namespace ZanGit.Cli {
                 int i = argStart;
                 while (i < args.Length) {
                     if (args[i] == "-n" && i + 1 < args.Length) {
-                        maxCount = ZanGitCli.ParseIntSafe(args[i + 1], 20);
+                        maxCount = ZanGitCoreHarness.ParseIntSafe(args[i + 1], 20);
                         i = i + 2;
                     } else if (args[i] == "--grep" && i + 1 < args.Length) {
                         search = args[i + 1];
@@ -117,7 +110,7 @@ namespace ZanGit.Cli {
                         i = i + 1;
                     }
                 }
-                return ZanGitCli.CmdLog(repo, maxCount, search);
+                return ZanGitCoreHarness.CmdLog(repo, maxCount, search);
             }
             if (cmd == "branch") {
                 if (args.Length > argStart) {
@@ -130,7 +123,7 @@ namespace ZanGit.Cli {
                     Console.WriteLine(cr.message);
                     return cr.ok ? 0 : 1;
                 }
-                return ZanGitCli.CmdBranches(repo);
+                return ZanGitCoreHarness.CmdBranches(repo);
             }
             if (cmd == "checkout") {
                 if (args.Length <= argStart) {
@@ -322,7 +315,7 @@ namespace ZanGit.Cli {
                     return 1;
                 }
                 string p = args[argStart];
-                int hIdx = args.Length > argStart + 1 ? ZanGitCli.ParseIntSafe(args[argStart + 1], 1) : 1;
+                int hIdx = args.Length > argStart + 1 ? ZanGitCoreHarness.ParseIntSafe(args[argStart + 1], 1) : 1;
                 GitOpResult hr = (cmd == "stage-hunk")
                     ? repo.StageHunk(p, hIdx - 1)
                     : ((cmd == "unstage-hunk") ? repo.UnstageHunk(p, hIdx - 1) : repo.DiscardHunk(p, hIdx - 1));
@@ -348,11 +341,11 @@ namespace ZanGit.Cli {
                 return nr.ok ? 0 : 1;
             }
             if (cmd == "bench") {
-                return ZanGitCli.CmdBench(repo);
+                return ZanGitCoreHarness.CmdBench(repo);
             }
 
             Console.WriteLine("Unknown command: " + cmd);
-            ZanGitCli.PrintUsage();
+            ZanGitCoreHarness.PrintUsage();
             return 1;
         }
 
@@ -659,64 +652,6 @@ namespace ZanGit.Cli {
                 return tr.ok ? 0 : 1;
             }
             Console.WriteLine("usage: zangit auth [list | add-token <host> <user> <token> | remove-token <host> | trust-ssl <host> | untrust-ssl <host> | ca-cert <pem> | ssh-key <key> | convert-url <url> | test <url|remote>]");
-            return 1;
-        }
-
-        private static int CmdLicense(string[] args, int argStart) {
-            LicenseClient cli = GitCommercialService.CreateLicenseClient();
-            string sub = args.Length > argStart ? args[argStart] : "status";
-            if (sub == "status") {
-                LicenseCheckResult r = await cli.Check();
-                Console.WriteLine("Product   : " + GitCommercialService.ProductId + " v" + GitCommercialService.AppVersion);
-                Console.WriteLine("Device FP : " + cli.Fingerprint());
-                Console.WriteLine("Authorized: " + (r.ok ? "YES (Commercial)" : "Community Offline (" + r.reason + ")"));
-                if (!r.ok && r.message != "") { Console.WriteLine("Detail    : " + r.message); }
-                return 0;
-            }
-            if (sub == "install" && args.Length > argStart + 1) {
-                string certFile = args[argStart + 1];
-                if (!File.Exists(certFile)) {
-                    Console.WriteLine("fatal: certificate file not found: " + certFile);
-                    return 1;
-                }
-                LicenseCheckResult ir = cli.InstallCertificate(File.ReadAllText(certFile));
-                Console.WriteLine(ir.message);
-                if (!ir.ok) { return 1; }
-                LicenseCheckResult vr = await cli.Check();
-                Console.WriteLine(vr.ok ? "RS256 offline certificate verified and active." : ("Verification failed: " + vr.message));
-                return vr.ok ? 0 : 1;
-            }
-            if (sub == "activate" && args.Length > argStart + 1) {
-                LicenseCheckResult ar = await cli.Activate(args[argStart + 1]);
-                Console.WriteLine(ar.ok ? "License activated successfully." : ("Activation failed: " + ar.message));
-                return ar.ok ? 0 : 1;
-            }
-            if (sub == "logout") {
-                cli.Logout();
-                Console.WriteLine("Cleared local commercial license state.");
-                return 0;
-            }
-            Console.WriteLine("usage: zangit license [status | install <cert.json> | activate <code> | logout]");
-            return 1;
-        }
-
-        private static int CmdUpdate(string[] args, int argStart) {
-            GitCommercialService.ConfigureUpdateTrustAnchor();
-            string sub = args.Length > argStart ? args[argStart] : "verify-integrity";
-            if (sub == "check" && args.Length > argStart + 1) {
-                string mf = args[argStart + 1];
-                string zp = args.Length > argStart + 2 ? args[argStart + 2] : "";
-                GitOpResult cr = GitCommercialService.VerifySignedUpdateBundle(mf, zp, GitCommercialService.AppVersion);
-                Console.WriteLine(cr.message);
-                return cr.ok ? 0 : 1;
-            }
-            if (sub == "verify-integrity") {
-                string appDir = args.Length > argStart + 1 ? args[argStart + 1] : ".";
-                GitOpResult ir = GitCommercialService.VerifyInstalledIntegrity(appDir);
-                Console.WriteLine(ir.message);
-                return ir.ok ? 0 : 1;
-            }
-            Console.WriteLine("usage: zangit update [check <manifest.json> [release.zip] | verify-integrity [app-dir]]");
             return 1;
         }
 

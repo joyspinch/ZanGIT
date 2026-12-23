@@ -81,7 +81,7 @@ class ZanGitSecurityCommercialTests {
             // 4. GitCommercialService + Zan.AppUpdate: RS256 signed manifest & SHA-256 zip verification
             string pkgSrc = Path.Combine(root, "pkg_src");
             Directory.CreateDirectoryRecursive(pkgSrc);
-            File.WriteAllText(Path.Combine(pkgSrc, "zangit-cli"), "ZANGIT_BIN_V0_2_0");
+            File.WriteAllText(Path.Combine(pkgSrc, "ZanGIT"), "ZANGIT_BIN_V0_2_0");
             string zipPath = Path.Combine(root, "release.zip");
             string mfPath = Path.Combine(root, "manifest.json");
             UpdateManifest? mf = ReleasePackager.Pack(pkgSrc, zipPath, mfPath, "ZanGIT", "0.2.0", "Security hardening", "", null);

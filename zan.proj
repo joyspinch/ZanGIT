@@ -3,3 +3,4 @@ type = gui
 entry = src/app/ZanGitApp.zan
 target = exe
 capabilities = ["Clipboard", "File", "Native", "Net", "Process"]
+iconlist = alert-triangle,archive,arrow-down,arrow-right,arrow-up,arrows-exchange,bold,calculator,calendar,chart-bar,check,checkbox,chevron-down,chevron-left,chevron-right,chevron-up,chevrons-right,circle-check,circle-x,clipboard,code,columns,copy,dots,download,eye,file,filter,filters,flag,folder,ghost,history,info-circle,italic,key,link,list,menu,message,minus,pin,plus,refresh,search,select-all,server,settings,star,star-filled,table,tag,terminal,trending-down,trending-up,user,world,x,zoom-in

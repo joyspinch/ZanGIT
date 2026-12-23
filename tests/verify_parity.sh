@@ -2,19 +2,47 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ZANGIT="$ROOT/build/zangit-cli"
+ZANC="${ZANC:-/Users/qq/Desktop/zan-lang/build/zanc}"
+PKG_DIR="${ZAN_PKG_DIR:-/Users/qq/Desktop/zan-packages-split}"
+ZANGIT="/tmp/zangit_core_harness_$$"
 TMP_REPO="/tmp/zangit_parity_test_$$"
 AUTH_TMP="/tmp/zangit_auth_tls_$$"
 TLS_SRV_PID=""
-rm -rf "$TMP_REPO" "$AUTH_TMP"
+rm -rf "$ZANGIT" "$TMP_REPO" "$AUTH_TMP"
+
+if [[ -z "${DYLD_LIBRARY_PATH:-}" ]]; then
+  for cand in \
+    "${LLVM_LIB_DIR:-}" \
+    "/Users/qq/.homebrew/opt/llvm/lib" \
+    "/opt/homebrew/opt/llvm/lib" \
+    "/opt/homebrew/opt/llvm@20/lib" \
+    "/usr/local/opt/llvm/lib"; do
+    if [[ -n "$cand" && -f "$cand/libLLVM.dylib" ]]; then
+      export DYLD_LIBRARY_PATH="$cand"
+      llvm_bin="${cand%/lib}/bin"
+      if [[ -d "$llvm_bin" ]]; then export PATH="$llvm_bin:$PATH"; fi
+      break
+    fi
+  done
+fi
 
 cleanup() {
   if [[ -n "${TLS_SRV_PID:-}" ]]; then
     kill "$TLS_SRV_PID" >/dev/null 2>&1 || true
   fi
-  rm -rf "$TMP_REPO" "$AUTH_TMP"
+  rm -rf "$ZANGIT" "$TMP_REPO" "$AUTH_TMP"
 }
 trap cleanup EXIT
+
+echo "=== [0] Compiling temporary ZanGitCoreHarness ==="
+"$ZANC" \
+  $(find "$ROOT/src/core" "$ROOT/src/diagnostics" -name "*.zan" ! -name "GitCommercialService.zan") \
+  "$ROOT/tests/ZanGitCoreHarness.zan" \
+  --entry "$ROOT/tests/ZanGitCoreHarness.zan" \
+  --auto-stdlib \
+  --pkg-dir "$PKG_DIR" \
+  -O2 \
+  -o "$ZANGIT"
 
 echo "=== [1] Pure-Zan init, add, commit, branch, checkout, tag + git fsck ==="
 "$ZANGIT" init "$TMP_REPO"
