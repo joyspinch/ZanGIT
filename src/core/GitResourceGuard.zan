@@ -54,6 +54,26 @@ namespace ZanGit.Core {
         }
     }
 
+    public class AutoFetchResult {
+        public string repoPath;
+        public string repoName;
+        public bool ok;
+        public bool skipped;
+        public int aheadCount;
+        public int behindCount;
+        public string message;
+
+        public AutoFetchResult(string rp, string rn, bool isOk, bool isSkip, int ah, int bh, string msg) {
+            this.repoPath = rp;
+            this.repoName = rn;
+            this.ok = isOk;
+            this.skipped = isSkip;
+            this.aheadCount = ah;
+            this.behindCount = bh;
+            this.message = msg;
+        }
+    }
+
     // AI-Era Resource Guard & Multi-Repo Batch Engine:
     // - Discovers multi-repo workspaces with minimal disk I/O
     // - Executes batch status / fetch / pull / push / commit / checkout / stash / lock-cleanup across N repos
@@ -282,6 +302,35 @@ namespace ZanGit.Core {
             }
 
             return new GitBatchReportItem(repo.workDir, rName, br, false, false, "未知批量操作: " + action, "");
+        }
+
+        // Silent background Auto-Fetch for a single repository (skips invalid, lock-blocked, or remote-less repos).
+        public static AutoFetchResult SilentAutoFetchRepo(string rp) {
+            string norm = GitRepository.NormalizeUserPath(rp);
+            string target = norm != "" ? norm : (rp != null ? rp : "");
+            string rName = Path.GetFileName(target);
+            if (rName == null || rName == "") { rName = target; }
+            if (target == "" || !Directory.Exists(target)) {
+                return new AutoFetchResult(target, rName, true, true, 0, 0, "目录不存在");
+            }
+            GitRepository repo = GitRepository.Open(target);
+            if (repo == null) {
+                return new AutoFetchResult(target, rName, true, true, 0, 0, "非 Git 仓库");
+            }
+            rName = Path.GetFileName(repo.workDir);
+            if (rName == null || rName == "") { rName = repo.workDir; }
+            if (GitResourceGuard.CheckLockFiles(repo.gitDir).Count > 0) {
+                return new AutoFetchResult(repo.workDir, rName, true, true, 0, 0, "存在锁文件");
+            }
+            List<GitRemoteInfo> rems = repo.GetRemotes();
+            if (rems.Count == 0) {
+                return new AutoFetchResult(repo.workDir, rName, true, true, 0, 0, "未配置远端");
+            }
+            GitOpResult r = repo.SilentFetch(20000);
+            int ah = 0;
+            int bh = 0;
+            repo.ComputeAheadBehind(out ah, out bh);
+            return new AutoFetchResult(repo.workDir, rName, r.ok, false, ah, bh, r.message);
         }
 
         // Batch execute across multiple repositories (CLI & synchronous batch entry):

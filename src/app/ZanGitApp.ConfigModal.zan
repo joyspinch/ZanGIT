@@ -80,7 +80,7 @@ public partial class ZanGitApp : Form {
 
         Modal dlg = new Modal(dlgTitle);
         dlg.Width(764);
-        dlg.Height(620);
+        dlg.Height(676);
 
         Flex root = Flex.Column();
         root.AddClass("zgit-modal-col flex-1");
@@ -682,6 +682,23 @@ public partial class ZanGitApp : Form {
         gfAutoRef.Add(globAutoRefreshSeg);
         globPane.Add(gfAutoRef);
 
+        Flex gfAutoFetch = Flex.Column();
+        gfAutoFetch.AddClass("zgit-modal-field");
+        Label glAutoFetch = new Label("后台定时检查远端更新 Auto-Fetch（仅静默 fetch，不自动 pull，提前发现落后避免冲突）");
+        glAutoFetch.AddClass("zgit-sub");
+        gfAutoFetch.Add(glAutoFetch);
+        Segmented globAutoFetchSeg = new Segmented("关闭|每 2 分钟|每 5 分钟|每 15 分钟");
+        globAutoFetchSeg.name = "SegAutoFetchInterval";
+        globAutoFetchSeg.Size.Set("small");
+        globAutoFetchSeg.Block = true;
+        int curFetchIv = GitWorkspaceStore.NormalizeAutoFetchInterval(ZanGitApp.workspace.autoFetchIntervalSec);
+        if (curFetchIv == 120) { globAutoFetchSeg.Select(1); }
+        else if (curFetchIv == 300) { globAutoFetchSeg.Select(2); }
+        else if (curFetchIv == 900) { globAutoFetchSeg.Select(3); }
+        else { globAutoFetchSeg.Select(0); }
+        gfAutoFetch.Add(globAutoFetchSeg);
+        globPane.Add(gfAutoFetch);
+
         // =========================================================================
         // PANE 4: Customizable Git File Status Colors (M / A / D / ? / R / U)
         // =========================================================================
@@ -874,6 +891,8 @@ public partial class ZanGitApp : Form {
                 ZanGitApp.workspace.autoRefreshOnFocus = globAutoRefreshFocusChk.IsChecked();
                 int arSel = globAutoRefreshSeg.Selected();
                 ZanGitApp.workspace.autoRefreshIntervalSec = arSel == 1 ? 30 : (arSel == 2 ? 60 : (arSel == 3 ? 300 : 0));
+                int afSel = globAutoFetchSeg.Selected();
+                ZanGitApp.workspace.autoFetchIntervalSec = afSel == 1 ? 120 : (afSel == 2 ? 300 : (afSel == 3 ? 900 : 0));
                 ZanGitApp.workspace.Save();
                 ZanGitApp.ResetAutoRefreshSchedule();
                 ZanGitApp.SyncRepoGridStatusColors();

@@ -99,6 +99,7 @@ GUI_SRCS=(
   "$ROOT/src/app/ZanGitApp.zan"
   "$ROOT/src/app/ZanGitApp.RepoOps.zan"
   "$ROOT/src/app/ZanGitApp.Batch.zan"
+  "$ROOT/src/app/ZanGitApp.AutoFetch.zan"
   "$ROOT/src/app/ZanGitApp.Menus.zan"
   "$ROOT/src/app/ZanGitApp.Modals.zan"
   "$ROOT/src/app/ZanGitApp.ConfigModal.zan"

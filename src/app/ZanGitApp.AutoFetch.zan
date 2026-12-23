@@ -1,0 +1,349 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Threading;
+using Zan.Gui;
+using Zan.Gui.Backend;
+using Zan.Gui.Widget;
+using Zan.Gui.Widgets;
+using ZanGit.Core;
+
+public class RepoAutoRefreshLoop : AppLoopParticipant {
+    public bool wasFocused;
+    public int lastRefreshTick;
+    public int nextPeriodicTick;
+    public int lastAutoFetchTick;
+    public int nextAutoFetchTick;
+
+    public RepoAutoRefreshLoop() {
+        int now = BackendWindow.GetTickMs();
+        this.wasFocused = true;
+        this.lastRefreshTick = now;
+        this.nextPeriodicTick = -1;
+        this.lastAutoFetchTick = now - 60000;
+        this.nextAutoFetchTick = -1;
+        this.ResetSchedule(now);
+        int afSec = GitWorkspaceStore.NormalizeAutoFetchInterval(ZanGitApp.GetAutoFetchIntervalSec());
+        if (afSec > 0) {
+            int firstDelay = afSec < 30 ? afSec : 30;
+            this.nextAutoFetchTick = now + firstDelay * 1000;
+        }
+    }
+
+    public void OnBlur() {
+        this.wasFocused = false;
+    }
+
+    public void ResetSchedule(int now) {
+        int ivSec = GitWorkspaceStore.NormalizeAutoRefreshInterval(ZanGitApp.GetAutoRefreshIntervalSec());
+        this.nextPeriodicTick = ivSec > 0 ? (now + ivSec * 1000) : -1;
+        int afSec = GitWorkspaceStore.NormalizeAutoFetchInterval(ZanGitApp.GetAutoFetchIntervalSec());
+        this.nextAutoFetchTick = afSec > 0 ? (now + afSec * 1000) : -1;
+    }
+
+    public int NextDeadline() {
+        int now = BackendWindow.GetTickMs();
+        int best = -1;
+        int ivSec = GitWorkspaceStore.NormalizeAutoRefreshInterval(ZanGitApp.GetAutoRefreshIntervalSec());
+        if (ivSec > 0) {
+            if (this.nextPeriodicTick < 0) { this.nextPeriodicTick = now + ivSec * 1000; }
+            best = this.nextPeriodicTick;
+        }
+        int afSec = GitWorkspaceStore.NormalizeAutoFetchInterval(ZanGitApp.GetAutoFetchIntervalSec());
+        if (afSec > 0) {
+            if (this.nextAutoFetchTick < 0) { this.nextAutoFetchTick = now + afSec * 1000; }
+            if (best < 0 || this.nextAutoFetchTick < best) {
+                best = this.nextAutoFetchTick;
+            }
+        }
+        return best;
+    }
+
+    public void Tick(App app, int now) {
+        if (app == null || app.window == null) { return; }
+        bool visible = app.window.IsVisible();
+        bool focused = app.window.IsFocused();
+        bool shouldRefresh = false;
+
+        if (focused && !this.wasFocused) {
+            this.wasFocused = true;
+            if (ZanGitApp.GetAutoRefreshOnFocus() && visible && (now - this.lastRefreshTick >= 4000)) {
+                shouldRefresh = true;
+            }
+        } else if (!focused) {
+            this.wasFocused = false;
+        }
+
+        int ivSec = GitWorkspaceStore.NormalizeAutoRefreshInterval(ZanGitApp.GetAutoRefreshIntervalSec());
+        if (ivSec > 0) {
+            if (this.nextPeriodicTick < 0) {
+                this.nextPeriodicTick = now + ivSec * 1000;
+            } else if (now >= this.nextPeriodicTick) {
+                this.nextPeriodicTick = now + ivSec * 1000;
+                if (visible && (now - this.lastRefreshTick >= 4000)) {
+                    shouldRefresh = true;
+                }
+            }
+        } else {
+            this.nextPeriodicTick = -1;
+        }
+
+        if (shouldRefresh) {
+            this.lastRefreshTick = now;
+            if (ivSec > 0) { this.nextPeriodicTick = now + ivSec * 1000; }
+            ZanGitApp.TriggerAutoRefreshNow();
+        }
+
+        int afSec = GitWorkspaceStore.NormalizeAutoFetchInterval(ZanGitApp.GetAutoFetchIntervalSec());
+        if (afSec > 0) {
+            if (this.nextAutoFetchTick < 0) {
+                this.nextAutoFetchTick = now + afSec * 1000;
+            } else if (now >= this.nextAutoFetchTick) {
+                this.nextAutoFetchTick = now + afSec * 1000;
+                if (visible && (now - this.lastAutoFetchTick >= 15000)) {
+                    this.lastAutoFetchTick = now;
+                    ZanGitApp.TriggerAutoFetchNow();
+                }
+            }
+        } else {
+            this.nextAutoFetchTick = -1;
+        }
+    }
+}
+
+public class AutoFetchRunState {
+    public List<string> targets;
+    public int maxConcurrency;
+    public int nextIdx;
+    public int inFlight;
+    public int updatedRepos;
+    public int conflictRiskRepos;
+    public List<string> newBehindNames;
+    public bool finished;
+
+    public AutoFetchRunState(List<string> t, int conc) {
+        this.targets = t;
+        this.maxConcurrency = conc > 0 ? conc : 2;
+        this.nextIdx = 0;
+        this.inFlight = 0;
+        this.updatedRepos = 0;
+        this.conflictRiskRepos = 0;
+        this.newBehindNames = new List<string>();
+        this.finished = false;
+    }
+}
+
+public partial class ZanGitApp : Form {
+    private static RepoAutoRefreshLoop autoRefreshLoop;
+    private static AppLoopRegistration autoRefreshReg;
+    private static bool autoFetchRunning = false;
+    private static Dictionary<string, int> autoFetchFailCooldownUntil = new Dictionary<string, int>();
+
+    public static bool GetAutoRefreshOnFocus() {
+        return ZanGitApp.workspace != null && ZanGitApp.workspace.autoRefreshOnFocus;
+    }
+
+    public static int GetAutoRefreshIntervalSec() {
+        return ZanGitApp.workspace != null ? ZanGitApp.workspace.autoRefreshIntervalSec : 0;
+    }
+
+    public static int GetAutoFetchIntervalSec() {
+        return ZanGitApp.workspace != null ? ZanGitApp.workspace.autoFetchIntervalSec : 0;
+    }
+
+    static void ResetAutoRefreshSchedule() {
+        if (ZanGitApp.autoRefreshLoop != null) {
+            ZanGitApp.autoRefreshLoop.ResetSchedule(BackendWindow.GetTickMs());
+        }
+    }
+
+    static void UpdateActiveBranchBadge(RepoSnapshot snap) {
+        if (ZanGitApp.ui == null || snap == null) { return; }
+        Label brBadge = (Label)ZanGitApp.ui.Ctl("RepoBranchBadge");
+        if (brBadge == null) { return; }
+        string bTxt = snap.branch;
+        if (snap.aheadCount > 0) { bTxt = bTxt + " ↑" + Convert.ToString(snap.aheadCount); }
+        if (snap.behindCount > 0) {
+            bTxt = bTxt + " ↓" + Convert.ToString(snap.behindCount);
+            bTxt = bTxt + (snap.statusItems.Count > 0 ? " ⚠待拉取" : " 待拉取");
+        }
+        brBadge.Text = bTxt;
+        if (snap.behindCount > 0) {
+            string clr = snap.statusItems.Count > 0 ? ZanGitApp.workspace.colorConflict : ZanGitApp.workspace.colorModified;
+            brBadge.SetProp("style", "color: " + clr + ";");
+        } else {
+            brBadge.SetProp("style", "");
+        }
+    }
+
+    static void TriggerAutoRefreshNow() {
+        if (ZanGitApp.batchRunning || ZanGitApp.busy || ZanGitApp.repoRefreshInFlight || ZanGitApp.IsRepoGridDragging()) {
+            return;
+        }
+        if (ZanGitApp.activeTabIdx == 0) {
+            if (ZanGitApp.workspace != null && ZanGitApp.workspace.repoPaths.Count > 0) {
+                ZanGitApp.RefreshRepoManagerListCoreAsync(true, true);
+            }
+        } else {
+            RepoTabSession sess = ZanGitApp.ActiveSession();
+            if (sess != null && !sess.loading) {
+                ZanGitApp.ReloadSessionAsync(sess);
+            }
+        }
+    }
+
+    private static string AutoFetchCooldownKey(string rp) {
+        if (rp == null) { return ""; }
+        return GitPlatform.IsWindows() ? rp.ToLower() : rp;
+    }
+
+    private static bool IsAutoFetchInCooldown(string rp, int now) {
+        string k = ZanGitApp.AutoFetchCooldownKey(rp);
+        if (k == "") { return false; }
+        int until = 0;
+        if (ZanGitApp.autoFetchFailCooldownUntil.TryGetValue(k, out until)) {
+            return now < until;
+        }
+        return false;
+    }
+
+    private static void TryAddAutoFetchTarget(List<string> targets, Dictionary<string, bool> seen, string rp, int now) {
+        if (rp == null || rp == "") { return; }
+        string k = ZanGitApp.AutoFetchCooldownKey(rp);
+        bool dup = false;
+        if (seen.TryGetValue(k, out dup)) { return; }
+        if (ZanGitApp.IsAutoFetchInCooldown(rp, now)) { return; }
+        RepoSummary rs = ZanGitApp.FindRepoSummary(rp);
+        if (rs != null) {
+            if (rs.branch == "(目录不存在)" || rs.branch == "(非 Git 仓库)" || rs.hasLockFile) { return; }
+            if (rs.remoteUrl == "" && rs.branch != "读取中...") { return; }
+        }
+        seen[k] = true;
+        targets.Add(rp);
+    }
+
+    static void TriggerAutoFetchNow() {
+        if (ZanGitApp.batchRunning || ZanGitApp.busy || ZanGitApp.autoFetchRunning || ZanGitApp.IsRepoGridDragging()) {
+            return;
+        }
+        int now = BackendWindow.GetTickMs();
+        List<string> targets = new List<string>();
+        Dictionary<string, bool> seen = new Dictionary<string, bool>();
+
+        // Tier 1: Active repository tab first
+        RepoTabSession actSess = ZanGitApp.ActiveSession();
+        if (actSess != null) {
+            ZanGitApp.TryAddAutoFetchTarget(targets, seen, actSess.repoPath, now);
+        }
+        // Tier 2: Other open repository tabs
+        int ti = 0;
+        while (ti < ZanGitApp.openTabs.Count) {
+            ZanGitApp.TryAddAutoFetchTarget(targets, seen, ZanGitApp.openTabs[ti].repoPath, now);
+            ti = ti + 1;
+        }
+        // Tier 3: Remaining workspace repos with remote configured
+        int ri = 0;
+        while (ri < ZanGitApp.allRepoItems.Count) {
+            RepoSummary rs = ZanGitApp.allRepoItems[ri];
+            if (rs.remoteUrl != "") {
+                ZanGitApp.TryAddAutoFetchTarget(targets, seen, rs.path, now);
+            }
+            ri = ri + 1;
+        }
+        if (targets.Count == 0) { return; }
+
+        ZanGitApp.autoFetchRunning = true;
+        AutoFetchRunState st = new AutoFetchRunState(targets, 2);
+        ZanGitApp.PumpAutoFetchWorkers(st);
+    }
+
+    static void PumpAutoFetchWorkers(AutoFetchRunState st) {
+        if (st == null || st.finished) { return; }
+        while (!ZanGitApp.batchRunning && st.inFlight < st.maxConcurrency && st.nextIdx < st.targets.Count) {
+            int myIdx = st.nextIdx;
+            st.nextIdx = st.nextIdx + 1;
+            st.inFlight = st.inFlight + 1;
+            string targetPath = st.targets[myIdx];
+
+            ZanGitApp.ui.RunBackground<AutoFetchResult>((CancellationToken ct) => {
+                if (ct.IsCancellationRequested) {
+                    return new AutoFetchResult(targetPath, Path.GetFileName(targetPath), true, true, 0, 0, "已取消");
+                }
+                return GitResourceGuard.SilentAutoFetchRepo(targetPath);
+            }, (AutoFetchResult res) => {
+                st.inFlight = st.inFlight - 1;
+                string cdKey = ZanGitApp.AutoFetchCooldownKey(res.repoPath != "" ? res.repoPath : targetPath);
+                if (!res.skipped) {
+                    if (!res.ok) {
+                        // Silent 10-minute backoff per repo on offline/VPN/auth error (zero dialog spam)
+                        ZanGitApp.autoFetchFailCooldownUntil[cdKey] = BackendWindow.GetTickMs() + 600000;
+                    } else {
+                        ZanGitApp.autoFetchFailCooldownUntil.Remove(cdKey);
+                        RepoSummary rs = ZanGitApp.FindRepoSummary(res.repoPath);
+                        int prevBehind = rs != null ? rs.behindCount : 0;
+                        if (rs != null) {
+                            rs.aheadCount = res.aheadCount;
+                            rs.behindCount = res.behindCount;
+                            if (res.behindCount > prevBehind) {
+                                st.updatedRepos = st.updatedRepos + 1;
+                                if (rs.changeCount > 0) { st.conflictRiskRepos = st.conflictRiskRepos + 1; }
+                                if (st.newBehindNames.Count < 3) {
+                                    st.newBehindNames.Add(rs.name + "(↓" + Convert.ToString(res.behindCount) + ")");
+                                }
+                            }
+                        }
+                        RepoTabSession openSess = ZanGitApp.FindOpenSession(res.repoPath);
+                        if (openSess != null && openSess.loaded) {
+                            int prevTabBehind = openSess.snap.behindCount;
+                            openSess.snap.aheadCount = res.aheadCount;
+                            openSess.snap.behindCount = res.behindCount;
+                            if (openSess == ZanGitApp.ActiveSession()) {
+                                ZanGitApp.UpdateActiveBranchBadge(openSess.snap);
+                            }
+                            if (res.behindCount != prevTabBehind && !openSess.loading) {
+                                ZanGitApp.ReloadSessionAsync(openSess);
+                            }
+                        }
+                        if (ZanGitApp.repoManagerGrid != null) {
+                            ZanGitApp.repoManagerGrid.Refresh();
+                        }
+                        ZanGitApp.UpdateWorkspaceCounters();
+                    }
+                }
+                ZanGitApp.PumpAutoFetchWorkers(st);
+            }, (Exception ex) => {
+                st.inFlight = st.inFlight - 1;
+                ZanGitApp.autoFetchFailCooldownUntil[ZanGitApp.AutoFetchCooldownKey(targetPath)] = BackendWindow.GetTickMs() + 600000;
+                GitDiagnosticsService.RecordException("auto_fetch_worker", ex, false);
+                ZanGitApp.PumpAutoFetchWorkers(st);
+            });
+        }
+
+        if (st.inFlight == 0 && (st.nextIdx >= st.targets.Count || ZanGitApp.batchRunning)) {
+            st.finished = true;
+            ZanGitApp.autoFetchRunning = false;
+            if (st.updatedRepos > 0 && ZanGitApp.ui != null) {
+                StringBuilder sbNames = new StringBuilder();
+                int ni = 0;
+                while (ni < st.newBehindNames.Count) {
+                    if (ni > 0) { sbNames.Append("、"); }
+                    sbNames.Append(st.newBehindNames[ni]);
+                    ni = ni + 1;
+                }
+                if (st.updatedRepos > st.newBehindNames.Count) {
+                    sbNames.Append(" 等 " + Convert.ToString(st.updatedRepos) + " 个仓库");
+                }
+                string note = st.conflictRiskRepos > 0
+                    ? ("远端有新提交: " + sbNames.ToString() + "（含本地未提交更改，建议先拉取避免冲突）")
+                    : ("远端有新提交: " + sbNames.ToString() + "（可及时 Pull 同步）");
+                ZanGitApp.SetStatus(note, "Auto-Fetch");
+                if (st.conflictRiskRepos > 0) {
+                    Message.Warning(ZanGitApp.ui.GetApp(), note);
+                } else {
+                    Message.Info(ZanGitApp.ui.GetApp(), note);
+                }
+            }
+        }
+    }
+}

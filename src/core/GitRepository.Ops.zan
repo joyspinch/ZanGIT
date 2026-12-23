@@ -1118,6 +1118,35 @@ namespace ZanGit.Core {
             return r;
         }
 
+        // Silent, non-interactive background fetch with bounded timeout for periodic Auto-Fetch.
+        // Strictly updates remote-tracking refs without touching the working tree or index.
+        public GitOpResult SilentFetch(int timeoutMs) {
+            string rem = this.PreferredRemoteName("");
+            if (rem == "") {
+                return new GitOpResult(true, "未配置远端", "");
+            }
+            string remUrl = this.GetLocalConfig("remote", rem, "url");
+            GitAuthManager auth = GitAuthManager.Load();
+            List<string> args = auth.BuildGitNetworkPrefixArgs(this.workDir, remUrl);
+            args.Add("-C");
+            args.Add(this.workDir);
+            args.Add("fetch");
+            args.Add("--quiet");
+            args.Add("--prune");
+            args.Add("--no-auto-gc");
+            args.Add("--all");
+            int effTimeout = timeoutMs > 0 ? timeoutMs : 20000;
+            ProcessResult pr = Process.CaptureSafe("git", args, effTimeout);
+            this.store.ReloadPacks();
+            this.RefreshMetadata();
+            string combined = pr.Text().Trim();
+            if (pr.Ok()) {
+                return new GitOpResult(true, "已检查远端", combined);
+            }
+            string firstErr = combined != "" ? GitRepository.FirstLine(combined) : ("exit " + Convert.ToString(pr.ExitCode()));
+            return new GitOpResult(false, firstErr, combined);
+        }
+
         private GitOpResult RunGitHelper(List<string> args, string okMsg, string failMsg) {
             ProcessResult pr = Process.CaptureSafe("git", args, 60000);
             this.store.ReloadPacks();

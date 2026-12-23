@@ -971,13 +971,7 @@ public partial class ZanGitApp : Form {
         ZanGitApp.suppressTabEvents = false;
 
         RepoSnapshot snap = sess.snap;
-        Label brBadge = (Label)ZanGitApp.ui.Ctl("RepoBranchBadge");
-        if (brBadge != null) {
-            string bTxt = snap.branch;
-            if (snap.aheadCount > 0) { bTxt = bTxt + " ↑" + Convert.ToString(snap.aheadCount); }
-            if (snap.behindCount > 0) { bTxt = bTxt + " ↓" + Convert.ToString(snap.behindCount); }
-            brBadge.Text = bTxt;
-        }
+        ZanGitApp.UpdateActiveBranchBadge(snap);
 
         Button btnChg = (Button)ZanGitApp.ui.Ctl("BtnModeChanges");
         if (btnChg != null) {

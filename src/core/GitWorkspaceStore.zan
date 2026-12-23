@@ -28,6 +28,7 @@ namespace ZanGit.Core {
         public string colorConflict;
         public bool autoRefreshOnFocus;
         public int autoRefreshIntervalSec;
+        public int autoFetchIntervalSec;
         public bool loadedFromDisk;
         public bool loadCorrupted;
 
@@ -39,6 +40,7 @@ namespace ZanGit.Core {
             this.openTabPaths = new List<string>();
             this.autoRefreshOnFocus = true;
             this.autoRefreshIntervalSec = 60;
+            this.autoFetchIntervalSec = 300;
             this.loadedFromDisk = false;
             this.loadCorrupted = false;
             this.ResetStatusColors();
@@ -49,6 +51,13 @@ namespace ZanGit.Core {
             if (sec <= 30) { return 30; }
             if (sec <= 60) { return 60; }
             return 300;
+        }
+
+        public static int NormalizeAutoFetchInterval(int sec) {
+            if (sec <= 0) { return 0; }
+            if (sec <= 120) { return 120; }
+            if (sec <= 300) { return 300; }
+            return 900;
         }
 
         public void ResetStatusColors() {
@@ -201,6 +210,8 @@ namespace ZanGit.Core {
             if (arf != null && arf.IsBool()) { ws.autoRefreshOnFocus = arf.Bool(); }
             JsonValue ari = root.Get("autoRefreshIntervalSec");
             if (ari != null) { ws.autoRefreshIntervalSec = GitWorkspaceStore.NormalizeAutoRefreshInterval(ari.Int()); }
+            JsonValue afi = root.Get("autoFetchIntervalSec");
+            if (afi != null) { ws.autoFetchIntervalSec = GitWorkspaceStore.NormalizeAutoFetchInterval(afi.Int()); }
 
             JsonValue sc = root.Get("statusColors");
             if (sc != null && sc.IsObject()) {
@@ -406,6 +417,7 @@ namespace ZanGit.Core {
             root.PutStr("activeTab", this.activeTabPath == "" ? "__REPO_LIST__" : this.activeTabPath);
             root.PutBool("autoRefreshOnFocus", this.autoRefreshOnFocus);
             root.PutInt("autoRefreshIntervalSec", GitWorkspaceStore.NormalizeAutoRefreshInterval(this.autoRefreshIntervalSec));
+            root.PutInt("autoFetchIntervalSec", GitWorkspaceStore.NormalizeAutoFetchInterval(this.autoFetchIntervalSec));
 
             JsonValue sc = JsonValue.NewObject();
             sc.PutStr("modified", GitWorkspaceStore.NormalizeHexColor(this.colorModified, GitWorkspaceStore.DefaultColorModified));
