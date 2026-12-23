@@ -221,16 +221,16 @@ public partial class ZanGitApp : Form {
         if (ZanGitApp.workspace.skinName == "") {
             ZanGitApp.workspace.skinName = "obsidian";
         }
-        if (app.Skin.SkinIndexOf(ZanGitApp.workspace.skinName) >= 0) {
-            app.Skin.ApplySkinName(ZanGitApp.workspace.skinName);
+        if (app.SkinIndexOf(ZanGitApp.workspace.skinName) >= 0) {
+            app.ApplySkinName(ZanGitApp.workspace.skinName);
         } else {
-            app.Skin.UseSkin(ZanGitApp.workspace.skinName);
+            app.UseSkin(ZanGitApp.workspace.skinName);
         }
-        string existingCss = app.Skin.appCss;
+        string existingCss = app.appCss;
         string rowCss = ZanGitStyle.GlobalCss();
         app.UseAppCss(existingCss == "" ? rowCss : (existingCss + "\n" + rowCss));
-        app.Skin.themeMenuChange.Add(() => {
-            string sk = app.Skin.skinName;
+        app.themeMenuChange.Add(() => {
+            string sk = app.skinName;
             if (sk != null && sk != "" && sk != ZanGitApp.workspace.skinName) {
                 ZanGitApp.workspace.skinName = sk;
                 ZanGitApp.workspace.Save();

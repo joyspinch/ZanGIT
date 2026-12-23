@@ -203,7 +203,7 @@ public partial class ZanGitApp : Form {
         // Col 7: Primary Remote URL
         GridColumn<RepoSummary> remCol = new GridColumn<RepoSummary>("远端地址", 248);
         remCol.FieldName = "remoteUrl";
-        remCol.Text = (RepoSummary r) => r.remoteUrl != "" ? r.remoteUrl : "(未配置远端)";
+        remCol.Text = (RepoSummary r) => r.remoteUrl != "" ? r.remoteUrl : (r.branch == "读取中..." ? "读取中..." : "(未配置远端)");
         grid.gcols.Add(remCol);
 
         grid.Bind(ZanGitApp.filteredRepoItems);
@@ -292,7 +292,7 @@ public partial class ZanGitApp : Form {
 
     static string FormatRepoSyncBadge(RepoSummary r) {
         if (r == null) { return "-"; }
-        if (r.remoteUrl == "") { return "仅本地"; }
+        if (r.remoteUrl == "") { return r.branch == "读取中..." ? "读取中..." : "仅本地"; }
         if (r.aheadCount == 0 && r.behindCount == 0) { return "已同步"; }
         string s = "";
         if (r.aheadCount > 0) { s = "↑" + Convert.ToString(r.aheadCount); }
@@ -413,6 +413,30 @@ public partial class ZanGitApp : Form {
             ZanGitApp.RebuildFilteredRepos();
             ZanGitApp.RebuildTopTabItems(ZanGitApp.activeTabIdx);
         }
+    }
+
+    static void MergeImmediateRepoSummaries(List<RepoSummary> probed) {
+        if (probed == null || probed.Count == 0) { return; }
+        Dictionary<string, int> idxMap = new Dictionary<string, int>();
+        int i = 0;
+        while (i < ZanGitApp.allRepoItems.Count) { idxMap[ZanGitApp.allRepoItems[i].path] = i; i = i + 1; }
+        i = 0;
+        while (i < probed.Count) {
+            RepoSummary s = probed[i];
+            s.isOpenTab = (ZanGitApp.FindOpenSession(s.path) != null);
+            int exIdx = -1;
+            if (idxMap.TryGetValue(s.path, out exIdx) && exIdx >= 0) {
+                s.selected = ZanGitApp.allRepoItems[exIdx].selected;
+                s.lastBatchStatus = ZanGitApp.allRepoItems[exIdx].lastBatchStatus;
+                ZanGitApp.allRepoItems[exIdx] = s;
+            } else {
+                idxMap[s.path] = ZanGitApp.allRepoItems.Count;
+                ZanGitApp.allRepoItems.Add(s);
+            }
+            i = i + 1;
+        }
+        ZanGitApp.RebuildFilteredRepos();
+        ZanGitApp.RebuildTopTabItems(ZanGitApp.activeTabIdx);
     }
 
     static void RefreshRepoManagerListCoreAsync(bool deepStatus, bool silent) {
@@ -940,13 +964,17 @@ public partial class ZanGitApp : Form {
         App app = ZanGitApp.ui.GetApp();
         int effDepth = maxDepth >= 1 ? maxDepth : 3;
         ZanGitApp.SetStatus("正在扫描目录 (" + Convert.ToString(effDepth) + " 层): " + root + " ...", "Multi-Repo Discovery...");
-        ZanGitApp.ui.RunBackground<List<string>>((CancellationToken ct) => {
-            return GitResourceGuard.DiscoverRepositories(root, effDepth);
-        }, (List<string> found) => {
+        ZanGitApp.ui.RunBackground<List<RepoSummary>>((CancellationToken ct) => {
+            List<string> paths = GitResourceGuard.DiscoverRepositories(root, effDepth);
+            List<RepoSummary> probed = new List<RepoSummary>();
+            int pi = 0;
+            while (pi < paths.Count) { probed.Add(GitResourceGuard.ProbeRepoQuick(paths[pi])); pi = pi + 1; }
+            return probed;
+        }, (List<RepoSummary> found) => {
             int added = 0;
             int i = 0;
             while (i < found.Count) {
-                if (ZanGitApp.workspace.AddRepoPath(found[i])) { added = added + 1; }
+                if (ZanGitApp.workspace.AddRepoPath(found[i].path)) { added = added + 1; }
                 i = i + 1;
             }
             ZanGitApp.workspace.Save();
@@ -957,9 +985,10 @@ public partial class ZanGitApp : Form {
             } else {
                 Message.Warning(app, "未在该目录下发现 Git 仓库（可尝试调大扫描层级深度）");
             }
+            ZanGitApp.MergeImmediateRepoSummaries(found);
             ZanGitApp.SyncImmediateWorkspacePlaceholders(true);
             ZanGitApp.SwitchTopTab(0);
-            ZanGitApp.RefreshRepoManagerListAsync(true);
+            if (ZanGitApp.allRepoItems.Count == 0) { ZanGitApp.RefreshRepoManagerListAsync(true); }
         });
     }
 
@@ -993,8 +1022,8 @@ public partial class ZanGitApp : Form {
         if (snapshot.Count == 0) { return; }
 
         ZanGitApp.SetStatus("正在识别并导入拖入的 " + Convert.ToString(snapshot.Count) + " 个路径...", "Importing Drop...");
-        ZanGitApp.ui.RunBackground<List<string>>((CancellationToken ct) => {
-            List<string> discovered = new List<string>();
+        ZanGitApp.ui.RunBackground<List<RepoSummary>>((CancellationToken ct) => {
+            List<RepoSummary> probed = new List<RepoSummary>();
             Dictionary<string, bool> seen = new Dictionary<string, bool>();
             int pi = 0;
             while (pi < snapshot.Count) {
@@ -1009,7 +1038,7 @@ public partial class ZanGitApp : Form {
                         bool dup = false;
                         if (!seen.TryGetValue(direct.workDir, out dup)) {
                             seen[direct.workDir] = true;
-                            discovered.Add(direct.workDir);
+                            probed.Add(GitResourceGuard.ProbeRepoQuick(direct.workDir));
                         }
                     } else {
                         List<string> sub = GitResourceGuard.DiscoverRepositories(norm, 3);
@@ -1018,7 +1047,7 @@ public partial class ZanGitApp : Form {
                             bool dup2 = false;
                             if (!seen.TryGetValue(sub[k], out dup2)) {
                                 seen[sub[k]] = true;
-                                discovered.Add(sub[k]);
+                                probed.Add(GitResourceGuard.ProbeRepoQuick(sub[k]));
                             }
                             k = k + 1;
                         }
@@ -1026,8 +1055,8 @@ public partial class ZanGitApp : Form {
                 }
                 pi = pi + 1;
             }
-            return discovered;
-        }, (List<string> found) => {
+            return probed;
+        }, (List<RepoSummary> found) => {
             if (found.Count == 0) {
                 string emptyMsg = "拖入的路径中未发现 Git 仓库";
                 ZanGitApp.SetStatus(emptyMsg, "Drop Empty");
@@ -1037,20 +1066,21 @@ public partial class ZanGitApp : Form {
             int added = 0;
             int i = 0;
             while (i < found.Count) {
-                if (ZanGitApp.workspace.AddRepoPath(found[i])) { added = added + 1; }
+                if (ZanGitApp.workspace.AddRepoPath(found[i].path)) { added = added + 1; }
                 i = i + 1;
             }
             ZanGitApp.workspace.Save();
             string msg = "拖入导入完成: 识别 " + Convert.ToString(found.Count) + " 个仓库，新增 " + Convert.ToString(added) + " 个";
             ZanGitApp.SetStatus(msg, "Drop Imported");
             Message.Success(app, msg);
+            ZanGitApp.MergeImmediateRepoSummaries(found);
             ZanGitApp.SyncImmediateWorkspacePlaceholders(true);
             if (found.Count == 1) {
-                ZanGitApp.OpenOrActivateRepoTab(found[0]);
+                ZanGitApp.OpenOrActivateRepoTab(found[0].path);
+                ZanGitApp.RefreshRepoManagerListAsync(true);
             } else {
                 ZanGitApp.SwitchTopTab(0);
             }
-            ZanGitApp.RefreshRepoManagerListAsync(true);
         });
     }
 
@@ -1062,34 +1092,22 @@ public partial class ZanGitApp : Form {
     }
 
     static void SetChangesDiffHeader(string title) {
-        Label lbl = (Label)ZanGitApp.ui.Ctl("ChangesDiffTitle");
-        if (lbl != null) { lbl.Text = title; }
+        Label lbl = (Label)ZanGitApp.ui.Ctl("ChangesDiffTitle"); if (lbl != null) { lbl.Text = title; }
     }
-
     static void SetHistoryDiffHeader(string title) {
-        Label lbl = (Label)ZanGitApp.ui.Ctl("DiffHeaderTitle");
-        if (lbl != null) { lbl.Text = title; }
+        Label lbl = (Label)ZanGitApp.ui.Ctl("DiffHeaderTitle"); if (lbl != null) { lbl.Text = title; }
     }
-
     static void ShowChangesDiffLines(List<GitDiffLine> lines) {
         ZanGitApp.currentChangesDiffLines = lines != null ? lines : new List<GitDiffLine>();
-        if (ZanGitApp.changesDiffListView != null) {
-            ZanGitApp.changesDiffListView.Bind(ZanGitApp.currentChangesDiffLines);
-        }
+        if (ZanGitApp.changesDiffListView != null) { ZanGitApp.changesDiffListView.Bind(ZanGitApp.currentChangesDiffLines); }
     }
-
     static void ShowHistoryDiffLines(List<GitDiffLine> lines) {
         ZanGitApp.currentHistoryDiffLines = lines != null ? lines : new List<GitDiffLine>();
-        if (ZanGitApp.diffListView != null) {
-            ZanGitApp.diffListView.Bind(ZanGitApp.currentHistoryDiffLines);
-        }
+        if (ZanGitApp.diffListView != null) { ZanGitApp.diffListView.Bind(ZanGitApp.currentHistoryDiffLines); }
     }
-
     static void ShowStashDiffLines(List<GitDiffLine> lines) {
         ZanGitApp.currentStashDiffLines = lines != null ? lines : new List<GitDiffLine>();
-        if (ZanGitApp.stashDiffListView != null) {
-            ZanGitApp.stashDiffListView.Bind(ZanGitApp.currentStashDiffLines);
-        }
+        if (ZanGitApp.stashDiffListView != null) { ZanGitApp.stashDiffListView.Bind(ZanGitApp.currentStashDiffLines); }
     }
 
     static List<GitDiffLine> FlattenSingleDiff(GitDiffFile df) {

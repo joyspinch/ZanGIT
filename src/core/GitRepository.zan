@@ -698,7 +698,19 @@ namespace ZanGit.Core {
         }
 
         public string LocalConfigPath() {
-            return Path.Combine(this.gitDir, "config");
+            string direct = Path.Combine(this.gitDir, "config");
+            if (File.Exists(direct)) { return direct; }
+            string commonFile = Path.Combine(this.gitDir, "commondir");
+            if (File.Exists(commonFile)) {
+                string rel = File.ReadAllText(commonFile).Trim();
+                if (rel != "") {
+                    string commonDir = Path.GetFullPath(Path.IsPathRooted(rel) ? rel : Path.Combine(this.gitDir, rel));
+                    if (commonDir != "") {
+                        return Path.Combine(commonDir, "config");
+                    }
+                }
+            }
+            return direct;
         }
 
         public string GetLocalConfig(string section, string subSection, string key) {

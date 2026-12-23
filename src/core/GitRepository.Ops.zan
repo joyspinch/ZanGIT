@@ -550,34 +550,31 @@ namespace ZanGit.Core {
             return new GitOpResult(true, removed > 0 ? ("已清理 " + cntStr + " 个残留锁文件") : "无残留锁文件", cntStr);
         }
 
-        // Pure-Zan .git/config remote parser (zero subprocesses).
+        // Pure-Zan .git/config remote parser (zero subprocesses; supports all Git INI formats & linked worktrees).
         public List<GitRemoteInfo> GetRemotes() {
             List<GitRemoteInfo> list = new List<GitRemoteInfo>();
-            string cfgPath = Path.Combine(this.gitDir, "config");
+            string cfgPath = this.LocalConfigPath();
             if (!File.Exists(cfgPath)) { return list; }
-            string content = File.ReadAllText(cfgPath);
-            if (content == null || content.Length == 0) { return list; }
-            List<string> lines = content.Split("\n");
-            string curRemote = "";
+            List<GitConfigEntry> entries = GitConfig.ListEntries(cfgPath, "local");
+            Dictionary<string, bool> seen = new Dictionary<string, bool>();
+            int originIdx = -1;
             int i = 0;
-            while (i < lines.Count) {
-                string line = lines[i].Trim();
-                if (line.StartsWith("[")) {
-                    curRemote = "";
-                    if (line.StartsWith("[remote \"") && line.EndsWith("\"]")) {
-                        curRemote = line.Substring(9, line.Length - 11);
-                    }
-                } else if (curRemote != "") {
-                    int eq = line.IndexOf("=");
-                    if (eq > 0) {
-                        string k = line.Substring(0, eq).Trim();
-                        if (k == "url") {
-                            string u = line.Substring(eq + 1).Trim();
-                            list.Add(new GitRemoteInfo(curRemote, u));
-                        }
+            while (i < entries.Count) {
+                GitConfigEntry e = entries[i];
+                if (e.section == "remote" && e.subSection != "" && e.key == "url" && e.value != "") {
+                    bool dup = false;
+                    if (!seen.TryGetValue(e.subSection, out dup)) {
+                        seen[e.subSection] = true;
+                        if (e.subSection == "origin") { originIdx = list.Count; }
+                        list.Add(new GitRemoteInfo(e.subSection, e.value));
                     }
                 }
                 i = i + 1;
+            }
+            if (originIdx > 0) {
+                GitRemoteInfo orig = list[originIdx];
+                list.RemoveAt(originIdx);
+                list.Insert(0, orig);
             }
             return list;
         }
