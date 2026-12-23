@@ -116,7 +116,12 @@ namespace ZanGit.Core {
         }
 
         private GitObject ReadLooseObject(string oidHex, string path) {
-            byte[] compressed = File.ReadAllBytes(path);
+            byte[] compressed = null;
+            try {
+                compressed = File.ReadAllBytes(path);
+            } catch (Exception) {
+                return null;
+            }
             if (compressed == null || compressed.Length < 4) { return null; }
             byte[] raw = GitZlib.Decompress(compressed, 0, compressed.Length, 134217728);
             if (raw == null) { return null; }

@@ -50,7 +50,14 @@ namespace ZanGit.Core {
             this.conflictedPaths.Clear();
             this.stage2ByPath.Clear();
             this.stage3ByPath.Clear();
-            byte[] data = File.ReadAllBytes(this.indexPath);
+            byte[] data = null;
+            try {
+                data = File.ReadAllBytes(this.indexPath);
+            } catch (Exception) {
+                this.cachedMtime = -1L;
+                this.cachedSize = -1L;
+                return;
+            }
             if (data == null || data.Length < 12) { return; }
             // Magic "DIRC"
             if (data[0] != 68 || data[1] != 73 || data[2] != 82 || data[3] != 67) {

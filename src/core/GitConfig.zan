@@ -99,7 +99,12 @@ namespace ZanGit.Core {
 
         public static string Get(string filePath, string section, string subSection, string key) {
             if (filePath == null || filePath == "" || !File.Exists(filePath)) { return ""; }
-            string content = File.ReadAllText(filePath);
+            string content = "";
+            try {
+                content = File.ReadAllText(filePath);
+            } catch (Exception) {
+                return "";
+            }
             if (content == null || content == "") { return ""; }
             string wantSec = section.Trim().ToLower();
             string wantSub = subSection != null ? subSection : "";
@@ -130,7 +135,12 @@ namespace ZanGit.Core {
         public static List<GitConfigEntry> ListEntries(string filePath, string scopeLabel) {
             List<GitConfigEntry> list = new List<GitConfigEntry>();
             if (filePath == null || filePath == "" || !File.Exists(filePath)) { return list; }
-            string content = File.ReadAllText(filePath);
+            string content = "";
+            try {
+                content = File.ReadAllText(filePath);
+            } catch (Exception) {
+                return list;
+            }
             if (content == null || content == "") { return list; }
             List<string> lines = GitDiffEngine.SplitLines(content);
             string curSec = "";

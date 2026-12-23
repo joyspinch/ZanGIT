@@ -43,7 +43,12 @@ namespace ZanGit.Core {
 
         public void LoadFileWithPrefix(string path, string dirPrefix) {
             if (path == null || path == "" || !File.Exists(path)) { return; }
-            string content = File.ReadAllText(path);
+            string content = "";
+            try {
+                content = File.ReadAllText(path);
+            } catch (Exception) {
+                return;
+            }
             if (content == null || content.Length == 0) { return; }
             string pfx = dirPrefix != null ? dirPrefix : "";
             List<string> lines = content.Split("\n");

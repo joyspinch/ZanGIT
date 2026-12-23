@@ -10,14 +10,7 @@ public static class GitDiagnosticsService {
     public const string ProductVersion = "0.1.0";
 
     public static string DefaultConfigDir() {
-        string? home = Environment.GetEnvironmentVariable("HOME");
-        if (home == null || home.Length == 0) {
-            home = Environment.GetEnvironmentVariable("USERPROFILE");
-        }
-        if (home == null || home.Length == 0) {
-            return ".zangit";
-        }
-        return Path.Combine(home, ".zangit");
+        return Path.Combine(GitPlatform.HomeDir(), ".zangit");
     }
 
     public static CrashBootStatus Bootstrap(string? customConfigDir = null) {

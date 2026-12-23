@@ -28,6 +28,8 @@ namespace ZanGit.Core {
         public string colorConflict;
         public bool autoRefreshOnFocus;
         public int autoRefreshIntervalSec;
+        public bool loadedFromDisk;
+        public bool loadCorrupted;
 
         public GitWorkspaceStore() {
             this.skinName = "obsidian";
@@ -37,6 +39,8 @@ namespace ZanGit.Core {
             this.openTabPaths = new List<string>();
             this.autoRefreshOnFocus = true;
             this.autoRefreshIntervalSec = 60;
+            this.loadedFromDisk = false;
+            this.loadCorrupted = false;
             this.ResetStatusColors();
         }
 
@@ -136,14 +140,59 @@ namespace ZanGit.Core {
             return Path.Combine(Path.Combine(GitPlatform.HomeDir(), ".zangit"), "workspace.json");
         }
 
+        public static string BackupConfigPath() {
+            return GitWorkspaceStore.ConfigPath() + ".bak";
+        }
+
+        private static JsonValue TryParseWorkspaceFile(string filePath, out bool hadCorruptContent) {
+            hadCorruptContent = false;
+            if (filePath == null || filePath == "") { return null; }
+            try {
+                if (!File.Exists(filePath)) { return null; }
+                string raw = File.ReadAllText(filePath);
+                if (raw == null || raw.Trim().Length == 0) {
+                    hadCorruptContent = (FileInfo.GetLength(filePath) > 0L);
+                    return null;
+                }
+                JsonValue root = JsonValue.Parse(raw);
+                if (root == null || !root.IsObject()) {
+                    hadCorruptContent = true;
+                    return null;
+                }
+                return root;
+            } catch (Exception) {
+                hadCorruptContent = true;
+                return null;
+            }
+        }
+
+        private static string NormalizePersistedPath(string rawPath) {
+            if (rawPath == null) { return ""; }
+            string trimmed = rawPath.Trim();
+            if (trimmed == "") { return ""; }
+            string norm = GitRepository.NormalizeUserPath(trimmed);
+            return norm != "" ? norm : trimmed;
+        }
+
         public static GitWorkspaceStore Load() {
             GitWorkspaceStore ws = new GitWorkspaceStore();
             string path = GitWorkspaceStore.ConfigPath();
-            if (!File.Exists(path)) { return ws; }
-            string raw = File.ReadAllText(path);
-            if (raw == null || raw.Trim().Length == 0) { return ws; }
-            JsonValue root = JsonValue.Parse(raw);
-            if (root == null) { return ws; }
+            bool primaryCorrupt = false;
+            JsonValue root = GitWorkspaceStore.TryParseWorkspaceFile(path, out primaryCorrupt);
+            bool recoveredFromBackup = false;
+            if (root == null) {
+                bool bakCorrupt = false;
+                root = GitWorkspaceStore.TryParseWorkspaceFile(GitWorkspaceStore.BackupConfigPath(), out bakCorrupt);
+                if (root != null) {
+                    recoveredFromBackup = true;
+                } else {
+                    if (primaryCorrupt) {
+                        ws.loadCorrupted = true;
+                    }
+                    return ws;
+                }
+            }
+            ws.loadedFromDisk = true;
 
             JsonValue sk = root.Get("skin");
             if (sk != null && sk.Str() != "") { ws.skinName = sk.Str(); }
@@ -169,6 +218,8 @@ namespace ZanGit.Core {
                 if (cc != null && cc.Str() != "") { ws.colorConflict = GitWorkspaceStore.NormalizeHexColor(cc.Str(), GitWorkspaceStore.DefaultColorConflict); }
             }
 
+            // Non-destructive load: preserve all persisted repo paths without synchronous GitRepository.Open gating,
+            // so temporarily unmounted/locked repos or transient I/O errors never wipe workspace.json on startup.
             JsonValue arr = root.Get("repos");
             if (arr != null && arr.IsArray()) {
                 int cnt = arr.Count();
@@ -177,7 +228,7 @@ namespace ZanGit.Core {
                     JsonValue item = arr.At(i);
                     string rp = item != null ? item.Str() : "";
                     if (rp != "") {
-                        ws.AddRepoPath(rp);
+                        ws.AddPersistedRepoPath(rp);
                     }
                     i = i + 1;
                 }
@@ -191,7 +242,7 @@ namespace ZanGit.Core {
                     JsonValue tItem = tabsArr.At(ti);
                     string tp = tItem != null ? tItem.Str() : "";
                     if (tp != "") {
-                        ws.AddOpenTabPath(tp);
+                        ws.AddPersistedOpenTabPath(tp);
                     }
                     ti = ti + 1;
                 }
@@ -199,8 +250,13 @@ namespace ZanGit.Core {
 
             JsonValue act = root.Get("activeRepo");
             if (act != null && act.Str() != "") {
-                GitRepository ar = GitRepository.Open(act.Str());
-                if (ar != null) { ws.activeRepoPath = ar.workDir; }
+                string normAct = ws.FindMatchingRepoPath(GitWorkspaceStore.NormalizePersistedPath(act.Str()));
+                if (normAct != "") {
+                    ws.activeRepoPath = normAct;
+                } else {
+                    GitRepository ar = GitRepository.Open(act.Str());
+                    if (ar != null) { ws.activeRepoPath = ar.workDir; }
+                }
             }
 
             JsonValue actTab = root.Get("activeTab");
@@ -209,17 +265,71 @@ namespace ZanGit.Core {
                 if (at == "__REPO_LIST__" || at == "") {
                     ws.activeTabPath = "";
                 } else {
-                    GitRepository tr = GitRepository.Open(at);
-                    if (tr != null) {
-                        ws.AddOpenTabPath(tr.workDir);
-                        ws.activeTabPath = tr.workDir;
+                    string normTab = GitWorkspaceStore.NormalizePersistedPath(at);
+                    if (ws.AddPersistedOpenTabPath(normTab)) {
+                        ws.activeTabPath = ws.FindMatchingRepoPath(normTab);
+                    } else if (ws.ContainsOpenTabPath(normTab)) {
+                        ws.activeTabPath = ws.FindMatchingRepoPath(normTab);
                     }
                 }
             } else if (ws.activeRepoPath != "") {
-                ws.AddOpenTabPath(ws.activeRepoPath);
-                ws.activeTabPath = ws.activeRepoPath;
+                if (ws.AddPersistedOpenTabPath(ws.activeRepoPath) || ws.ContainsOpenTabPath(ws.activeRepoPath)) {
+                    ws.activeTabPath = ws.activeRepoPath;
+                }
+            }
+
+            if (recoveredFromBackup) {
+                ws.Save();
             }
             return ws;
+        }
+
+        public string FindMatchingRepoPath(string candidate) {
+            if (candidate == null || candidate == "") { return ""; }
+            int i = 0;
+            while (i < this.repoPaths.Count) {
+                if (GitPlatform.PathsEqual(this.repoPaths[i], candidate)) {
+                    return this.repoPaths[i];
+                }
+                i = i + 1;
+            }
+            return "";
+        }
+
+        public bool ContainsOpenTabPath(string candidate) {
+            if (candidate == null || candidate == "") { return false; }
+            int i = 0;
+            while (i < this.openTabPaths.Count) {
+                if (GitPlatform.PathsEqual(this.openTabPaths[i], candidate)) {
+                    return true;
+                }
+                i = i + 1;
+            }
+            return false;
+        }
+
+        public bool AddPersistedRepoPath(string rawPath) {
+            string norm = GitWorkspaceStore.NormalizePersistedPath(rawPath);
+            if (norm == "") { return false; }
+            if (this.FindMatchingRepoPath(norm) != "") { return false; }
+            this.repoPaths.Add(norm);
+            return true;
+        }
+
+        public bool AddPersistedOpenTabPath(string rawPath) {
+            string norm = GitWorkspaceStore.NormalizePersistedPath(rawPath);
+            if (norm == "") { return false; }
+            this.AddPersistedRepoPath(norm);
+            string canonical = this.FindMatchingRepoPath(norm);
+            if (canonical == "") { canonical = norm; }
+            try {
+                if (!Directory.Exists(canonical)) { return false; }
+            } catch (Exception) {
+                return false;
+            }
+            if (this.ContainsOpenTabPath(canonical)) { return false; }
+            this.openTabPaths.Add(canonical);
+            return true;
         }
 
         // Validates and canonicalizes rawPath to repo.workDir before adding so broken/non-Git paths never pollute workspace.json.
@@ -232,21 +342,19 @@ namespace ZanGit.Core {
         public bool AddRepoPath(string repoPath) {
             string canonical = this.ResolveValidRepoDir(repoPath);
             if (canonical == "") { return false; }
-            int i = 0;
-            while (i < this.repoPaths.Count) {
-                if (this.repoPaths[i] == canonical) { return false; }
-                i = i + 1;
-            }
+            this.loadCorrupted = false;
+            if (this.FindMatchingRepoPath(canonical) != "") { return false; }
             this.repoPaths.Add(canonical);
             return true;
         }
 
         public bool RemoveRepoPath(string repoPath) {
-            string norm = GitRepository.NormalizeUserPath(repoPath);
+            this.loadCorrupted = false;
+            string norm = GitWorkspaceStore.NormalizePersistedPath(repoPath);
             bool removed = false;
             int i = 0;
             while (i < this.repoPaths.Count) {
-                if (this.repoPaths[i] == repoPath || (norm != "" && this.repoPaths[i] == norm)) {
+                if (GitPlatform.PathsEqual(this.repoPaths[i], repoPath) || (norm != "" && GitPlatform.PathsEqual(this.repoPaths[i], norm))) {
                     this.repoPaths.RemoveAt(i);
                     removed = true;
                     break;
@@ -260,12 +368,11 @@ namespace ZanGit.Core {
         public bool AddOpenTabPath(string repoPath) {
             string canonical = this.ResolveValidRepoDir(repoPath);
             if (canonical == "") { return false; }
+            this.loadCorrupted = false;
             this.AddRepoPath(canonical);
-            int i = 0;
-            while (i < this.openTabPaths.Count) {
-                if (this.openTabPaths[i] == canonical) { return false; }
-                i = i + 1;
-            }
+            string stored = this.FindMatchingRepoPath(canonical);
+            if (stored != "") { canonical = stored; }
+            if (this.ContainsOpenTabPath(canonical)) { return false; }
             this.openTabPaths.Add(canonical);
             return true;
         }
@@ -273,9 +380,10 @@ namespace ZanGit.Core {
         public bool RemoveOpenTabPath(string repoPath) {
             int i = 0;
             while (i < this.openTabPaths.Count) {
-                if (this.openTabPaths[i] == repoPath) {
+                if (GitPlatform.PathsEqual(this.openTabPaths[i], repoPath)) {
+                    string actual = this.openTabPaths[i];
                     this.openTabPaths.RemoveAt(i);
-                    if (this.activeTabPath == repoPath) {
+                    if (GitPlatform.PathsEqual(this.activeTabPath, actual) || GitPlatform.PathsEqual(this.activeTabPath, repoPath)) {
                         this.activeTabPath = this.openTabPaths.Count > 0 ? this.openTabPaths[this.openTabPaths.Count - 1] : "";
                     }
                     return true;
@@ -287,9 +395,8 @@ namespace ZanGit.Core {
 
         public void Save() {
             string path = GitWorkspaceStore.ConfigPath();
-            string dir = Path.GetDirectoryName(path);
-            if (dir != null && dir != "") {
-                Directory.CreateDirectoryRecursive(dir);
+            if (this.loadCorrupted && this.repoPaths.Count == 0) {
+                return;
             }
             JsonValue root = JsonValue.NewObject();
             root.PutStr("skin", this.skinName);
@@ -323,7 +430,7 @@ namespace ZanGit.Core {
             }
             root.Put("openTabs", tabsArr);
 
-            File.WriteAllText(path, root.ToJson());
+            GitPlatform.WriteTextAtomic(path, root.ToJson(), true);
         }
     }
 }

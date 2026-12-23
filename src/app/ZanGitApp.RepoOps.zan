@@ -847,4 +847,103 @@ public partial class ZanGitApp : Form {
         if (histInp != null) { histInp.SetText(targetOid); }
         ZanGitApp.ReloadSessionAsync(sess);
     }
+
+    static List<GitDiffLine> FlattenSingleDiff(GitDiffFile df) {
+        List<GitDiffLine> outLines = new List<GitDiffLine>();
+        if (df == null) { return outLines; }
+        if (df.isBinary) {
+            outLines.Add(new GitDiffLine("M", 0, 0, "二进制文件变更: " + df.path));
+            return outLines;
+        }
+        int limit = 1500;
+        int i = 0;
+        while (i < df.lines.Count && i < limit) {
+            outLines.Add(df.lines[i]);
+            i = i + 1;
+        }
+        if (df.lines.Count > limit) {
+            outLines.Add(new GitDiffLine("M", 0, 0, "... 已截断显示前 " + Convert.ToString(limit) + " 行（共 " + Convert.ToString(df.lines.Count) + " 行，避免超大单文件卡顿）"));
+        }
+        return outLines;
+    }
+
+    static List<GitDiffLine> FlattenCommitDiff(GitCommit c, List<GitDiffFile> files) {
+        List<GitDiffLine> outLines = new List<GitDiffLine>();
+        outLines.Add(new GitDiffLine("M", 0, 0, "提交 " + c.oid + "  |  " + c.authorName + " <" + c.authorEmail + ">  |  " + GitGraph.FormatRelativeTime(c.committerTime)));
+        outLines.Add(new GitDiffLine("M", 0, 0, c.summary + "  (" + Convert.ToString(files.Count) + " 个变更文件)"));
+        int fi = 0;
+        while (fi < files.Count && outLines.Count < 1500) {
+            GitDiffFile f = files[fi];
+            string pathDisp = (f.status == "R" && f.oldPath != null && f.oldPath != "" && f.oldPath != f.path)
+                ? (f.oldPath + " -> " + f.path)
+                : f.path;
+            outLines.Add(new GitDiffLine("M", 0, 0, "--- " + pathDisp + " [" + f.status + " +" +
+                         Convert.ToString(f.added) + " -" + Convert.ToString(f.deleted) + "] ---"));
+            int li = 0;
+            while (li < f.lines.Count && outLines.Count < 1500) {
+                outLines.Add(f.lines[li]);
+                li = li + 1;
+            }
+            fi = fi + 1;
+        }
+        return outLines;
+    }
+
+    static List<GitDiffLine> FlattenStashDiff(GitStashItem st, List<GitDiffFile> files) {
+        List<GitDiffLine> outLines = new List<GitDiffLine>();
+        outLines.Add(new GitDiffLine("M", 0, 0, st.name + " (" + st.shortOid + ")  " + st.message));
+        int fi = 0;
+        while (fi < files.Count && outLines.Count < 1200) {
+            GitDiffFile f = files[fi];
+            outLines.Add(new GitDiffLine("M", 0, 0, "--- " + f.path + " [" + f.status + " +" +
+                         Convert.ToString(f.added) + " -" + Convert.ToString(f.deleted) + "] ---"));
+            int li = 0;
+            while (li < f.lines.Count && outLines.Count < 1200) {
+                outLines.Add(f.lines[li]);
+                li = li + 1;
+            }
+            fi = fi + 1;
+        }
+        return outLines;
+    }
+
+    static void LogCommand(string op, string detail) {
+        ZanGitApp.commandLogs.Add("[" + op + "] " + detail);
+        if (ZanGitApp.commandLogs.Count > 200) { ZanGitApp.commandLogs.RemoveAt(0); }
+    }
+
+    static void RecordOpResult(string opName, GitOpResult r) {
+        ZanGitApp.LogCommand(opName, (r.ok ? "OK " : "ERR ") + r.message);
+        ZanGitApp.SetStatus(r.message, r.ok ? "Done" : "Failed");
+        if (!r.ok && r.output != null && r.output.Trim() != "") {
+            List<GitDiffLine> errLines = new List<GitDiffLine>();
+            errLines.Add(new GitDiffLine("M", 0, 0, opName + ": " + r.message));
+            List<string> raw = GitDiffEngine.SplitLines(r.output);
+            int i = 0;
+            while (i < raw.Count) {
+                errLines.Add(new GitDiffLine("-", 0, i + 1, raw[i]));
+                i = i + 1;
+            }
+            ZanGitApp.ShowInspectorModal("操作输出 — " + opName, errLines);
+        }
+    }
+
+    static void SetChangesDiffHeader(string title) {
+        Label lbl = (Label)ZanGitApp.ui.Ctl("ChangesDiffTitle"); if (lbl != null) { lbl.Text = title; }
+    }
+    static void SetHistoryDiffHeader(string title) {
+        Label lbl = (Label)ZanGitApp.ui.Ctl("DiffHeaderTitle"); if (lbl != null) { lbl.Text = title; }
+    }
+    static void ShowChangesDiffLines(List<GitDiffLine> lines) {
+        ZanGitApp.currentChangesDiffLines = lines != null ? lines : new List<GitDiffLine>();
+        if (ZanGitApp.changesDiffListView != null) { ZanGitApp.changesDiffListView.Bind(ZanGitApp.currentChangesDiffLines); }
+    }
+    static void ShowHistoryDiffLines(List<GitDiffLine> lines) {
+        ZanGitApp.currentHistoryDiffLines = lines != null ? lines : new List<GitDiffLine>();
+        if (ZanGitApp.diffListView != null) { ZanGitApp.diffListView.Bind(ZanGitApp.currentHistoryDiffLines); }
+    }
+    static void ShowStashDiffLines(List<GitDiffLine> lines) {
+        ZanGitApp.currentStashDiffLines = lines != null ? lines : new List<GitDiffLine>();
+        if (ZanGitApp.stashDiffListView != null) { ZanGitApp.stashDiffListView.Bind(ZanGitApp.currentStashDiffLines); }
+    }
 }

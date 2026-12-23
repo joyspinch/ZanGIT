@@ -72,18 +72,29 @@ namespace ZanGit.Core {
 
         private static void ScanForRepos(string dir, int depth, int maxDepth, List<string> found) {
             if (found.Count >= 300) { return; }
-            string dotGit = Path.Combine(dir, ".git");
-            if (Directory.Exists(dotGit) || File.Exists(dotGit)) {
-                found.Add(dir);
+            try {
+                string dotGit = Path.Combine(dir, ".git");
+                if (Directory.Exists(dotGit) || File.Exists(dotGit)) {
+                    GitRepository opened = GitRepository.Open(dir);
+                    if (opened != null && GitPlatform.PathsEqual(opened.workDir, dir)) {
+                        found.Add(opened.workDir);
+                        return;
+                    }
+                }
+            } catch (Exception) { }
+            if (depth >= maxDepth) { return; }
+            List<string> subs = null;
+            try {
+                subs = Directory.GetDirectoryPaths(dir);
+            } catch (Exception) {
                 return;
             }
-            if (depth >= maxDepth) { return; }
-            List<string> subs = Directory.GetDirectoryPaths(dir);
+            if (subs == null) { return; }
             int i = 0;
             while (i < subs.Count) {
                 string sub = subs[i];
                 string name = Path.GetFileName(sub);
-                if (!name.StartsWith(".") && name != "node_modules" && name != "build" && name != "target" && name != "Library") {
+                if (!name.StartsWith(".") && name != "$RECYCLE.BIN" && name != "System Volume Information" && name != "node_modules" && name != "build" && name != "target" && name != "Library") {
                     GitResourceGuard.ScanForRepos(sub, depth + 1, maxDepth, found);
                 }
                 i = i + 1;
@@ -93,21 +104,23 @@ namespace ZanGit.Core {
         public static List<string> CheckLockFiles(string gitDir) {
             List<string> locks = new List<string>();
             if (gitDir == null || gitDir == "") { return locks; }
-            string idxLock = Path.Combine(gitDir, "index.lock");
-            if (File.Exists(idxLock)) { locks.Add(idxLock); }
-            string headLock = Path.Combine(gitDir, "HEAD.lock");
-            if (File.Exists(headLock)) { locks.Add(headLock); }
-            string packLock = Path.Combine(Path.Combine(gitDir, "objects"), "pack");
-            if (Directory.Exists(packLock)) {
-                List<string> files = Directory.GetFiles(packLock);
-                int i = 0;
-                while (i < files.Count) {
-                    if (files[i].EndsWith(".lock") || files[i].EndsWith(".tmp")) {
-                        locks.Add(files[i]);
+            try {
+                string idxLock = Path.Combine(gitDir, "index.lock");
+                if (File.Exists(idxLock)) { locks.Add(idxLock); }
+                string headLock = Path.Combine(gitDir, "HEAD.lock");
+                if (File.Exists(headLock)) { locks.Add(headLock); }
+                string packLock = Path.Combine(Path.Combine(gitDir, "objects"), "pack");
+                if (Directory.Exists(packLock)) {
+                    List<string> files = Directory.GetFiles(packLock);
+                    int i = 0;
+                    while (i < files.Count) {
+                        if (files[i].EndsWith(".lock") || files[i].EndsWith(".tmp")) {
+                            locks.Add(files[i]);
+                        }
+                        i = i + 1;
                     }
-                    i = i + 1;
                 }
-            }
+            } catch (Exception) { }
             return locks;
         }
 
@@ -124,44 +137,55 @@ namespace ZanGit.Core {
         }
 
         private static RepoSummary ProbeRepoCore(string repoPath, bool deep) {
-            string norm = GitRepository.NormalizeUserPath(repoPath);
-            string target = norm != "" ? norm : repoPath;
+            string safeRaw = repoPath != null ? repoPath : "";
+            string norm = GitRepository.NormalizeUserPath(safeRaw);
+            string target = norm != "" ? norm : safeRaw;
             string name = Path.GetFileName(target);
+            if (name == null || name == "") { name = target; }
             RepoSummary s = new RepoSummary(target, name);
-            if (!Directory.Exists(target)) {
-                s.branch = "(目录不存在)";
-                return s;
-            }
-            GitRepository repo = GitRepository.Open(target);
-            if (repo == null) {
-                s.branch = "(非 Git 仓库)";
-                return s;
-            }
-            s.path = repo.workDir;
-            s.name = Path.GetFileName(repo.workDir);
-            s.branch = repo.currentBranch != "" ? repo.currentBranch : "-";
-            s.headShort = GitOid.Short(repo.headOid);
-            s.hasLockFile = GitResourceGuard.CheckLockFiles(repo.gitDir).Count > 0;
-            List<GitRemoteInfo> rems = repo.GetRemotes();
-            if (rems.Count > 0) { s.remoteUrl = rems[0].url; }
-            int ah = 0;
-            int bh = 0;
-            repo.ComputeAheadBehind(out ah, out bh);
-            s.aheadCount = ah;
-            s.behindCount = bh;
-            if (deep) {
-                List<GitStatusItem> st = repo.GetStatus();
-                s.changeCount = st.Count;
-                int staged = 0;
-                int unstaged = 0;
-                int i = 0;
-                while (i < st.Count) {
-                    if (st[i].IsStaged()) { staged = staged + 1; }
-                    if (st[i].IsUnstaged()) { unstaged = unstaged + 1; }
-                    i = i + 1;
+            try {
+                if (!Directory.Exists(target)) {
+                    s.branch = "(目录不存在)";
+                    return s;
                 }
-                s.stagedCount = staged;
-                s.unstagedCount = unstaged;
+                GitRepository repo = GitRepository.Open(target);
+                if (repo == null) {
+                    s.branch = "(非 Git 仓库)";
+                    return s;
+                }
+                s.path = repo.workDir;
+                string wdName = Path.GetFileName(repo.workDir);
+                if (wdName != null && wdName != "") { s.name = wdName; }
+                s.branch = repo.currentBranch != "" ? repo.currentBranch : "-";
+                s.headShort = GitOid.Short(repo.headOid);
+                s.hasLockFile = GitResourceGuard.CheckLockFiles(repo.gitDir).Count > 0;
+                List<GitRemoteInfo> rems = repo.GetRemotes();
+                if (rems.Count > 0) { s.remoteUrl = rems[0].url; }
+                int ah = 0;
+                int bh = 0;
+                repo.ComputeAheadBehind(out ah, out bh);
+                s.aheadCount = ah;
+                s.behindCount = bh;
+                if (deep) {
+                    try {
+                        List<GitStatusItem> st = repo.GetStatus();
+                        s.changeCount = st.Count;
+                        int staged = 0;
+                        int unstaged = 0;
+                        int i = 0;
+                        while (i < st.Count) {
+                            if (st[i].IsStaged()) { staged = staged + 1; }
+                            if (st[i].IsUnstaged()) { unstaged = unstaged + 1; }
+                            i = i + 1;
+                        }
+                        s.stagedCount = staged;
+                        s.unstagedCount = unstaged;
+                    } catch (Exception) { }
+                }
+            } catch (Exception) {
+                if (s.branch == "-" || s.branch == "") {
+                    s.branch = "(读取异常)";
+                }
             }
             return s;
         }

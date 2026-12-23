@@ -38,16 +38,18 @@ namespace ZanGit.Core {
 
         private static string ResolveCommonDir(string git) {
             if (git == null || git == "") { return ""; }
-            string commonFile = Path.Combine(git, "commondir");
-            if (File.Exists(commonFile)) {
-                string rel = File.ReadAllText(commonFile).Trim();
-                if (rel != "") {
-                    string resolved = Path.GetFullPath(Path.IsPathRooted(rel) ? rel : Path.Combine(git, rel));
-                    if (resolved != "" && Directory.Exists(resolved)) {
-                        return resolved;
+            try {
+                string commonFile = Path.Combine(git, "commondir");
+                if (File.Exists(commonFile)) {
+                    string rel = File.ReadAllText(commonFile).Trim();
+                    if (rel != "") {
+                        string resolved = Path.GetFullPath(Path.IsPathRooted(rel) ? rel : Path.Combine(git, rel));
+                        if (resolved != "" && Directory.Exists(resolved)) {
+                            return resolved;
+                        }
                     }
                 }
-            }
+            } catch (Exception) { }
             return git;
         }
 
@@ -69,50 +71,59 @@ namespace ZanGit.Core {
                     else { s = Path.Combine(home, s.Substring(2)); }
                 }
             }
-            string full = Path.GetFullPath(s);
+            string full = s;
+            try {
+                full = Path.GetFullPath(s);
+            } catch (Exception) {
+                full = s;
+            }
             while (!GitPlatform.IsDriveOrRootPath(full) && (full.EndsWith("/") || full.EndsWith("\\"))) {
                 full = full.Substring(0, full.Length - 1);
             }
-            if (Path.GetFileName(full) == ".git" && Directory.Exists(full)) {
-                string parent = Path.GetDirectoryName(full);
-                if (parent != null && parent != "") { full = parent; }
-            }
+            try {
+                if (Path.GetFileName(full) == ".git" && Directory.Exists(full)) {
+                    string parent = Path.GetDirectoryName(full);
+                    if (parent != null && parent != "") { full = parent; }
+                }
+            } catch (Exception) { }
             return full;
         }
 
         public static GitRepository Open(string startPath) {
-            string raw = (startPath == null || startPath.Trim().Length == 0)
-                ? Directory.GetCurrentDirectory()
-                : startPath;
-            string cur = GitRepository.NormalizeUserPath(raw);
-            if (cur == "" || (!Directory.Exists(cur) && !File.Exists(cur))) {
-                return null;
-            }
-            if (File.Exists(cur) && !Directory.Exists(cur)) {
-                cur = Path.GetDirectoryName(cur);
-            }
-            int guard = 0;
-            while (cur != null && cur.Length > 0 && guard < 64) {
-                string dotGit = Path.Combine(cur, ".git");
-                if (Directory.Exists(dotGit)) {
-                    return new GitRepository(cur, dotGit);
+            try {
+                string raw = (startPath == null || startPath.Trim().Length == 0)
+                    ? Directory.GetCurrentDirectory()
+                    : startPath;
+                string cur = GitRepository.NormalizeUserPath(raw);
+                if (cur == "" || (!Directory.Exists(cur) && !File.Exists(cur))) {
+                    return null;
                 }
-                if (File.Exists(dotGit)) {
-                    // Submodule or worktree pointer: "gitdir: <path>"
-                    string txt = File.ReadAllText(dotGit).Trim();
-                    if (txt.StartsWith("gitdir:")) {
-                        string target = txt.Substring(7).Trim();
-                        string resolved = Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(cur, target));
-                        if (Directory.Exists(resolved)) {
-                            return new GitRepository(cur, resolved);
+                if (File.Exists(cur) && !Directory.Exists(cur)) {
+                    cur = Path.GetDirectoryName(cur);
+                }
+                int guard = 0;
+                while (cur != null && cur.Length > 0 && guard < 64) {
+                    string dotGit = Path.Combine(cur, ".git");
+                    if (Directory.Exists(dotGit)) {
+                        return new GitRepository(cur, dotGit);
+                    }
+                    if (File.Exists(dotGit)) {
+                        // Submodule or worktree pointer: "gitdir: <path>"
+                        string txt = File.ReadAllText(dotGit).Trim();
+                        if (txt.StartsWith("gitdir:")) {
+                            string target = txt.Substring(7).Trim();
+                            string resolved = Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(cur, target));
+                            if (Directory.Exists(resolved)) {
+                                return new GitRepository(cur, resolved);
+                            }
                         }
                     }
+                    string parent = Path.GetDirectoryName(cur);
+                    if (parent == null || parent == "" || parent == cur) { break; }
+                    cur = parent;
+                    guard = guard + 1;
                 }
-                string parent = Path.GetDirectoryName(cur);
-                if (parent == null || parent == "" || parent == cur) { break; }
-                cur = parent;
-                guard = guard + 1;
-            }
+            } catch (Exception) { }
             return null;
         }
 
@@ -162,25 +173,27 @@ namespace ZanGit.Core {
             this.ScanLooseRefs(Path.Combine(this.commonDir, "refs"), "refs", refMap);
 
             // Parse HEAD
-            string headFile = Path.Combine(this.gitDir, "HEAD");
-            if (File.Exists(headFile)) {
-                string headText = File.ReadAllText(headFile).Trim();
-                if (headText.StartsWith("ref:")) {
-                    this.headRefName = headText.Substring(4).Trim();
-                    string oidVal = "";
-                    if (refMap.TryGetValue(this.headRefName, out oidVal)) {
-                        this.headOid = oidVal;
+            try {
+                string headFile = Path.Combine(this.gitDir, "HEAD");
+                if (File.Exists(headFile)) {
+                    string headText = File.ReadAllText(headFile).Trim();
+                    if (headText.StartsWith("ref:")) {
+                        this.headRefName = headText.Substring(4).Trim();
+                        string oidVal = "";
+                        if (refMap.TryGetValue(this.headRefName, out oidVal)) {
+                            this.headOid = oidVal;
+                        }
+                        if (this.headRefName.StartsWith("refs/heads/")) {
+                            this.currentBranch = this.headRefName.Substring(11);
+                        } else {
+                            this.currentBranch = this.headRefName;
+                        }
+                    } else if (GitOid.IsValidHex(headText)) {
+                        this.headOid = GitOid.ToLowerHex(headText);
+                        this.currentBranch = "(detached " + GitOid.Short(this.headOid) + ")";
                     }
-                    if (this.headRefName.StartsWith("refs/heads/")) {
-                        this.currentBranch = this.headRefName.Substring(11);
-                    } else {
-                        this.currentBranch = this.headRefName;
-                    }
-                } else if (GitOid.IsValidHex(headText)) {
-                    this.headOid = GitOid.ToLowerHex(headText);
-                    this.currentBranch = "(detached " + GitOid.Short(this.headOid) + ")";
                 }
-            }
+            } catch (Exception) { }
 
             // Materialize typed GitRef list
             int localCnt = 0;
@@ -221,65 +234,75 @@ namespace ZanGit.Core {
         }
 
         private void LoadPackedRefs(Dictionary<string, string> refMap) {
-            string packedPath = Path.Combine(this.commonDir, "packed-refs");
-            if (!File.Exists(packedPath)) { return; }
-            string content = File.ReadAllText(packedPath);
-            if (content == null || content.Length == 0) { return; }
-            List<string> lines = content.Split("\n");
-            int i = 0;
-            while (i < lines.Count) {
-                string line = lines[i].Trim();
-                if (line.Length > 41 && !line.StartsWith("#") && !line.StartsWith("^")) {
-                    int sp = line.IndexOf(" ");
-                    if (sp == 40) {
-                        string oid = GitOid.ToLowerHex(line.Substring(0, 40));
-                        string rName = line.Substring(41).Trim();
-                        if (rName.Length > 0) {
-                            refMap[rName] = oid;
+            try {
+                string packedPath = Path.Combine(this.commonDir, "packed-refs");
+                if (!File.Exists(packedPath)) { return; }
+                string content = File.ReadAllText(packedPath);
+                if (content == null || content.Length == 0) { return; }
+                List<string> lines = content.Split("\n");
+                int i = 0;
+                while (i < lines.Count) {
+                    string line = lines[i].Trim();
+                    if (line.Length > 41 && !line.StartsWith("#") && !line.StartsWith("^")) {
+                        int sp = line.IndexOf(" ");
+                        if (sp == 40) {
+                            string oid = GitOid.ToLowerHex(line.Substring(0, 40));
+                            string rName = line.Substring(41).Trim();
+                            if (rName.Length > 0) {
+                                refMap[rName] = oid;
+                            }
                         }
                     }
+                    i = i + 1;
                 }
-                i = i + 1;
-            }
+            } catch (Exception) { }
         }
 
         private void ScanLooseRefs(string dirPath, string prefix, Dictionary<string, string> refMap) {
             if (!Directory.Exists(dirPath)) { return; }
-            List<string> files = Directory.GetFiles(dirPath);
-            int i = 0;
-            while (i < files.Count) {
-                string f = files[i];
-                string baseName = Path.GetFileName(f);
-                string fullRef = prefix + "/" + baseName;
-                string txt = File.ReadAllText(f).Trim();
-                if (GitOid.IsValidHex(txt)) {
-                    refMap[fullRef] = GitOid.ToLowerHex(txt);
+            try {
+                List<string> files = Directory.GetFiles(dirPath);
+                int i = 0;
+                while (i < files.Count) {
+                    try {
+                        string f = files[i];
+                        string baseName = Path.GetFileName(f);
+                        string fullRef = prefix + "/" + baseName;
+                        string txt = File.ReadAllText(f).Trim();
+                        if (GitOid.IsValidHex(txt)) {
+                            refMap[fullRef] = GitOid.ToLowerHex(txt);
+                        }
+                    } catch (Exception) { }
+                    i = i + 1;
                 }
-                i = i + 1;
-            }
-            List<string> subDirs = Directory.GetDirectoryPaths(dirPath);
-            i = 0;
-            while (i < subDirs.Count) {
-                string d = subDirs[i];
-                string baseName = Path.GetFileName(d);
-                this.ScanLooseRefs(d, prefix + "/" + baseName, refMap);
-                i = i + 1;
-            }
+                List<string> subDirs = Directory.GetDirectoryPaths(dirPath);
+                i = 0;
+                while (i < subDirs.Count) {
+                    string d = subDirs[i];
+                    string baseName = Path.GetFileName(d);
+                    this.ScanLooseRefs(d, prefix + "/" + baseName, refMap);
+                    i = i + 1;
+                }
+            } catch (Exception) { }
         }
 
         private int CountStashes() {
-            string stashLog = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "logs"), "refs"), "stash");
-            if (!File.Exists(stashLog)) { return 0; }
-            string txt = File.ReadAllText(stashLog).Trim();
-            if (txt.Length == 0) { return 0; }
-            List<string> lines = txt.Split("\n");
-            int cnt = 0;
-            int i = 0;
-            while (i < lines.Count) {
-                if (lines[i].Trim().Length > 0) { cnt = cnt + 1; }
-                i = i + 1;
+            try {
+                string stashLog = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "logs"), "refs"), "stash");
+                if (!File.Exists(stashLog)) { return 0; }
+                string txt = File.ReadAllText(stashLog).Trim();
+                if (txt.Length == 0) { return 0; }
+                List<string> lines = txt.Split("\n");
+                int cnt = 0;
+                int i = 0;
+                while (i < lines.Count) {
+                    if (lines[i].Trim().Length > 0) { cnt = cnt + 1; }
+                    i = i + 1;
+                }
+                return cnt;
+            } catch (Exception) {
+                return 0;
             }
-            return cnt;
         }
 
         public string ResolveRef(string nameOrOid) {
@@ -525,10 +548,14 @@ namespace ZanGit.Core {
             if (diskMtime == ie.mtimeSec && ie.mtimeSec > 0L) {
                 return false;
             }
-            // Fallback: hash blob content and compare OID
-            byte[] content = File.ReadAllBytes(fullPath);
-            string blobOid = this.store.ComputeOid("blob", content);
-            return blobOid != ie.oid;
+            // Fallback: hash blob content and compare OID (locked files on Windows report modified without aborting batch scan)
+            try {
+                byte[] content = File.ReadAllBytes(fullPath);
+                string blobOid = this.store.ComputeOid("blob", content);
+                return blobOid != ie.oid;
+            } catch (Exception) {
+                return true;
+            }
         }
 
         private void ScanWorktree(string dirPath, string relPrefix, GitIgnore ignore, Dictionary<string, bool> outFiles) {
@@ -539,32 +566,36 @@ namespace ZanGit.Core {
                     ignore.LoadFileWithPrefix(subIgnore, relPrefix + "/");
                 }
             }
-            List<string> files = Directory.GetFiles(dirPath);
-            int i = 0;
-            while (i < files.Count) {
-                string name = Path.GetFileName(files[i]);
-                string rel = relPrefix == "" ? name : (relPrefix + "/" + name);
-                if (!ignore.IsIgnored(rel, false)) {
-                    outFiles[rel] = true;
+            try {
+                List<string> files = Directory.GetFiles(dirPath);
+                int i = 0;
+                while (i < files.Count) {
+                    string name = Path.GetFileName(files[i]);
+                    string rel = relPrefix == "" ? name : (relPrefix + "/" + name);
+                    if (!ignore.IsIgnored(rel, false)) {
+                        outFiles[rel] = true;
+                    }
+                    i = i + 1;
                 }
-                i = i + 1;
-            }
-            List<string> dirs = Directory.GetDirectoryPaths(dirPath);
-            i = 0;
-            while (i < dirs.Count) {
-                string d = dirs[i];
-                string name = Path.GetFileName(d);
-                if (name != ".git") {
-                    string subDotGit = Path.Combine(d, ".git");
-                    if (!Directory.Exists(subDotGit) && !File.Exists(subDotGit)) {
-                        string rel = relPrefix == "" ? name : (relPrefix + "/" + name);
-                        if (!ignore.IsIgnored(rel, true)) {
-                            this.ScanWorktree(d, rel, ignore, outFiles);
+            } catch (Exception) { }
+            try {
+                List<string> dirs = Directory.GetDirectoryPaths(dirPath);
+                int i = 0;
+                while (i < dirs.Count) {
+                    string d = dirs[i];
+                    string name = Path.GetFileName(d);
+                    if (name != ".git") {
+                        string subDotGit = Path.Combine(d, ".git");
+                        if (!Directory.Exists(subDotGit) && !File.Exists(subDotGit)) {
+                            string rel = relPrefix == "" ? name : (relPrefix + "/" + name);
+                            if (!ignore.IsIgnored(rel, true)) {
+                                this.ScanWorktree(d, rel, ignore, outFiles);
+                            }
                         }
                     }
+                    i = i + 1;
                 }
-                i = i + 1;
-            }
+            } catch (Exception) { }
             if (ignore.RuleCount() > savedRules) {
                 ignore.TruncateRules(savedRules);
             }

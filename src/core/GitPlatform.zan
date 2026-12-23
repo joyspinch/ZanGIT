@@ -24,17 +24,115 @@ namespace ZanGit.Core {
             return RuntimeInformation.OSDescription;
         }
 
+        private static bool IsExistingDir(string p) {
+            if (p == null || p.Trim() == "") { return false; }
+            try {
+                return Directory.Exists(p);
+            } catch (Exception) {
+                return false;
+            }
+        }
+
+        private static string ProcessDir() {
+            try {
+                string exe = Environment.ProcessPath;
+                if (exe != null && exe != "") {
+                    string dir = Path.GetDirectoryName(exe);
+                    if (GitPlatform.IsExistingDir(dir)) { return dir; }
+                }
+            } catch (Exception) { }
+            return "";
+        }
+
         public static string HomeDir() {
             string home = Environment.GetEnvironmentVariable("HOME");
-            if (home != null && home != "") { return home; }
             string up = Environment.GetEnvironmentVariable("USERPROFILE");
-            if (up != null && up != "") { return up; }
             string drive = Environment.GetEnvironmentVariable("HOMEDRIVE");
             string hpath = Environment.GetEnvironmentVariable("HOMEPATH");
-            if (drive != null && hpath != null && (drive + hpath) != "") {
-                return drive + hpath;
+            string hdCombo = (drive != null && hpath != null) ? (drive + hpath) : "";
+
+            if (GitPlatform.IsWindows()) {
+                if (GitPlatform.IsExistingDir(up)) { return up; }
+                if (GitPlatform.IsExistingDir(hdCombo)) { return hdCombo; }
+                if (GitPlatform.IsExistingDir(home)) { return home; }
+                string localApp = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+                if (GitPlatform.IsExistingDir(localApp)) { return localApp; }
+                string roamApp = Environment.GetEnvironmentVariable("APPDATA");
+                if (GitPlatform.IsExistingDir(roamApp)) { return roamApp; }
+                string procDir = GitPlatform.ProcessDir();
+                if (procDir != "") { return procDir; }
+                if (up != null && up.Trim() != "") { return up.Trim(); }
+                if (hdCombo.Trim() != "") { return hdCombo.Trim(); }
+                if (home != null && home.Trim() != "") { return home.Trim(); }
+                return ".";
             }
+
+            if (GitPlatform.IsExistingDir(home)) { return home; }
+            if (GitPlatform.IsExistingDir(up)) { return up; }
+            if (GitPlatform.IsExistingDir(hdCombo)) { return hdCombo; }
+            if (home != null && home.Trim() != "") { return home.Trim(); }
+            string posixProcDir = GitPlatform.ProcessDir();
+            if (posixProcDir != "") { return posixProcDir; }
             return ".";
+        }
+
+        public static bool PathsEqual(string a, string b) {
+            if (a == null || b == null) { return a == b; }
+            if (a == b) { return true; }
+            if (GitPlatform.IsWindows()) {
+                string na = a.Trim().Replace("/", "\\");
+                string nb = b.Trim().Replace("/", "\\");
+                while (!GitPlatform.IsDriveOrRootPath(na) && na.EndsWith("\\")) {
+                    na = na.Substring(0, na.Length - 1);
+                }
+                while (!GitPlatform.IsDriveOrRootPath(nb) && nb.EndsWith("\\")) {
+                    nb = nb.Substring(0, nb.Length - 1);
+                }
+                return na.ToLower() == nb.ToLower();
+            }
+            string pa = a.Trim();
+            string pb = b.Trim();
+            while (pa.Length > 1 && pa.EndsWith("/")) { pa = pa.Substring(0, pa.Length - 1); }
+            while (pb.Length > 1 && pb.EndsWith("/")) { pb = pb.Substring(0, pb.Length - 1); }
+            return pa == pb;
+        }
+
+        public static bool WriteTextAtomic(string targetPath, string content, bool writeBackup) {
+            if (targetPath == null || targetPath == "") { return false; }
+            string payload = content != null ? content : "";
+            try {
+                string dir = Path.GetDirectoryName(targetPath);
+                if (dir != null && dir != "") {
+                    Directory.CreateDirectoryRecursive(dir);
+                }
+                string tmpPath = targetPath + ".tmp";
+                bool moved = false;
+                try {
+                    File.WriteAllText(tmpPath, payload);
+                    File.Move(tmpPath, targetPath, true);
+                    moved = true;
+                } catch (Exception) {
+                    try {
+                        if (File.Exists(tmpPath)) { File.Delete(tmpPath); }
+                    } catch (Exception) { }
+                }
+                if (!moved) {
+                    File.WriteAllText(targetPath, payload);
+                }
+                if (writeBackup) {
+                    try {
+                        string bakTmp = targetPath + ".bak.tmp";
+                        string bakPath = targetPath + ".bak";
+                        File.WriteAllText(bakTmp, payload);
+                        File.Move(bakTmp, bakPath, true);
+                    } catch (Exception) {
+                        try { File.WriteAllText(targetPath + ".bak", payload); } catch (Exception) { }
+                    }
+                }
+                return true;
+            } catch (Exception) {
+                return false;
+            }
         }
 
         public static string GlobalGitConfigPath() {

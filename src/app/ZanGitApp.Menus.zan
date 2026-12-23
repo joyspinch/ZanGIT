@@ -228,13 +228,20 @@ public partial class ZanGitApp : Form {
     static void RemoveRepoCompletelyFromWorkspace(string repoPath) {
         int ti = 0;
         while (ti < ZanGitApp.openTabs.Count) {
-            if (ZanGitApp.openTabs[ti].repoPath == repoPath) {
+            if (GitPlatform.PathsEqual(ZanGitApp.openTabs[ti].repoPath, repoPath)) {
                 ZanGitApp.CloseRepoTabAt(ti + 1);
                 break;
             }
             ti = ti + 1;
         }
         ZanGitApp.workspace.RemoveRepoPath(repoPath);
+        int ri = ZanGitApp.allRepoItems.Count - 1;
+        while (ri >= 0) {
+            if (GitPlatform.PathsEqual(ZanGitApp.allRepoItems[ri].path, repoPath)) {
+                ZanGitApp.allRepoItems.RemoveAt(ri);
+            }
+            ri = ri - 1;
+        }
     }
 
     static void PruneMissingWorkspaceRepos() {
