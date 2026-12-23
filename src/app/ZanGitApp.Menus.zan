@@ -945,4 +945,55 @@ public partial class ZanGitApp : Form {
             ZanGitApp.RefreshRepoManagerListAsync(false);
         });
     }
+
+    static void InstallSafeWindowStatePersistence(Form form, App app) {
+        if (form == null || app == null) { return; }
+        string loadPath = WindowPlacement.ResolveStateFilePath("ZanGIT");
+        if (loadPath != null && loadPath != "" && Path.IsPathRooted(loadPath) && File.Exists(loadPath)) {
+            try {
+                string raw = File.ReadAllText(loadPath);
+                int wx = 0; int wy = 0; int ww = 0; int wh = 0; bool hasPos = false;
+                List<string> lines = raw.Split('\n');
+                int li = 0;
+                while (li < lines.Count) {
+                    string ln = lines[li].Trim();
+                    int eq = ln.IndexOf('=');
+                    if (eq > 0) {
+                        string k = ln.Substring(0, eq).Trim();
+                        string v = ln.Substring(eq + 1).Trim();
+                        int iv = 0;
+                        if (int.TryParse(v, out iv)) {
+                            if (k == "x") { wx = iv; }
+                            else if (k == "y") { wy = iv; }
+                            else if (k == "width") { ww = iv; }
+                            else if (k == "height") { wh = iv; }
+                            else if (k == "has_position") { hasPos = (iv != 0); }
+                        }
+                    }
+                    li = li + 1;
+                }
+                if (ww >= 980 && ww <= 4096 && wh >= 620 && wh <= 2560 && app.window != null) {
+                    app.designW = ww;
+                    app.designH = wh;
+                    if (app.window.GetHandle() != 0) {
+                        app.window.SetClientSize(ww, wh);
+                        if (hasPos && wx >= -200 && wx <= 4096 && wy >= -200 && wy <= 2560) {
+                            app.window.SetPosition(wx, wy);
+                        }
+                    }
+                }
+            } catch (Exception) { }
+        }
+        form.OnExit(() => {
+            try {
+                string savePath = WindowPlacement.ResolveStateFilePath("ZanGIT");
+                if (savePath != null && savePath != "" && Path.IsPathRooted(savePath)) {
+                    WindowPlacement snap = app.CaptureWindowPlacement();
+                    if (snap != null && snap.width >= 320 && snap.height >= 240) {
+                        GitPlatform.WriteTextAtomic(savePath, snap.FormatIni(), false);
+                    }
+                }
+            } catch (Exception) { }
+        });
+    }
 }

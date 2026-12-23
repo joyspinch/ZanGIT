@@ -504,6 +504,7 @@ public partial class ZanGitApp : Form {
             List<RepoSummary> list = new List<RepoSummary>();
             int k = 0;
             while (k < pathsCopy.Count) {
+                if (ct.IsCancellationRequested) { return list; }
                 string rawP = pathsCopy[k];
                 RepoSummary s = deepStatus
                     ? GitResourceGuard.ProbeRepoDetailed(rawP)
@@ -773,6 +774,7 @@ public partial class ZanGitApp : Form {
             }
 
             ZanGitApp.ui.RunBackground<GitBatchReportItem>((CancellationToken ct) => {
+                if (ct.IsCancellationRequested) { return new GitBatchReportItem(targetPath, Path.GetFileName(targetPath), "-", false, true, "已取消", ""); }
                 return GitResourceGuard.ExecuteSingleBatchStep(targetPath, st.action, st.arg1);
             }, (GitBatchReportItem rep) => {
                 st.inFlight = st.inFlight - 1;
@@ -1041,6 +1043,7 @@ public partial class ZanGitApp : Form {
             List<RepoSummary> probed = new List<RepoSummary>();
             int pi = 0;
             while (pi < paths.Count) {
+                if (ct.IsCancellationRequested) { return probed; }
                 RepoSummary rs = GitResourceGuard.ProbeRepoQuick(paths[pi]);
                 if (rs.branch != "(目录不存在)" && rs.branch != "(非 Git 仓库)") {
                     probed.Add(rs);
@@ -1115,6 +1118,7 @@ public partial class ZanGitApp : Form {
             Dictionary<string, bool> seen = new Dictionary<string, bool>();
             int pi = 0;
             while (pi < snapshot.Count) {
+                if (ct.IsCancellationRequested) { return probed; }
                 string norm = GitRepository.NormalizeUserPath(snapshot[pi]);
                 if (norm != "" && !Directory.Exists(norm) && File.Exists(norm)) {
                     string parent = Path.GetDirectoryName(norm);
@@ -1133,6 +1137,7 @@ public partial class ZanGitApp : Form {
                         List<string> sub = GitResourceGuard.DiscoverRepositories(norm, 3);
                         int k = 0;
                         while (k < sub.Count) {
+                            if (ct.IsCancellationRequested) { return probed; }
                             string key2 = GitPlatform.IsWindows() ? sub[k].ToLower() : sub[k];
                             bool dup2 = false;
                             if (!seen.TryGetValue(key2, out dup2)) {
