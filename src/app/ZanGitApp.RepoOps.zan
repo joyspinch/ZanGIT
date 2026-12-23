@@ -372,6 +372,7 @@ public partial class ZanGitApp : Form {
             ZanGitApp.SetCommitButtonsBusy(false, alsoPush);
             bool commitDone = r.ok || (alsoPush && r.message.StartsWith("Committed "));
             if (commitDone) {
+                ZanGitApp.RecordRecentCommitMessage(msg);
                 sess.draftCommitMsg = "";
                 sess.amendChecked = false;
                 if (ZanGitApp.ActiveSession() == sess && ZanGitApp.commitMsgArea != null) {
@@ -448,6 +449,7 @@ public partial class ZanGitApp : Form {
         ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
+            if (action == "pull") { return repo.SmartPullWithAutoStash(remoteName); }
             return repo.RemoteSyncTarget(action, remoteName);
         }, (GitOpResult r) => {
             ZanGitApp.busy = false;
@@ -496,7 +498,7 @@ public partial class ZanGitApp : Form {
         ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
-            return isRemote ? repo.CheckoutRemoteBranch(shortName) : repo.CheckoutBranch(shortName);
+            return repo.SmartCheckoutWithAutoStash(shortName, isRemote);
         }, (GitOpResult res) => {
             ZanGitApp.busy = false;
             ZanGitApp.RecordOpResult("checkout", res);

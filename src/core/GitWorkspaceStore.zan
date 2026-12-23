@@ -19,6 +19,7 @@ namespace ZanGit.Core {
         public string activeTabPath; // "" means the fixed "仓库列表" home tab; otherwise canonical repo.workDir
         public List<string> repoPaths;
         public List<string> openTabPaths;
+        public List<string> recentCommitMessages;
 
         public string colorModified;
         public string colorAdded;
@@ -38,12 +39,35 @@ namespace ZanGit.Core {
             this.activeTabPath = "";
             this.repoPaths = new List<string>();
             this.openTabPaths = new List<string>();
+            this.recentCommitMessages = new List<string>();
             this.autoRefreshOnFocus = true;
             this.autoRefreshIntervalSec = 60;
             this.autoFetchIntervalSec = 300;
             this.loadedFromDisk = false;
             this.loadCorrupted = false;
             this.ResetStatusColors();
+        }
+
+        public void AddRecentCommitMessage(string rawMsg) {
+            if (rawMsg == null) { return; }
+            string msg = rawMsg.Trim();
+            if (msg == "") { return; }
+            if (msg.Length > 2000) { msg = msg.Substring(0, 2000); }
+            int i = this.recentCommitMessages.Count - 1;
+            while (i >= 0) {
+                if (this.recentCommitMessages[i] == msg) {
+                    this.recentCommitMessages.RemoveAt(i);
+                }
+                i = i - 1;
+            }
+            this.recentCommitMessages.Insert(0, msg);
+            while (this.recentCommitMessages.Count > 15) {
+                this.recentCommitMessages.RemoveAt(this.recentCommitMessages.Count - 1);
+            }
+        }
+
+        public void ClearRecentCommitMessages() {
+            this.recentCommitMessages.Clear();
         }
 
         public static int NormalizeAutoRefreshInterval(int sec) {
@@ -259,6 +283,20 @@ namespace ZanGit.Core {
                 }
             }
 
+            JsonValue msgArr = root.Get("recentCommitMessages");
+            if (msgArr != null && msgArr.IsArray()) {
+                int mCnt = msgArr.Count();
+                int mi = 0;
+                while (mi < mCnt && ws.recentCommitMessages.Count < 15) {
+                    JsonValue mItem = msgArr.At(mi);
+                    string mv = mItem != null ? mItem.Str().Trim() : "";
+                    if (mv != "") {
+                        ws.recentCommitMessages.Add(mv);
+                    }
+                    mi = mi + 1;
+                }
+            }
+
             JsonValue act = root.Get("activeRepo");
             if (act != null && act.Str() != "") {
                 string normAct = ws.FindMatchingRepoPath(GitWorkspaceStore.NormalizePersistedPath(act.Str()));
@@ -443,6 +481,14 @@ namespace ZanGit.Core {
                 i = i + 1;
             }
             root.Put("openTabs", tabsArr);
+
+            JsonValue msgArr = JsonValue.NewArray();
+            i = 0;
+            while (i < this.recentCommitMessages.Count && i < 15) {
+                msgArr.AppendStr(this.recentCommitMessages[i]);
+                i = i + 1;
+            }
+            root.Put("recentCommitMessages", msgArr);
 
             GitPlatform.WriteTextAtomic(path, root.ToJson(), true);
         }

@@ -484,12 +484,13 @@ public partial class ZanGitApp : Form {
             RepoSummary s = ZanGitApp.allRepoItems[i];
             s.isOpenTab = (ZanGitApp.FindOpenSession(s.path) != null);
             bool matchDirty = !ZanGitApp.repoDirtyOnly || s.changeCount > 0 || s.hasLockFile || s.aheadCount > 0 || s.behindCount > 0;
+            bool matchBehind = !ZanGitApp.repoBehindOnly || s.behindCount > 0;
             bool matchQuery = q == ""
                 || s.name.ToLower().IndexOf(q) >= 0
                 || s.branch.ToLower().IndexOf(q) >= 0
                 || s.path.ToLower().IndexOf(q) >= 0
                 || s.remoteUrl.ToLower().IndexOf(q) >= 0;
-            if (matchDirty && matchQuery) {
+            if (matchDirty && matchBehind && matchQuery) {
                 ZanGitApp.filteredRepoItems.Add(s);
             }
             i = i + 1;

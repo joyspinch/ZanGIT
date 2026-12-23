@@ -1,0 +1,419 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Threading;
+using Zan.Gui;
+using Zan.Gui.Widget;
+using Zan.Gui.Widgets;
+using Zan.Gui.Dialogs;
+using ZanGit.Core;
+
+public class UndoCommitResult {
+    public GitOpResult op;
+    public string undoneMsg;
+
+    public UndoCommitResult(GitOpResult o, string m) {
+        this.op = o;
+        this.undoneMsg = m != null ? m : "";
+    }
+}
+
+public class QuickRepoRow : Control {
+    public RepoSummary item;
+
+    public static Control Of(RepoSummary it) { return new QuickRepoRow(it); }
+
+    public QuickRepoRow(RepoSummary it) {
+        this.InitControl("zgit_quickreporow");
+        this.Class = it.isOpenTab ? "zgit-row zgit-row-active" : "zgit-row";
+        this.item = it;
+
+        Flex row = Flex.Row();
+        row.AddClass("zgit-commit-line flex-1");
+        row.Align("center");
+        row.Grow();
+
+        string nameTxt = (it.isOpenTab ? "● " : "") + ZanGitStyle.SanitizeLine(it.name);
+        Label nameLbl = new Label(nameTxt);
+        nameLbl.AddClass("zgit-title strong shrink-0");
+        row.Add(nameLbl);
+
+        Label brLbl = new Label(ZanGitStyle.SanitizeLine(it.branch));
+        brLbl.AddClass("zgit-ref-pill shrink-0");
+        row.Add(brLbl);
+
+        if (it.hasLockFile) {
+            Label lkLbl = new Label("锁阻塞");
+            lkLbl.AddClass("zgit-pill-danger shrink-0");
+            row.Add(lkLbl);
+        } else if (it.changeCount > 0) {
+            Label dirtyLbl = new Label("●脏 " + Convert.ToString(it.changeCount));
+            dirtyLbl.AddClass("zgit-pill-warn shrink-0");
+            row.Add(dirtyLbl);
+        }
+
+        if (it.behindCount > 0) {
+            Label bhLbl = new Label("↓" + Convert.ToString(it.behindCount));
+            bhLbl.AddClass(it.changeCount > 0 ? "zgit-pill-danger shrink-0" : "zgit-pill-warn shrink-0");
+            row.Add(bhLbl);
+        }
+
+        if (it.aheadCount > 0) {
+            Label ahLbl = new Label("↑" + Convert.ToString(it.aheadCount));
+            ahLbl.AddClass("zgit-pill-ok shrink-0");
+            row.Add(ahLbl);
+        }
+
+        Label pathLbl = new Label(ZanGitStyle.SanitizeLine(it.path));
+        pathLbl.AddClass("zgit-sub flex-1");
+        pathLbl.Grow();
+        row.Add(pathLbl);
+
+        this.Add(row);
+    }
+
+    public override string StyleType() { return "listrow"; }
+
+    public override void OnMeasure(App app) {
+        StyleBox s = Style.Of(app, this.StyleType(), this.Class, 0);
+        prefH = s.HeightOr(app.Scale(34));
+        prefW = app.Scale(520);
+    }
+}
+
+public partial class ZanGitApp : Form {
+    private static bool repoBehindOnly = false;
+
+    static void AddQuickSwitcherTabButton(Flex extra) {
+        if (extra == null) { return; }
+        Button swBtn = new Button("切换 ⌘K");
+        swBtn.name = "BtnQuickSwitchRepo";
+        swBtn.Icon = "search";
+        swBtn.AddClass("tiny ghost shrink-0");
+        swBtn.Tip = "全局快速切换仓库 (Cmd/Ctrl+K)";
+        swBtn.Click.Add(() => { ZanGitApp.ShowQuickRepoSwitcherModal(); });
+        extra.Add(swBtn);
+    }
+
+    // ---- #2 One-Click Undo Last Commit (git reset --soft HEAD~1) ----
+
+    static void Impl_OnUndoLastCommit() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null) { return; }
+        App app = ZanGitApp.ui.GetApp();
+        if (ZanGitApp.busy) {
+            Message.Info(app, "上一操作仍在进行中，请稍候...");
+            return;
+        }
+        if (!sess.loaded || sess.snap.headOid == "") {
+            Message.Warning(app, "当前分支尚无提交可撤回");
+            return;
+        }
+        string shortSha = GitOid.Short(sess.snap.headOid);
+        string subj = "";
+        int i = 0;
+        while (i < sess.snap.commits.Count) {
+            if (sess.snap.commits[i].oid == sess.snap.headOid) {
+                subj = sess.snap.commits[i].summary;
+                break;
+            }
+            i = i + 1;
+        }
+        bool likelyPushed = (sess.snap.remotes.Count > 0 && sess.snap.aheadCount == 0);
+        if (likelyPushed) {
+            string desc = "最近一次提交（" + shortSha + (subj != "" ? ("：" + subj) : "") + "）似乎已推送到远端。"
+                + "软撤回会把改动退回暂存区并回退本地 HEAD，后续需重新提交或强制推送，确定撤回吗？";
+            ZanGitApp.ShowConfirmModal("撤回已推送的提交", desc, "仍要撤回", true, () => {
+                ZanGitApp.ExecuteUndoLastCommitAsync(sess);
+            });
+            return;
+        }
+        ZanGitApp.ExecuteUndoLastCommitAsync(sess);
+    }
+
+    static void ExecuteUndoLastCommitAsync(RepoTabSession sess) {
+        if (sess == null || ZanGitApp.busy) { return; }
+        App app = ZanGitApp.ui.GetApp();
+        ZanGitApp.busy = true;
+        ZanGitApp.SetStatus("正在软撤回最近一次提交 (reset --soft HEAD~1)...", "Undoing Commit...");
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<UndoCommitResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) {
+                return new UndoCommitResult(new GitOpResult(false, "仓库不可用", ""), "");
+            }
+            string undoneMsg = "";
+            GitOpResult r = repo.UndoLastCommitSoft(out undoneMsg);
+            return new UndoCommitResult(r, undoneMsg);
+        }, (UndoCommitResult res) => {
+            ZanGitApp.busy = false;
+            if (res == null || res.op == null) { return; }
+            if (res.op.ok) {
+                if (res.undoneMsg != "") {
+                    ZanGitApp.RecordRecentCommitMessage(res.undoneMsg);
+                    sess.draftCommitMsg = res.undoneMsg;
+                    if (ZanGitApp.ActiveSession() == sess && ZanGitApp.commitMsgArea != null) {
+                        ZanGitApp.commitMsgArea.SetText(res.undoneMsg);
+                        ZanGitApp.UpdateSubjectCounter();
+                    }
+                }
+                if (ZanGitApp.ActiveSession() == sess) {
+                    ZanGitApp.ApplyStageMode("changes");
+                }
+                ZanGitApp.LogCommand("undo-commit", res.op.message);
+                ZanGitApp.SetStatus(res.op.message + "，已自动回填原提交说明", "Undo Commit OK");
+                Message.Success(app, "已撤回上次提交，改动回到暂存区并回填原提交说明");
+                ZanGitApp.ReloadSessionAsync(sess);
+            } else {
+                ZanGitApp.RecordOpResult("undo-commit", res.op);
+                Message.Warning(app, res.op.message);
+            }
+        });
+    }
+
+    // ---- #3 Global Quick Repo Switcher (Cmd/Ctrl+K) ----
+
+    static bool MatchesQuickRepoQuery(RepoSummary s, string queryLower) {
+        if (queryLower == "") { return true; }
+        string hay = (s.name + " " + s.branch + " " + s.path).ToLower();
+        List<string> tokens = queryLower.Split(" ");
+        int i = 0;
+        while (i < tokens.Count) {
+            string tok = tokens[i].Trim();
+            if (tok != "" && hay.IndexOf(tok) < 0) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    static void ShowQuickRepoSwitcherModal() {
+        App app = ZanGitApp.ui.GetApp();
+        if (ZanGitApp.allRepoItems.Count == 0) {
+            Message.Info(app, "当前工作区暂无仓库，请先打开或扫描目录");
+            return;
+        }
+        Modal dlg = new Modal("快速切换仓库 (Cmd/Ctrl+K)");
+        dlg.Width(580);
+        dlg.Height(430);
+
+        Flex body = Flex.Column();
+        body.AddClass("zgit-modal-col flex-1");
+        body.Grow();
+
+        Input searchInp = new Input("输入仓库名、分支名或路径关键字模糊搜索，回车立即跳转...");
+        searchInp.name = "InpQuickRepoSearch";
+        searchInp.AddClass("small shrink-0");
+        searchInp.Clearable = true;
+        body.Add(searchInp);
+
+        Panel listBox = Panel.Column();
+        listBox.AddClass("zgit-modal-list-box flex-1");
+        listBox.Grow();
+
+        List<RepoSummary> matches = new List<RepoSummary>();
+        ListView<RepoSummary> lv = new ListView<RepoSummary>(QuickRepoRow.Of);
+        lv.Class = "zgit-list flex-1 flat";
+        lv.Grow();
+        lv.WithFixedRowHeight(34);
+        lv.EmptyText("未找到匹配的仓库");
+
+        Label hintLbl = new Label("共 " + Convert.ToString(ZanGitApp.allRepoItems.Count) + " 个仓库 · 双击或回车直接打开标签页");
+        hintLbl.AddClass("zgit-sub shrink-0");
+
+        Action rebuild = () => {
+            string q = searchInp.GetText().Trim().ToLower();
+            matches = new List<RepoSummary>();
+            int i = 0;
+            while (i < ZanGitApp.allRepoItems.Count) {
+                RepoSummary rs = ZanGitApp.allRepoItems[i];
+                rs.isOpenTab = (ZanGitApp.FindOpenSession(rs.path) != null);
+                if (ZanGitApp.MatchesQuickRepoQuery(rs, q)) {
+                    matches.Add(rs);
+                }
+                i = i + 1;
+            }
+            lv.Bind(matches);
+            if (matches.Count > 0) { lv.SetSelectedProp(0); }
+            hintLbl.Text = "匹配 " + Convert.ToString(matches.Count) + " / " + Convert.ToString(ZanGitApp.allRepoItems.Count) + " 个仓库 · 回车或双击跳转";
+            app.RequestRedraw();
+        };
+
+        Action jumpSelected = () => {
+            if (matches.Count == 0) { return; }
+            int idx = lv.SelectedIndex();
+            if (idx < 0 || idx >= matches.Count) { idx = 0; }
+            string targetPath = matches[idx].path;
+            dlg.Hide();
+            ZanGitApp.OpenOrActivateRepoTab(targetPath);
+        };
+
+        searchInp.Change.Add(rebuild);
+        searchInp.Submit.Add(jumpSelected);
+        lv.OnActivate(jumpSelected);
+
+        listBox.Add(lv);
+        body.Add(listBox);
+        body.Add(hintLbl);
+
+        Button listTabBtn = new Button("返回仓库总表");
+        listTabBtn.AddClass("small ghost");
+        listTabBtn.Click.Add(() => {
+            dlg.Hide();
+            ZanGitApp.SwitchTopTab(0);
+        });
+
+        Button cancelBtn = new Button("关闭");
+        cancelBtn.AddClass("small ghost");
+        cancelBtn.Click.Add(() => { dlg.Hide(); });
+
+        Button openBtn = new Button("跳转打开");
+        openBtn.AddClass("small primary");
+        openBtn.Click.Add(jumpSelected);
+
+        List<Control> acts = new List<Control>();
+        acts.Add(listTabBtn);
+        acts.Add(cancelBtn);
+        acts.Add(openBtn);
+        dlg.Actions(acts);
+        dlg.Content(body);
+        rebuild();
+        dlg.Show(app);
+        searchInp.Focus(app);
+    }
+
+    // ---- #4 Behind-Only Filter & One-Click Sync Clean Behind Repos ----
+
+    static void Impl_OnToggleBehindOnly() {
+        ZanGitApp.repoBehindOnly = !ZanGitApp.repoBehindOnly;
+        Button b = (Button)ZanGitApp.ui.Ctl("BtnToggleBehindOnly");
+        if (b != null) {
+            b.SwitchClass("ghost", !ZanGitApp.repoBehindOnly);
+            b.SetType(ZanGitApp.repoBehindOnly ? "primary" : "");
+            b.SetText(ZanGitApp.repoBehindOnly ? "仅落后 ✓" : "仅落后");
+        }
+        ZanGitApp.RebuildFilteredRepos();
+    }
+
+    static void Impl_OnSyncCleanBehind() {
+        App app = ZanGitApp.ui.GetApp();
+        List<string> cleanTargets = new List<string>();
+        int skippedDirty = 0;
+        int i = 0;
+        while (i < ZanGitApp.allRepoItems.Count) {
+            RepoSummary s = ZanGitApp.allRepoItems[i];
+            if (s.behindCount > 0) {
+                if (s.changeCount == 0 && !s.hasLockFile) {
+                    cleanTargets.Add(s.path);
+                } else {
+                    skippedDirty = skippedDirty + 1;
+                }
+            }
+            i = i + 1;
+        }
+        if (cleanTargets.Count == 0) {
+            if (skippedDirty > 0) {
+                string warn = "有 " + Convert.ToString(skippedDirty) + " 个落后仓库存在本地未提交修改，已跳过以防冲突（可进入单仓使用智能拉取）";
+                ZanGitApp.SetStatus(warn, "Dirty Behind Skipped");
+                Message.Warning(app, warn);
+            } else {
+                ZanGitApp.SetStatus("当前没有落后于远端的仓库", "Up to Date");
+                Message.Info(app, "当前没有落后于远端的仓库");
+            }
+            return;
+        }
+        if (skippedDirty > 0) {
+            Message.Info(app, "开始拉齐 " + Convert.ToString(cleanTargets.Count) + " 个干净落后库（已跳过 " + Convert.ToString(skippedDirty) + " 个脏库）");
+        }
+        ZanGitApp.StartStreamingBatchOnTargets(cleanTargets, "pull", "");
+    }
+
+    // ---- #5 Commit Message History Reuse ----
+
+    static void RecordRecentCommitMessage(string msg) {
+        if (ZanGitApp.workspace == null || msg == null || msg.Trim() == "") { return; }
+        ZanGitApp.workspace.AddRecentCommitMessage(msg);
+        ZanGitApp.workspace.Save();
+    }
+
+    static void Impl_OnShowCommitHistoryMenu() {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null || ZanGitApp.commitMsgArea == null) { return; }
+        ContextMenu menu = new ContextMenu();
+        List<string> hist = ZanGitApp.workspace != null ? ZanGitApp.workspace.recentCommitMessages : null;
+        if (hist == null || hist.Count == 0) {
+            menu.AddItem("(暂无历史提交说明)", () => { });
+        } else {
+            int i = 0;
+            while (i < hist.Count) {
+                string fullMsg = hist[i];
+                int nl = fullMsg.IndexOf("\n");
+                string firstLine = nl >= 0 ? fullMsg.Substring(0, nl).Trim() : fullMsg.Trim();
+                if (firstLine.Length > 52) { firstLine = firstLine.Substring(0, 52) + "..."; }
+                string label = Convert.ToString(i + 1) + ". " + ZanGitStyle.SanitizeLine(firstLine);
+                menu.AddItem(label, () => {
+                    sess.draftCommitMsg = fullMsg;
+                    if (ZanGitApp.commitMsgArea != null) {
+                        ZanGitApp.commitMsgArea.SetText(fullMsg);
+                        ZanGitApp.UpdateSubjectCounter();
+                    }
+                    ZanGitApp.SetStatus("已填入历史提交说明", "Commit History");
+                });
+                i = i + 1;
+            }
+            menu.AddSeparator();
+            menu.AddItem("清空提交说明历史", () => {
+                ZanGitApp.workspace.ClearRecentCommitMessages();
+                ZanGitApp.workspace.Save();
+                ZanGitApp.SetStatus("已清空提交说明历史", "History Cleared");
+            });
+        }
+        ZanGitApp.ShowMenuUnderControl(menu, "BtnCommitHistory");
+    }
+
+    // ---- #6 Workbench Keyboard Shortcuts ----
+
+    static bool HandleQuickShortcut(int kc, bool cmdOrCtrl, bool shift) {
+        if (!cmdOrCtrl) { return false; }
+        if (!shift && kc == 75) {
+            // Cmd/Ctrl+K: Global Quick Repo Switcher
+            ZanGitApp.ShowQuickRepoSwitcherModal();
+            return true;
+        }
+        if (!shift && (kc == 49 || kc == 50 || kc == 51)) {
+            // Cmd/Ctrl+1/2/3: Switch Changes / History / Stashes
+            if (ZanGitApp.activeTabIdx >= 1) {
+                string targetMode = kc == 49 ? "changes" : (kc == 50 ? "history" : "stashes");
+                ZanGitApp.ApplyStageMode(targetMode);
+                return true;
+            }
+        }
+        if (shift && kc == 76) {
+            // Cmd/Ctrl+Shift+L: Pull active repository
+            if (ZanGitApp.activeTabIdx >= 1) {
+                ZanGitApp.Impl_OnRepoPull();
+                return true;
+            }
+        }
+        if (shift && kc == 80) {
+            // Cmd/Ctrl+Shift+P: Push active repository
+            if (ZanGitApp.activeTabIdx >= 1) {
+                ZanGitApp.Impl_OnRepoPush();
+                return true;
+            }
+        }
+        if (kc == 9) {
+            // Cmd/Ctrl+Tab / Cmd/Ctrl+Shift+Tab: Cycle open tabs
+            int totalTabs = ZanGitApp.openTabs.Count + 1;
+            if (totalTabs > 1) {
+                int nextIdx = shift
+                    ? ((ZanGitApp.activeTabIdx - 1 + totalTabs) % totalTabs)
+                    : ((ZanGitApp.activeTabIdx + 1) % totalTabs);
+                ZanGitApp.SwitchTopTab(nextIdx);
+                return true;
+            }
+        }
+        return false;
+    }
+}

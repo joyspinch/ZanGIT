@@ -371,6 +371,8 @@
       <panel id="RepoManagerCard" class="flex-1" data-label="仓库总表卡片">
         <panel class="section-bar" data-label="仓库筛选与勾选栏">
           <label id="RepoSelectionInfo" class="pane-caption strong flex-1" data-label="仓库总表"></label>
+          <button id="BtnToggleBehindOnly" class="tiny ghost shrink-0" tip="仅显示落后于远端的仓库 (↓N)" data-label="仅落后" @click="OnToggleBehindOnly"></button>
+          <button id="BtnSyncCleanBehind" class="tiny ghost shrink-0" tip="一键拉齐所有干净且落后的仓库（自动跳过脏库以防冲突）" data-label="拉齐落后" @click="OnSyncCleanBehind"></button>
           <button id="BtnToggleDirtyOnly" class="tiny ghost shrink-0" tip="仅显示有本地修改或待同步的仓库" data-label="仅脏库" @click="OnToggleDirtyOnly"></button>
           <button id="BtnBatchDirty" class="tiny ghost shrink-0" tip="一键勾选所有有变更的仓库" data-label="选脏库" @click="OnBatchSelectDirty"></button>
           <button id="BtnToggleFilterRow" class="tiny ghost shrink-0" tip="开启/关闭表格按列筛选行" data-label="列筛选" @click="OnToggleGridFilterRow"></button>
@@ -459,8 +461,10 @@
                 <panel id="CommitAreaHost" class="flex-1" data-label="提交说明输入框"></panel>
                 <panel id="CommitFooterBar" data-label="提交底部动作栏">
                   <button id="BtnCommitPrefix" class="tiny ghost shrink-0" data-label="模板 ▾" @click="OnShowPrefixMenu"></button>
+                  <button id="BtnCommitHistory" class="tiny ghost shrink-0" tip="复用最近 15 条提交说明" data-label="历史 ▾" @click="OnShowCommitHistoryMenu"></button>
                   <button id="BtnAiCommitMsg" class="tiny ghost shrink-0" tip="基于已暂存变更按批次 AI 生成提交说明（已有注释不覆盖）" data-label="AI 生成" @click="OnAiGenerateCommitMsg"></button>
                   <panel id="AmendHost" data-label="修补上次提交开关"></panel>
+                  <button id="BtnUndoLastCommit" class="tiny ghost shrink-0" tip="软撤回最近一次提交 (reset --soft HEAD~1)，改动保留在暂存区并回填原提交说明" data-label="撤回提交" @click="OnUndoLastCommit"></button>
                   <label id="CommitSubjectCount" class="muted-caption shrink-0" data-label="主题 0/50"></label>
                   <label id="CommitSpacer" class="flex-1" data-label=""></label>
                   <button id="BtnCommitNow" class="small primary shrink-0" data-label="提交" @click="OnCommitNow"></button>

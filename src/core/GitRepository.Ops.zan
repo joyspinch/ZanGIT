@@ -1118,6 +1118,102 @@ namespace ZanGit.Core {
             return r;
         }
 
+        // Pure-Zan One-Click Undo Last Commit (git reset --soft HEAD~1): keeps changes staged and returns undone message.
+        public GitOpResult UndoLastCommitSoft(out string undoneMsg) {
+            undoneMsg = "";
+            this.RefreshMetadata();
+            if (this.headOid == "") {
+                return new GitOpResult(false, "当前分支尚无提交可撤回", "");
+            }
+            GitCommit hc = this.store.ParseCommit(this.headOid);
+            if (hc == null) {
+                return new GitOpResult(false, "无法解析当前 HEAD 提交", "");
+            }
+            string rawMsg = (hc.fullMessage != null && hc.fullMessage.Trim() != "") ? hc.fullMessage.Trim() : hc.summary;
+            undoneMsg = rawMsg;
+            if (hc.parents.Count == 0) {
+                return new GitOpResult(false, "根提交（首次提交）无法通过 reset --soft HEAD~1 撤回", "");
+            }
+            GitOpResult rr = this.ResetTo(hc.parents[0], "soft");
+            if (!rr.ok) { return rr; }
+            return new GitOpResult(true, "已撤回提交 " + GitOid.Short(hc.oid) + "，改动已保留在暂存区", hc.oid);
+        }
+
+        // Smart Auto-Stash Pull: if worktree is dirty, automatically stash -u -> pull -> stash pop.
+        // Safely preserves stash@{0} if pull or pop encounters conflicts so uncommitted work is never lost.
+        public GitOpResult SmartPullWithAutoStash(string targetRemote) {
+            List<GitStatusItem> dirty = this.GetStatus();
+            if (dirty.Count == 0) {
+                return this.RemoteSyncTarget("pull", targetRemote);
+            }
+            this.index.Load();
+            if (this.index.conflictedPaths.Count() > 0) {
+                return new GitOpResult(false, "存在未解决的合并冲突文件，请先解决冲突后再拉取", "");
+            }
+            GitOpResult st = this.StashPush("zangit-autostash: pull", true);
+            if (!st.ok) {
+                return new GitOpResult(false, "拉取前自动贮藏失败: " + st.message, st.output);
+            }
+            bool stashed = st.output.IndexOf("No local changes") < 0;
+            GitOpResult pr = this.RemoteSyncTarget("pull", targetRemote);
+            if (!pr.ok) {
+                if (stashed) {
+                    this.index.Load();
+                    if (this.index.conflictedPaths.Count() == 0) {
+                        GitOpResult restore = this.StashPop(0);
+                        if (!restore.ok) {
+                            pr.message = pr.message + "（本地未提交修改已安全保留在 stash@{0}）";
+                        }
+                    } else {
+                        pr.message = pr.message + "（本地未提交修改已安全保留在 stash@{0}）";
+                    }
+                }
+                return pr;
+            }
+            if (stashed) {
+                GitOpResult pop = this.StashPop(0);
+                if (pop.ok) {
+                    string mergedOut = pr.output + (pop.output != "" ? ("\n" + pop.output) : "");
+                    return new GitOpResult(true, pr.message + "（已自动贮藏并恢复本地修改）", mergedOut);
+                }
+                return new GitOpResult(false, "拉取已完成，但自动恢复本地修改时产生冲突（更改已安全保留在 stash@{0}，请在工作区解决）", pop.output);
+            }
+            return pr;
+        }
+
+        // Smart Auto-Stash Checkout: uses pure-Zan Checkout first; if blocked by conflicting dirty files,
+        // automatically stash -u -> checkout -> stash pop, preserving stash@{0} safely on pop conflict.
+        public GitOpResult SmartCheckoutWithAutoStash(string shortName, bool isRemote) {
+            GitOpResult direct = isRemote ? this.CheckoutRemoteBranch(shortName) : this.CheckoutBranch(shortName);
+            if (direct.ok) { return direct; }
+            if (direct.message.IndexOf("切换分支被阻止：本地未提交更改将被覆盖") < 0) {
+                return direct;
+            }
+            GitOpResult st = this.StashPush("zangit-autostash: checkout " + shortName, true);
+            if (!st.ok) {
+                return new GitOpResult(false, "切换分支前自动贮藏失败: " + st.message, st.output);
+            }
+            bool stashed = st.output.IndexOf("No local changes") < 0;
+            GitOpResult co = isRemote ? this.CheckoutRemoteBranch(shortName) : this.CheckoutBranch(shortName);
+            if (!co.ok) {
+                if (stashed) {
+                    GitOpResult restore = this.StashPop(0);
+                    if (!restore.ok) {
+                        co.message = co.message + "（本地未提交修改已安全保留在 stash@{0}）";
+                    }
+                }
+                return co;
+            }
+            if (stashed) {
+                GitOpResult pop = this.StashPop(0);
+                if (pop.ok) {
+                    return new GitOpResult(true, "已切换到分支 " + shortName + "（已自动贮藏并恢复本地修改）", co.output);
+                }
+                return new GitOpResult(false, "已切换到分支 " + shortName + "，但自动恢复本地修改时产生冲突（更改已安全保留在 stash@{0}）", pop.output);
+            }
+            return co;
+        }
+
         // Silent, non-interactive background fetch with bounded timeout for periodic Auto-Fetch.
         // Strictly updates remote-tracking refs without touching the working tree or index.
         public GitOpResult SilentFetch(int timeoutMs) {

@@ -299,6 +299,8 @@ public partial class ZanGitApp : Form {
         if (e != null && !e.handled) {
             int kc = e.keyCode;
             bool cmdOrCtrl = ((e.modifiers & 1) != 0) || ((e.modifiers & 8) != 0);
+            bool shift = (e.modifiers & 2) != 0;
+            if (ZanGitApp.HandleQuickShortcut(kc, cmdOrCtrl, shift)) { e.Handle(); return; }
             if (kc == 116 || (cmdOrCtrl && kc == 82)) {
                 // F5 or Cmd/Ctrl+R: refresh active repo tab or repo manager grid
                 if (ZanGitApp.activeTabIdx >= 1) {
@@ -352,6 +354,7 @@ public partial class ZanGitApp : Form {
 
         Flex extra = Flex.Row();
         extra.AddClass("zgit-tab-extra");
+        ZanGitApp.AddQuickSwitcherTabButton(extra);
         Button quickOpenBtn = new Button("打开");
         quickOpenBtn.Icon = "folder";
         quickOpenBtn.AddClass("tiny ghost shrink-0");
@@ -1186,4 +1189,6 @@ public partial class ZanGitApp : Form {
     static void OnDiscardHunkClick() { ZanGitApp.Impl_OnDiscardCurrentHunk(); }
     static void OnToggleHistoryScope() { ZanGitApp.Impl_OnToggleHistoryScope(); }
     static void OnLoadMoreHistory() { ZanGitApp.Impl_OnLoadMoreHistory(); }
+    static void OnToggleBehindOnly() { ZanGitApp.Impl_OnToggleBehindOnly(); } static void OnSyncCleanBehind() { ZanGitApp.Impl_OnSyncCleanBehind(); }
+    static void OnShowCommitHistoryMenu() { ZanGitApp.Impl_OnShowCommitHistoryMenu(); } static void OnUndoLastCommit() { ZanGitApp.Impl_OnUndoLastCommit(); }
 }
