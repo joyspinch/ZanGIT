@@ -203,7 +203,7 @@ public partial class ZanGitApp : Form {
         // Col 7: Primary Remote URL
         GridColumn<RepoSummary> remCol = new GridColumn<RepoSummary>("远端地址", 248);
         remCol.FieldName = "remoteUrl";
-        remCol.Text = (RepoSummary r) => r.remoteUrl != "" ? r.remoteUrl : (r.branch == "读取中..." ? "读取中..." : "(未配置远端)");
+        remCol.Text = (RepoSummary r) => r.remoteUrl != "" ? r.remoteUrl : (r.branch == "读取中..." ? "读取中..." : (r.branch == "(目录不存在)" || r.branch == "(非 Git 仓库)" ? "-" : "(未配置远端)"));
         grid.gcols.Add(remCol);
 
         grid.Bind(ZanGitApp.filteredRepoItems);
@@ -238,6 +238,7 @@ public partial class ZanGitApp : Form {
 
     static string FormatRepoStateLabel(RepoSummary r) {
         if (r == null) { return "干净"; }
+        if (r.branch == "(目录不存在)" || r.branch == "(非 Git 仓库)") { return "已失效"; }
         if (r.hasLockFile) { return "锁阻塞"; }
         if (r.changeCount > 0) {
             if (r.unstagedCount == 0 && r.stagedCount > 0) { return "已暂存"; }
@@ -249,17 +250,12 @@ public partial class ZanGitApp : Form {
     static void ApplyStatusChoiceColorsToColumn(DataColumn col) {
         if (col == null) { return; }
         List<string> choices = new List<string>();
-        choices.Add("干净");
-        choices.Add("有修改");
-        choices.Add("已暂存");
-        choices.Add("锁阻塞");
+        choices.Add("干净"); choices.Add("有修改"); choices.Add("已暂存"); choices.Add("锁阻塞"); choices.Add("已失效");
         col.choices = choices;
-
         List<int> colors = new List<int>();
-        colors.Add(ZanGitApp.workspace.StatusArgb("A"));
-        colors.Add(ZanGitApp.workspace.StatusArgb("M"));
-        colors.Add(ZanGitApp.workspace.StatusArgb("?"));
-        colors.Add(ZanGitApp.workspace.StatusArgb("U"));
+        colors.Add(ZanGitApp.workspace.StatusArgb("A")); colors.Add(ZanGitApp.workspace.StatusArgb("M"));
+        colors.Add(ZanGitApp.workspace.StatusArgb("?")); colors.Add(ZanGitApp.workspace.StatusArgb("U"));
+        colors.Add(ZanGitApp.workspace.StatusArgb("D"));
         DataColumn.ChoiceColors(col, colors);
     }
 
@@ -292,6 +288,7 @@ public partial class ZanGitApp : Form {
 
     static string FormatRepoSyncBadge(RepoSummary r) {
         if (r == null) { return "-"; }
+        if (r.branch == "(目录不存在)" || r.branch == "(非 Git 仓库)") { return "-"; }
         if (r.remoteUrl == "") { return r.branch == "读取中..." ? "读取中..." : "仅本地"; }
         if (r.aheadCount == 0 && r.behindCount == 0) { return "已同步"; }
         string s = "";

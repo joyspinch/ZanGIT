@@ -9,6 +9,7 @@ namespace ZanGit.Core {
     public partial class GitRepository {
         public string workDir;
         public string gitDir;
+        public string commonDir;
         public GitObjectStore store;
         public GitIndex index;
         public string headRefName;   // e.g. "refs/heads/main" or "" if detached
@@ -22,7 +23,8 @@ namespace ZanGit.Core {
         public GitRepository(string work, string git) {
             this.workDir = work;
             this.gitDir = git;
-            this.store = new GitObjectStore(git);
+            this.commonDir = GitRepository.ResolveCommonDir(git);
+            this.store = new GitObjectStore(this.commonDir);
             this.index = new GitIndex(git);
             this.headRefName = "";
             this.headOid = "";
@@ -32,6 +34,21 @@ namespace ZanGit.Core {
             this.cachedHeadOid = "";
             this.cachedHeadMap = null;
             this.RefreshMetadata();
+        }
+
+        private static string ResolveCommonDir(string git) {
+            if (git == null || git == "") { return ""; }
+            string commonFile = Path.Combine(git, "commondir");
+            if (File.Exists(commonFile)) {
+                string rel = File.ReadAllText(commonFile).Trim();
+                if (rel != "") {
+                    string resolved = Path.GetFullPath(Path.IsPathRooted(rel) ? rel : Path.Combine(git, rel));
+                    if (resolved != "" && Directory.Exists(resolved)) {
+                        return resolved;
+                    }
+                }
+            }
+            return git;
         }
 
         public static string NormalizeUserPath(string rawPath) {
@@ -85,9 +102,7 @@ namespace ZanGit.Core {
                     string txt = File.ReadAllText(dotGit).Trim();
                     if (txt.StartsWith("gitdir:")) {
                         string target = txt.Substring(7).Trim();
-                        string resolved = Path.IsPathRooted(target)
-                            ? GitRepository.NormalizeUserPath(target)
-                            : GitRepository.NormalizeUserPath(Path.Combine(cur, target));
+                        string resolved = Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(cur, target));
                         if (Directory.Exists(resolved)) {
                             return new GitRepository(cur, resolved);
                         }
@@ -144,7 +159,7 @@ namespace ZanGit.Core {
 
             Dictionary<string, string> refMap = new Dictionary<string, string>();
             this.LoadPackedRefs(refMap);
-            this.ScanLooseRefs(Path.Combine(this.gitDir, "refs"), "refs", refMap);
+            this.ScanLooseRefs(Path.Combine(this.commonDir, "refs"), "refs", refMap);
 
             // Parse HEAD
             string headFile = Path.Combine(this.gitDir, "HEAD");
@@ -206,7 +221,7 @@ namespace ZanGit.Core {
         }
 
         private void LoadPackedRefs(Dictionary<string, string> refMap) {
-            string packedPath = Path.Combine(this.gitDir, "packed-refs");
+            string packedPath = Path.Combine(this.commonDir, "packed-refs");
             if (!File.Exists(packedPath)) { return; }
             string content = File.ReadAllText(packedPath);
             if (content == null || content.Length == 0) { return; }
@@ -253,7 +268,7 @@ namespace ZanGit.Core {
         }
 
         private int CountStashes() {
-            string stashLog = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "logs"), "refs"), "stash");
+            string stashLog = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "logs"), "refs"), "stash");
             if (!File.Exists(stashLog)) { return 0; }
             string txt = File.ReadAllText(stashLog).Trim();
             if (txt.Length == 0) { return 0; }
@@ -309,9 +324,11 @@ namespace ZanGit.Core {
             // 1. Load cached HEAD tree entries (avoids re-inflating thousands of tree objects)
             Dictionary<string, GitTreeEntry> headMap = this.GetHeadTreeMap();
 
-            // 2. Load ignore rules
+            // 2. Load ignore rules (global core.excludesfile -> info/exclude -> root .gitignore)
             GitIgnore ignore = new GitIgnore();
-            ignore.LoadFile(Path.Combine(Path.Combine(this.gitDir, "info"), "exclude"));
+            string globalExcl = GitRepository.GetGlobalConfig("core", "", "excludesfile");
+            if (globalExcl != "") { ignore.LoadFile(GitRepository.NormalizeUserPath(globalExcl)); }
+            ignore.LoadFile(Path.Combine(Path.Combine(this.commonDir, "info"), "exclude"));
             ignore.LoadFile(Path.Combine(this.workDir, ".gitignore"));
 
             // 3. Scan working tree files (skipping ignored directories early!)
@@ -350,7 +367,17 @@ namespace ZanGit.Core {
 
                 string fullPath = GitPlatform.ToNativePath(this.workDir, p);
                 bool existsOnDisk = false;
-                if (workFiles.TryGetValue(p, out existsOnDisk) && existsOnDisk) {
+                if (ie.mode == 57344) {
+                    // Gitlink / submodule entry (0160000): compare submodule HEAD instead of reading directory as file
+                    if (Directory.Exists(fullPath)) {
+                        GitRepository subRepo = GitRepository.Open(fullPath);
+                        if (subRepo != null && subRepo.headOid != "" && subRepo.headOid != ie.oid) {
+                            wtSt = "M";
+                        }
+                    } else {
+                        wtSt = "D";
+                    }
+                } else if (workFiles.TryGetValue(p, out existsOnDisk) && existsOnDisk) {
                     if (this.IsWorktreeFileModified(fullPath, ie)) {
                         wtSt = "M";
                     }
@@ -488,6 +515,8 @@ namespace ZanGit.Core {
         }
 
         private bool IsWorktreeFileModified(string fullPath, GitIndexEntry ie) {
+            // Symlink (0120000): File.ReadAllBytes reads target content rather than link path; avoid false-positive M.
+            if (ie.mode == 40960) { return !File.Exists(fullPath) && !Directory.Exists(fullPath); }
             long diskLen = FileInfo.GetLength(fullPath);
             if (diskLen < 0L) { return true; }
             if (diskLen != (long)ie.fileSize) { return true; }
@@ -503,6 +532,13 @@ namespace ZanGit.Core {
         }
 
         private void ScanWorktree(string dirPath, string relPrefix, GitIgnore ignore, Dictionary<string, bool> outFiles) {
+            int savedRules = ignore.RuleCount();
+            if (relPrefix != "") {
+                string subIgnore = Path.Combine(dirPath, ".gitignore");
+                if (File.Exists(subIgnore)) {
+                    ignore.LoadFileWithPrefix(subIgnore, relPrefix + "/");
+                }
+            }
             List<string> files = Directory.GetFiles(dirPath);
             int i = 0;
             while (i < files.Count) {
@@ -519,12 +555,18 @@ namespace ZanGit.Core {
                 string d = dirs[i];
                 string name = Path.GetFileName(d);
                 if (name != ".git") {
-                    string rel = relPrefix == "" ? name : (relPrefix + "/" + name);
-                    if (!ignore.IsIgnored(rel, true)) {
-                        this.ScanWorktree(d, rel, ignore, outFiles);
+                    string subDotGit = Path.Combine(d, ".git");
+                    if (!Directory.Exists(subDotGit) && !File.Exists(subDotGit)) {
+                        string rel = relPrefix == "" ? name : (relPrefix + "/" + name);
+                        if (!ignore.IsIgnored(rel, true)) {
+                            this.ScanWorktree(d, rel, ignore, outFiles);
+                        }
                     }
                 }
                 i = i + 1;
+            }
+            if (ignore.RuleCount() > savedRules) {
+                ignore.TruncateRules(savedRules);
             }
         }
 
@@ -698,19 +740,7 @@ namespace ZanGit.Core {
         }
 
         public string LocalConfigPath() {
-            string direct = Path.Combine(this.gitDir, "config");
-            if (File.Exists(direct)) { return direct; }
-            string commonFile = Path.Combine(this.gitDir, "commondir");
-            if (File.Exists(commonFile)) {
-                string rel = File.ReadAllText(commonFile).Trim();
-                if (rel != "") {
-                    string commonDir = Path.GetFullPath(Path.IsPathRooted(rel) ? rel : Path.Combine(this.gitDir, rel));
-                    if (commonDir != "") {
-                        return Path.Combine(commonDir, "config");
-                    }
-                }
-            }
-            return direct;
+            return Path.Combine(this.commonDir, "config");
         }
 
         public string GetLocalConfig(string section, string subSection, string key) {

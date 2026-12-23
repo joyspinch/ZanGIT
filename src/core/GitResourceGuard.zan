@@ -116,11 +116,27 @@ namespace ZanGit.Core {
         }
 
         public static RepoSummary ProbeRepoQuick(string repoPath) {
+            return GitResourceGuard.ProbeRepoCore(repoPath, false);
+        }
+
+        public static RepoSummary ProbeRepoDetailed(string repoPath) {
+            return GitResourceGuard.ProbeRepoCore(repoPath, true);
+        }
+
+        private static RepoSummary ProbeRepoCore(string repoPath, bool deep) {
             string norm = GitRepository.NormalizeUserPath(repoPath);
-            string name = Path.GetFileName(norm != "" ? norm : repoPath);
-            RepoSummary s = new RepoSummary(norm != "" ? norm : repoPath, name);
-            GitRepository repo = GitRepository.Open(norm != "" ? norm : repoPath);
-            if (repo == null) { return s; }
+            string target = norm != "" ? norm : repoPath;
+            string name = Path.GetFileName(target);
+            RepoSummary s = new RepoSummary(target, name);
+            if (!Directory.Exists(target)) {
+                s.branch = "(目录不存在)";
+                return s;
+            }
+            GitRepository repo = GitRepository.Open(target);
+            if (repo == null) {
+                s.branch = "(非 Git 仓库)";
+                return s;
+            }
             s.path = repo.workDir;
             s.name = Path.GetFileName(repo.workDir);
             s.branch = repo.currentBranch != "" ? repo.currentBranch : "-";
@@ -133,25 +149,20 @@ namespace ZanGit.Core {
             repo.ComputeAheadBehind(out ah, out bh);
             s.aheadCount = ah;
             s.behindCount = bh;
-            return s;
-        }
-
-        public static RepoSummary ProbeRepoDetailed(string repoPath) {
-            RepoSummary s = GitResourceGuard.ProbeRepoQuick(repoPath);
-            GitRepository repo = GitRepository.Open(s.path);
-            if (repo == null) { return s; }
-            List<GitStatusItem> st = repo.GetStatus();
-            s.changeCount = st.Count;
-            int staged = 0;
-            int unstaged = 0;
-            int i = 0;
-            while (i < st.Count) {
-                if (st[i].IsStaged()) { staged = staged + 1; }
-                if (st[i].IsUnstaged()) { unstaged = unstaged + 1; }
-                i = i + 1;
+            if (deep) {
+                List<GitStatusItem> st = repo.GetStatus();
+                s.changeCount = st.Count;
+                int staged = 0;
+                int unstaged = 0;
+                int i = 0;
+                while (i < st.Count) {
+                    if (st[i].IsStaged()) { staged = staged + 1; }
+                    if (st[i].IsUnstaged()) { unstaged = unstaged + 1; }
+                    i = i + 1;
+                }
+                s.stagedCount = staged;
+                s.unstagedCount = unstaged;
             }
-            s.stagedCount = staged;
-            s.unstagedCount = unstaged;
             return s;
         }
 

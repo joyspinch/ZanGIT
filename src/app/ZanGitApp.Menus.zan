@@ -187,6 +187,7 @@ public partial class ZanGitApp : Form {
         });
         menu.AddSeparator();
         menu.AddItem("批量清理残留锁文件 (.lock)", () => { ZanGitApp.StartStreamingBatch("clean-locks", ""); });
+        menu.AddItem("清理已失效/不存在的仓库", () => { ZanGitApp.PruneMissingWorkspaceRepos(); });
         menu.AddItem("全量刷新所有仓库状态", () => { ZanGitApp.RefreshRepoManagerListAsync(true); });
         menu.AddItem("全局 Git 配置 (~/.gitconfig)...", () => { ZanGitApp.ShowRepoConfigModal("", 0); });
         menu.AddItem("认证、令牌与 SSL/SSH 证书管理...", () => { ZanGitApp.ShowRepoConfigModal("", 5); });
@@ -234,6 +235,37 @@ public partial class ZanGitApp : Form {
             ti = ti + 1;
         }
         ZanGitApp.workspace.RemoveRepoPath(repoPath);
+    }
+
+    static void PruneMissingWorkspaceRepos() {
+        List<string> stale = new List<string>();
+        int i = 0;
+        while (i < ZanGitApp.workspace.repoPaths.Count) {
+            string p = ZanGitApp.workspace.repoPaths[i];
+            if (!Directory.Exists(p) || GitRepository.Open(p) == null) { stale.Add(p); }
+            i = i + 1;
+        }
+        if (stale.Count == 0) {
+            string okMsg = "所有仓库目录均有效，无需清理";
+            ZanGitApp.SetStatus(okMsg, "All Valid");
+            Message.Info(ZanGitApp.ui.GetApp(), okMsg);
+            return;
+        }
+        ZanGitApp.ShowConfirmModal(
+            "清理已失效仓库",
+            "检测到 " + Convert.ToString(stale.Count) + " 个目录已不存在或不再是 Git 仓库，确定从工作区列表中移除吗？（不会删除本地文件）",
+            "一键清理",
+            true,
+            () => {
+                int k = 0;
+                while (k < stale.Count) { ZanGitApp.RemoveRepoCompletelyFromWorkspace(stale[k]); k = k + 1; }
+                ZanGitApp.workspace.Save();
+                ZanGitApp.RefreshRepoManagerListAsync(false);
+                string doneMsg = "已清理 " + Convert.ToString(stale.Count) + " 个失效仓库";
+                ZanGitApp.SetStatus(doneMsg, "Pruned");
+                Message.Success(ZanGitApp.ui.GetApp(), doneMsg);
+            }
+        );
     }
 
     static void OpenToolsMenu() {
@@ -473,14 +505,7 @@ public partial class ZanGitApp : Form {
                     "输入新的 HTTPS 或 SSH 远端仓库地址",
                     curUrl,
                     "保存地址",
-                    (string newUrl) => {
-                        GitRepository repo = GitRepository.Open(sess.repoPath);
-                        if (repo != null) {
-                            GitOpResult r = repo.SetRemoteUrl(remName, newUrl);
-                            ZanGitApp.RecordOpResult("remote-set-url", r);
-                            ZanGitApp.ReloadSessionAsync(sess);
-                        }
-                    }
+                    (string newUrl) => { ZanGitApp.RunRemoteConfigOpAsync(sess, "remote-set-url", remName, newUrl); }
                 );
             });
             menu.AddItem("重命名远端「" + remName + "」...", () => {
@@ -490,27 +515,13 @@ public partial class ZanGitApp : Form {
                     "输入新远端名称，例如 upstream",
                     remName,
                     "重命名",
-                    (string newName) => {
-                        GitRepository repo = GitRepository.Open(sess.repoPath);
-                        if (repo != null) {
-                            GitOpResult r = repo.RenameRemote(remName, newName);
-                            ZanGitApp.RecordOpResult("remote-rename", r);
-                            ZanGitApp.ReloadSessionAsync(sess);
-                        }
-                    }
+                    (string newName) => { ZanGitApp.RunRemoteConfigOpAsync(sess, "remote-rename", remName, newName); }
                 );
             });
             string swappedProto = GitAuthManager.ConvertUrlProtocol(curUrl);
             if (swappedProto != "" && swappedProto != curUrl) {
                 string swapLbl = GitAuthManager.IsHttpUrl(swappedProto) ? "一键切换此远端为 HTTPS 地址" : "一键切换此远端为 SSH 地址";
-                menu.AddItem(swapLbl, () => {
-                    GitRepository repo = GitRepository.Open(sess.repoPath);
-                    if (repo != null) {
-                        GitOpResult r = repo.SetRemoteUrl(remName, swappedProto);
-                        ZanGitApp.RecordOpResult("remote-swap-proto", r);
-                        ZanGitApp.ReloadSessionAsync(sess);
-                    }
-                });
+                menu.AddItem(swapLbl, () => { ZanGitApp.RunRemoteConfigOpAsync(sess, "remote-swap-proto", remName, swappedProto); });
             }
             menu.AddItem("全局认证与 SSL/SSH 证书管理...", () => {
                 ZanGitApp.ShowRepoConfigModal("", 5);
@@ -521,12 +532,7 @@ public partial class ZanGitApp : Form {
             menu.AddSeparator();
             menu.AddItem("删除远端「" + remName + "」...", () => {
                 ZanGitApp.ShowConfirmModal("删除远端配置", "确定从 .git/config 中删除远端「" + remName + "」及其本地远程跟踪引用吗？", "删除远端", true, () => {
-                    GitRepository repo = GitRepository.Open(sess.repoPath);
-                    if (repo != null) {
-                        GitOpResult r = repo.RemoveRemote(remName);
-                        ZanGitApp.RecordOpResult("remote-remove", r);
-                        ZanGitApp.ReloadSessionAsync(sess);
-                    }
+                    ZanGitApp.RunRemoteConfigOpAsync(sess, "remote-remove", remName, "");
                 });
             });
             ZanGitApp.ShowMenuAtPointer(menu);
@@ -902,6 +908,23 @@ public partial class ZanGitApp : Form {
         }, (GitOpResult res) => {
             ZanGitApp.busy = false;
             ZanGitApp.RecordOpResult("stash-" + op, res);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void RunRemoteConfigOpAsync(RepoTabSession sess, string op, string remName, string arg) {
+        if (sess == null || ZanGitApp.busy) { return; }
+        ZanGitApp.busy = true;
+        string repoPath = sess.repoPath;
+        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
+            if (op == "remote-rename") { return repo.RenameRemote(remName, arg); }
+            if (op == "remote-remove") { return repo.RemoveRemote(remName); }
+            return repo.SetRemoteUrl(remName, arg);
+        }, (GitOpResult r) => {
+            ZanGitApp.busy = false;
+            ZanGitApp.RecordOpResult(op, r);
             ZanGitApp.ReloadSessionAsync(sess);
         });
     }

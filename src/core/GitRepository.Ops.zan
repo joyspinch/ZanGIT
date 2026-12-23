@@ -16,6 +16,10 @@ namespace ZanGit.Core {
             this.index.Load();
             string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
             if (!File.Exists(fullPath)) {
+                GitIndexEntry curIe = null;
+                if (Directory.Exists(fullPath) && this.index.byPath.TryGetValue(clean, out curIe) && curIe != null && curIe.mode == 57344) {
+                    return new GitOpResult(true, "Skipped submodule gitlink: " + clean, curIe.oid);
+                }
                 bool removed = this.index.RemovePath(clean);
                 if (removed) {
                     this.index.Save();
@@ -50,7 +54,9 @@ namespace ZanGit.Core {
                 if (st.IsUnstaged()) {
                     string fullPath = GitPlatform.ToNativePath(this.workDir, st.path);
                     if (!File.Exists(fullPath)) {
-                        if (this.index.RemovePath(st.path)) {
+                        GitIndexEntry curIe = null;
+                        bool isSub = Directory.Exists(fullPath) && this.index.byPath.TryGetValue(st.path, out curIe) && curIe != null && curIe.mode == 57344;
+                        if (!isSub && this.index.RemovePath(st.path)) {
                             stagedCount = stagedCount + 1;
                         }
                     } else {
@@ -258,7 +264,7 @@ namespace ZanGit.Core {
             string refReason = (mergeParents.Count > 0 ? "commit (merge): " : (amend ? "commit (amend): " : "commit: ")) + GitRepository.FirstLine(message);
 
             if (this.headRefName != "") {
-                string refPath = Path.Combine(this.gitDir, this.headRefName);
+                string refPath = Path.Combine(this.commonDir, this.headRefName);
                 string refDir = Path.GetDirectoryName(refPath);
                 if (refDir != null && refDir != "") {
                     Directory.CreateDirectoryRecursive(refDir);
@@ -334,7 +340,7 @@ namespace ZanGit.Core {
             string sigLine = authorName + " <" + authorEmail + "> " + Convert.ToString(nowSec) + " " + GitRepository.FormatGitTimezone(nowSec);
 
             if (this.headRefName != "") {
-                string refPath = Path.Combine(this.gitDir, this.headRefName);
+                string refPath = Path.Combine(this.commonDir, this.headRefName);
                 File.WriteAllText(refPath, targetOid + "\n");
                 this.AppendReflog(this.headRefName, oldOid, targetOid, sigLine, "reset (" + mode + "): moving to " + GitOid.Short(targetOid));
             } else {
@@ -347,7 +353,8 @@ namespace ZanGit.Core {
         }
 
         private void AppendReflog(string refName, string oldOid, string newOid, string sigLine, string reason) {
-            string logPath = Path.Combine(Path.Combine(this.gitDir, "logs"), refName);
+            string logBase = (refName == "HEAD") ? this.gitDir : this.commonDir;
+            string logPath = Path.Combine(Path.Combine(logBase, "logs"), refName);
             string logDir = Path.GetDirectoryName(logPath);
             if (logDir != null && logDir != "") {
                 Directory.CreateDirectoryRecursive(logDir);
@@ -367,7 +374,7 @@ namespace ZanGit.Core {
             if (targetOid == "") {
                 return new GitOpResult(false, "Cannot create branch on unborn HEAD", "");
             }
-            string refPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "heads"), clean);
+            string refPath = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "refs"), "heads"), clean);
             if (File.Exists(refPath)) {
                 return new GitOpResult(false, "Branch already exists: " + clean, "");
             }
@@ -385,7 +392,7 @@ namespace ZanGit.Core {
             if (clean == this.currentBranch) {
                 return new GitOpResult(false, "Cannot delete currently checked-out branch: " + clean, "");
             }
-            string refPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "heads"), clean);
+            string refPath = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "refs"), "heads"), clean);
             if (!File.Exists(refPath)) {
                 return new GitOpResult(false, "Branch not found: " + clean, "");
             }
@@ -497,7 +504,7 @@ namespace ZanGit.Core {
             if (oid == "") {
                 return new GitOpResult(false, "未找到远端引用: " + clean, "");
             }
-            string localRefPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "heads"), localName);
+            string localRefPath = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "refs"), "heads"), localName);
             if (!File.Exists(localRefPath)) {
                 GitOpResult cr = this.CreateBranch(localName, oid);
                 if (!cr.ok) { return cr; }
@@ -514,7 +521,7 @@ namespace ZanGit.Core {
                 ? this.ResolveRef(targetRef)
                 : this.headOid;
             if (oid == "") { return new GitOpResult(false, "Target commit not found", ""); }
-            string tagPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "tags"), clean);
+            string tagPath = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "refs"), "tags"), clean);
             if (File.Exists(tagPath)) { return new GitOpResult(false, "Tag already exists: " + clean, ""); }
             string dir = Path.GetDirectoryName(tagPath);
             if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
@@ -525,7 +532,7 @@ namespace ZanGit.Core {
 
         public GitOpResult DeleteTag(string tagName) {
             string clean = tagName.Trim();
-            string tagPath = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "tags"), clean);
+            string tagPath = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "refs"), "tags"), clean);
             if (!File.Exists(tagPath)) {
                 return new GitOpResult(false, "Tag not found: " + clean, "");
             }
@@ -665,8 +672,8 @@ namespace ZanGit.Core {
                 }
                 i = i + 1;
             }
-            string oldRefsDir = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "remotes"), oldNm);
-            string newRefsDir = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "remotes"), newNm);
+            string oldRefsDir = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "refs"), "remotes"), oldNm);
+            string newRefsDir = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "refs"), "remotes"), newNm);
             if (Directory.Exists(oldRefsDir)) {
                 GitRepository.CopyDirRecursive(oldRefsDir, newRefsDir);
                 GitRepository.DeleteDirRecursive(oldRefsDir);
@@ -693,7 +700,7 @@ namespace ZanGit.Core {
                 }
                 i = i + 1;
             }
-            string refsDir = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "refs"), "remotes"), nm);
+            string refsDir = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "refs"), "remotes"), nm);
             if (Directory.Exists(refsDir)) {
                 GitRepository.DeleteDirRecursive(refsDir);
             }
@@ -738,7 +745,7 @@ namespace ZanGit.Core {
         }
 
         private void RewritePackedRemoteRefs(string oldRemote, string newRemote, bool deleteMode) {
-            string packedPath = Path.Combine(this.gitDir, "packed-refs");
+            string packedPath = Path.Combine(this.commonDir, "packed-refs");
             if (!File.Exists(packedPath)) { return; }
             string raw = File.ReadAllText(packedPath);
             if (raw == null || raw == "") { return; }
@@ -962,7 +969,7 @@ namespace ZanGit.Core {
         // SourceGit-parity Stash Management (pure-Zan log read + safe stash mutation)
         public List<GitStashItem> ListStashes() {
             List<GitStashItem> list = new List<GitStashItem>();
-            string stashLog = Path.Combine(Path.Combine(Path.Combine(this.gitDir, "logs"), "refs"), "stash");
+            string stashLog = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "logs"), "refs"), "stash");
             if (!File.Exists(stashLog)) { return list; }
             string content = File.ReadAllText(stashLog);
             if (content == null || content.Trim().Length == 0) { return list; }

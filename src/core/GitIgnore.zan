@@ -5,13 +5,15 @@ using System.Collections.Generic;
 namespace ZanGit.Core {
     public class GitIgnoreRule {
         public string pattern;
+        public string prefix;
         public bool negated;
         public bool dirOnly;
         public bool anchored;
         public bool hasSlash;
 
-        public GitIgnoreRule(string pat, bool neg, bool dir, bool anch, bool slash) {
+        public GitIgnoreRule(string pat, string pfx, bool neg, bool dir, bool anch, bool slash) {
             this.pattern = pat;
+            this.prefix = pfx;
             this.negated = neg;
             this.dirOnly = dir;
             this.anchored = anch;
@@ -19,7 +21,7 @@ namespace ZanGit.Core {
         }
     }
 
-    // Fast .gitignore and .git/info/exclude matcher.
+    // Fast .gitignore, nested .gitignore, global core.excludesfile and .git/info/exclude matcher.
     public class GitIgnore {
         private List<GitIgnoreRule> rules;
 
@@ -27,10 +29,23 @@ namespace ZanGit.Core {
             this.rules = new List<GitIgnoreRule>();
         }
 
+        public int RuleCount() { return this.rules.Count; }
+
+        public void TruncateRules(int count) {
+            while (this.rules.Count > count && this.rules.Count > 0) {
+                this.rules.RemoveAt(this.rules.Count - 1);
+            }
+        }
+
         public void LoadFile(string path) {
-            if (!File.Exists(path)) { return; }
+            this.LoadFileWithPrefix(path, "");
+        }
+
+        public void LoadFileWithPrefix(string path, string dirPrefix) {
+            if (path == null || path == "" || !File.Exists(path)) { return; }
             string content = File.ReadAllText(path);
             if (content == null || content.Length == 0) { return; }
+            string pfx = dirPrefix != null ? dirPrefix : "";
             List<string> lines = content.Split("\n");
             int i = 0;
             while (i < lines.Count) {
@@ -51,9 +66,13 @@ namespace ZanGit.Core {
                         anchored = true;
                         line = line.Substring(1);
                     }
+                    while (line.StartsWith("**/")) {
+                        line = line.Substring(3);
+                        anchored = false;
+                    }
                     if (line.Length > 0) {
                         bool hasSlash = line.IndexOf("/") >= 0;
-                        this.rules.Add(new GitIgnoreRule(line, neg, dirOnly, anchored, hasSlash));
+                        this.rules.Add(new GitIgnoreRule(line, pfx, neg, dirOnly, anchored, hasSlash));
                     }
                 }
                 i = i + 1;
@@ -76,11 +95,19 @@ namespace ZanGit.Core {
                     i = i + 1;
                     continue;
                 }
+                string checkPath = relPath;
+                if (r.prefix != "") {
+                    if (!relPath.StartsWith(r.prefix)) {
+                        i = i + 1;
+                        continue;
+                    }
+                    checkPath = relPath.Substring(r.prefix.Length);
+                }
                 bool matched = false;
                 if (r.anchored || r.hasSlash) {
-                    matched = GitIgnore.GlobMatch(r.pattern, relPath);
+                    matched = GitIgnore.GlobMatch(r.pattern, checkPath);
                 } else {
-                    matched = GitIgnore.GlobMatch(r.pattern, baseName) || GitIgnore.GlobMatch(r.pattern, relPath);
+                    matched = GitIgnore.GlobMatch(r.pattern, baseName) || GitIgnore.GlobMatch(r.pattern, checkPath);
                 }
                 if (matched) {
                     ignored = !r.negated;
