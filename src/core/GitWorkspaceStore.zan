@@ -352,14 +352,16 @@ namespace ZanGit.Core {
             this.loadCorrupted = false;
             string norm = GitWorkspaceStore.NormalizePersistedPath(repoPath);
             bool removed = false;
-            int i = 0;
-            while (i < this.repoPaths.Count) {
+            int i = this.repoPaths.Count - 1;
+            while (i >= 0) {
                 if (GitPlatform.PathsEqual(this.repoPaths[i], repoPath) || (norm != "" && GitPlatform.PathsEqual(this.repoPaths[i], norm))) {
                     this.repoPaths.RemoveAt(i);
                     removed = true;
-                    break;
                 }
-                i = i + 1;
+                i = i - 1;
+            }
+            if (GitPlatform.PathsEqual(this.activeRepoPath, repoPath) || (norm != "" && GitPlatform.PathsEqual(this.activeRepoPath, norm))) {
+                this.activeRepoPath = "";
             }
             this.RemoveOpenTabPath(norm != "" ? norm : repoPath);
             return removed;

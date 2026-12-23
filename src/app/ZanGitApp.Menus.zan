@@ -91,13 +91,7 @@ public partial class ZanGitApp : Form {
                     "从列表移除",
                     true,
                     () => {
-                        int k = 0;
-                        while (k < checkedPaths.Count) {
-                            ZanGitApp.RemoveRepoCompletelyFromWorkspace(checkedPaths[k]);
-                            k = k + 1;
-                        }
-                        ZanGitApp.workspace.Save();
-                        ZanGitApp.RefreshRepoManagerListAsync(false);
+                        ZanGitApp.RemoveReposFromWorkspaceAndRefreshUi(checkedPaths, "已从列表移除 " + Convert.ToString(checkedPaths.Count) + " 个仓库");
                     }
                 );
             });
@@ -127,10 +121,9 @@ public partial class ZanGitApp : Form {
         }
         menu.AddSeparator();
         menu.AddItem("从仓库列表移除（不删本地文件）", () => {
-            ZanGitApp.RemoveRepoCompletelyFromWorkspace(path);
-            ZanGitApp.workspace.Save();
-            ZanGitApp.RefreshRepoManagerListAsync(false);
-            ZanGitApp.SetStatus("已从列表移除: " + name, "Removed");
+            List<string> single = new List<string>();
+            single.Add(path);
+            ZanGitApp.RemoveReposFromWorkspaceAndRefreshUi(single, "已从列表移除: " + name);
         });
         App appSingle = ZanGitApp.ui.GetApp();
         menu.ShowAt(appSingle, ctxX > 0 ? ctxX : appSingle.mouseX, ctxY > 0 ? ctxY : appSingle.mouseY);
@@ -196,14 +189,11 @@ public partial class ZanGitApp : Form {
         menu.AddSeparator();
         menu.AddItem("关闭全部已打开的仓库标签页", () => { ZanGitApp.CloseAllRepoTabs(); });
         menu.AddItem("从列表移除已勾选仓库（不删本地文件）...", () => {
-            List<string> toRemove = new List<string>();
-            int i = 0;
-            while (i < ZanGitApp.allRepoItems.Count) {
-                if (ZanGitApp.allRepoItems[i].selected) { toRemove.Add(ZanGitApp.allRepoItems[i].path); }
-                i = i + 1;
-            }
+            List<string> toRemove = ZanGitApp.CollectCheckedRepoPaths();
             if (toRemove.Count == 0) {
-                ZanGitApp.SetStatus("请先勾选要从列表中移除的仓库", "None checked");
+                string tip = "请先勾选要从列表中移除的仓库";
+                ZanGitApp.SetStatus(tip, "None checked");
+                Message.Info(ZanGitApp.ui.GetApp(), tip);
                 return;
             }
             ZanGitApp.ShowConfirmModal(
@@ -212,13 +202,7 @@ public partial class ZanGitApp : Form {
                 "从列表移除",
                 true,
                 () => {
-                    int k = 0;
-                    while (k < toRemove.Count) {
-                        ZanGitApp.RemoveRepoCompletelyFromWorkspace(toRemove[k]);
-                        k = k + 1;
-                    }
-                    ZanGitApp.workspace.Save();
-                    ZanGitApp.RefreshRepoManagerListAsync(false);
+                    ZanGitApp.RemoveReposFromWorkspaceAndRefreshUi(toRemove, "已从列表移除 " + Convert.ToString(toRemove.Count) + " 个仓库");
                 }
             );
         });
@@ -244,6 +228,27 @@ public partial class ZanGitApp : Form {
         }
     }
 
+    static void RemoveReposFromWorkspaceAndRefreshUi(List<string> paths, string doneMsg) {
+        if (paths == null || paths.Count == 0) { return; }
+        int k = 0;
+        while (k < paths.Count) {
+            ZanGitApp.RemoveRepoCompletelyFromWorkspace(paths[k]);
+            k = k + 1;
+        }
+        ZanGitApp.workspace.Save();
+        ZanGitApp.RebuildFilteredRepos();
+        ZanGitApp.RebuildTopTabItems(ZanGitApp.activeTabIdx);
+        if (doneMsg != null && doneMsg != "") {
+            ZanGitApp.SetStatus(doneMsg, "Removed");
+            if (ZanGitApp.ui != null) {
+                Message.Success(ZanGitApp.ui.GetApp(), doneMsg);
+            }
+        }
+        if (ZanGitApp.ui != null) {
+            ZanGitApp.ui.GetApp().RequestRedraw();
+        }
+    }
+
     static void PruneMissingWorkspaceRepos() {
         List<string> stale = new List<string>();
         int i = 0;
@@ -264,13 +269,7 @@ public partial class ZanGitApp : Form {
             "一键清理",
             true,
             () => {
-                int k = 0;
-                while (k < stale.Count) { ZanGitApp.RemoveRepoCompletelyFromWorkspace(stale[k]); k = k + 1; }
-                ZanGitApp.workspace.Save();
-                ZanGitApp.RefreshRepoManagerListAsync(false);
-                string doneMsg = "已清理 " + Convert.ToString(stale.Count) + " 个失效仓库";
-                ZanGitApp.SetStatus(doneMsg, "Pruned");
-                Message.Success(ZanGitApp.ui.GetApp(), doneMsg);
+                ZanGitApp.RemoveReposFromWorkspaceAndRefreshUi(stale, "已清理 " + Convert.ToString(stale.Count) + " 个失效仓库");
             }
         );
     }

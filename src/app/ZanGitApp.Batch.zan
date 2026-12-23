@@ -540,17 +540,22 @@ public partial class ZanGitApp : Form {
             if (ZanGitApp.autoRefreshLoop != null) {
                 ZanGitApp.autoRefreshLoop.lastRefreshTick = BackendWindow.GetTickMs();
             }
+            List<RepoSummary> kept = new List<RepoSummary>();
             int si = 0;
             while (si < summaries.Count) {
-                summaries[si].isOpenTab = (ZanGitApp.FindOpenSession(summaries[si].path) != null);
-                RepoSummary live = ZanGitApp.FindRepoSummary(summaries[si].path);
-                if (live != null) {
-                    summaries[si].selected = live.selected;
-                    if (live.lastBatchStatus != "") { summaries[si].lastBatchStatus = live.lastBatchStatus; }
+                string sp = summaries[si].path;
+                if (ZanGitApp.workspace == null || ZanGitApp.workspace.FindMatchingRepoPath(sp) != "") {
+                    summaries[si].isOpenTab = (ZanGitApp.FindOpenSession(sp) != null);
+                    RepoSummary live = ZanGitApp.FindRepoSummary(sp);
+                    if (live != null) {
+                        summaries[si].selected = live.selected;
+                        if (live.lastBatchStatus != "") { summaries[si].lastBatchStatus = live.lastBatchStatus; }
+                    }
+                    kept.Add(summaries[si]);
                 }
                 si = si + 1;
             }
-            ZanGitApp.allRepoItems = summaries;
+            ZanGitApp.allRepoItems = kept;
             ZanGitApp.SyncImmediateWorkspacePlaceholders(false);
             ZanGitApp.RebuildFilteredRepos();
             ZanGitApp.RebuildTopTabItems(ZanGitApp.activeTabIdx);
@@ -680,6 +685,7 @@ public partial class ZanGitApp : Form {
     }
 
     static List<string> CollectCheckedRepoPaths() {
+        ZanGitApp.SyncGridSelectionToModel();
         List<string> checkedList = new List<string>();
         int i = 0;
         while (i < ZanGitApp.allRepoItems.Count) {
