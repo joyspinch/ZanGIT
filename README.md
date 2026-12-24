@@ -53,6 +53,13 @@ bash scripts/publish.sh all
 ## 验证
 
 ```bash
-python3 scripts/verify_compliance.py
+# 一键运行合规检查、工程治理门禁与全部 3 套核心单元测试（推荐）
+bash scripts/test.sh
+
+# 仅快速运行静态合规与工程治理门禁
+bash scripts/test.sh quick
+python3 scripts/check_governance.py
+
+# 运行纯 Zan 引擎与官方 git CLI 全功能对拍测试（含自签 TLS + PAT 认证链路）
 bash tests/verify_parity.sh
 ```

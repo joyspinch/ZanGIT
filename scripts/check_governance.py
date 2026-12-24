@@ -83,6 +83,8 @@ def check_portability_and_runtime_safety(errors: list[str]) -> None:
             errors.append(f"Non-atomic File.WriteAllText( in {rel}")
         if p.name not in ("GitPlatform.zan", "GitObjectStore.zan", "GitIndex.zan") and "File.WriteAllBytes(" in txt:
             errors.append(f"Non-atomic File.WriteAllBytes( in {rel}")
+        if p.name != "GitRepository.Ops.zan" and "File.AppendAllText(" in txt:
+            errors.append(f"Non-atomic File.AppendAllText( in {rel}")
 
 
 def check_build_publish_manifests(errors: list[str]) -> None:

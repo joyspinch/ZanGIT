@@ -155,8 +155,38 @@ namespace ZanGit.Core {
             if (keysOut == "") {
                 return new GitOpResult(false, "无法扫描主机 SSH 公钥 (" + cleanHost + "): " + pr.Text().Trim(), pr.Text());
             }
-            string prefix = (File.Exists(knownHosts) && FileInfo.GetLength(knownHosts) > 0L) ? "\n" : "";
-            File.AppendAllText(knownHosts, prefix + keysOut + "\n");
+            string existingText = File.Exists(knownHosts) ? File.ReadAllText(knownHosts) : "";
+            List<string> existingLines = existingText != "" ? GitDiffEngine.SplitLines(existingText) : new List<string>();
+            StringBuilder merged = new StringBuilder();
+            int ei = 0;
+            while (ei < existingLines.Count) {
+                string el = existingLines[ei];
+                if (el.Trim() != "") {
+                    merged.Append(el);
+                    merged.Append("\n");
+                }
+                ei = ei + 1;
+            }
+            List<string> newLines = GitDiffEngine.SplitLines(keysOut);
+            int ni = 0;
+            while (ni < newLines.Count) {
+                string nl = newLines[ni].Trim();
+                if (nl != "") {
+                    bool dup = false;
+                    int ci = 0;
+                    while (ci < existingLines.Count) {
+                        if (existingLines[ci].Trim() == nl) { dup = true; break; }
+                        ci = ci + 1;
+                    }
+                    if (!dup) {
+                        merged.Append(nl);
+                        merged.Append("\n");
+                    }
+                }
+                ni = ni + 1;
+            }
+            GitPlatform.WriteTextAtomic(knownHosts, merged.ToString(), false);
+            File.SetPermissions(knownHosts, 384);
             return new GitOpResult(true, "已将「" + cleanHost + "」SSH 主机指纹写入 ~/.ssh/known_hosts", keysOut);
         }
 
