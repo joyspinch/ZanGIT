@@ -36,7 +36,7 @@ jobs:
           assert file_ver == code_ver, f"Version mismatch: VERSION={file_ver} != AppVersion={code_ver}"
           PY
 
-      - name: Enforce 900-line ceiling on src/core/*.zan and src/app/*.zan
+      - name: Enforce 700-line ceiling on src/core/*.zan and src/app/*.zan
         run: |
           python3 - << 'PY'
           import pathlib, sys
@@ -44,13 +44,13 @@ jobs:
           for folder in ("src/core", "src/app"):
               for p in sorted(pathlib.Path(folder).glob("*.zan")):
                   lines = len(p.read_text(encoding="utf-8").splitlines())
-                  if lines > 900:
+                  if lines > 700:
                       bad.append((str(p), lines))
           if bad:
               for path, cnt in bad:
-                  print(f"FAIL: {path} has {cnt} lines (max 900)", file=sys.stderr)
+                  print(f"FAIL: {path} has {cnt} lines (max 700)", file=sys.stderr)
               sys.exit(1)
-          print("OK: All src/core/*.zan and src/app/*.zan files are <= 900 lines.")
+          print("OK: All src/core/*.zan and src/app/*.zan files are <= 700 lines.")
           PY
 
       - name: Enforce portability, Process.CaptureSafe and RunBusyOp invariants

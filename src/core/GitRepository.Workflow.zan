@@ -1,0 +1,291 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+
+namespace ZanGit.Core {
+    // Lock cleanup, .gitignore management, single-transaction batch path ops,
+    // merge/rebase/cherry-pick/revert, stash lifecycle, and soft undo.
+    public partial class GitRepository {
+        // Pure-Zan stale lock cleanup (index.lock / HEAD.lock left by crashed git or concurrent AI agents).
+        public GitOpResult CleanLockFiles() {
+            List<string> locks = GitResourceGuard.CheckLockFiles(this.gitDir);
+            int removed = 0;
+            int i = 0;
+            while (i < locks.Count) {
+                if (File.Exists(locks[i])) {
+                    File.Delete(locks[i]);
+                    removed = removed + 1;
+                }
+                i = i + 1;
+            }
+            string cntStr = Convert.ToString(removed);
+            return new GitOpResult(true, removed > 0 ? ("已清理 " + cntStr + " 个残留锁文件") : "无残留锁文件", cntStr);
+        }
+
+        // .gitignore management (Remotes CRUD & network sync live in GitRepository.Remote.zan).
+
+        public string GitIgnorePath() {
+            return Path.Combine(this.workDir, ".gitignore");
+        }
+
+        public string ReadGitIgnore() {
+            string p = this.GitIgnorePath();
+            if (!File.Exists(p)) { return ""; }
+            string raw = File.ReadAllText(p);
+            return raw != null ? raw.Replace("\r\n", "\n") : "";
+        }
+
+        public GitOpResult WriteGitIgnore(string content) {
+            string norm = content != null ? content.Replace("\r\n", "\n") : "";
+            if (norm != "" && !norm.EndsWith("\n")) { norm = norm + "\n"; }
+            GitPlatform.WriteTextAtomic(this.GitIgnorePath(), norm, false);
+            return new GitOpResult(true, "已保存 .gitignore 忽略规则", this.GitIgnorePath());
+        }
+
+        public GitOpResult AppendGitIgnoreRule(string rule) {
+            if (rule == null || rule.Trim() == "") {
+                return new GitOpResult(false, "忽略规则不能为空", "");
+            }
+            string clean = rule.Trim().Replace("\\", "/");
+            string existing = this.ReadGitIgnore();
+            List<string> lines = GitDiffEngine.SplitLines(existing);
+            int i = 0;
+            while (i < lines.Count) {
+                if (lines[i].Trim() == clean) {
+                    return new GitOpResult(true, "规则已存在于 .gitignore: " + clean, clean);
+                }
+                i = i + 1;
+            }
+            StringBuilder sb = new StringBuilder();
+            if (existing != "") {
+                sb.Append(existing);
+                if (!existing.EndsWith("\n")) { sb.Append("\n"); }
+            }
+            sb.Append(clean);
+            sb.Append("\n");
+            GitPlatform.WriteTextAtomic(this.GitIgnorePath(), sb.ToString(), false);
+            return new GitOpResult(true, "已加入 .gitignore: " + clean, clean);
+        }
+
+        // Single-transaction batch path Stage / Unstage / Discard (stages 1,000+ files or folders with 1 index write).
+        public GitOpResult StagePaths(List<string> relPaths) {
+            if (relPaths == null || relPaths.Count == 0) {
+                return new GitOpResult(false, "未选择要暂存的文件", "");
+            }
+            this.index.Load();
+            int count = 0;
+            int i = 0;
+            while (i < relPaths.Count) {
+                string clean = GitRepository.NormalizeRelPath(relPaths[i]);
+                if (clean != "") {
+                    string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
+                    if (!File.Exists(fullPath)) {
+                        if (this.index.RemovePath(clean)) { count = count + 1; }
+                    } else {
+                        byte[] content = File.ReadAllBytes(fullPath);
+                        string blobOid = this.store.WriteObject("blob", content);
+                        GitIndexEntry e = new GitIndexEntry();
+                        long mtime = FileInfo.GetLastWriteTime(fullPath);
+                        long ctime = FileInfo.GetCreationTime(fullPath);
+                        e.ctimeSec = ctime > 0L ? ctime : mtime;
+                        e.mtimeSec = mtime;
+                        e.mode = File.IsExecutable(fullPath) ? 33261 : 33188;
+                        e.fileSize = content.Length;
+                        e.oid = blobOid;
+                        e.path = clean;
+                        this.index.SetEntry(e);
+                        count = count + 1;
+                    }
+                }
+                i = i + 1;
+            }
+            if (count > 0) { this.index.Save(); }
+            return new GitOpResult(true, "已暂存 " + Convert.ToString(count) + " 个文件", "");
+        }
+
+        public GitOpResult UnstagePaths(List<string> relPaths) {
+            if (relPaths == null || relPaths.Count == 0) {
+                return new GitOpResult(false, "未选择要取消暂存的文件", "");
+            }
+            this.index.Load();
+            Dictionary<string, GitTreeEntry> hmap = this.GetHeadTreeMap();
+            int count = 0;
+            int i = 0;
+            while (i < relPaths.Count) {
+                string clean = GitRepository.NormalizeRelPath(relPaths[i]);
+                if (clean != "") {
+                    GitTreeEntry headEntry = null;
+                    hmap.TryGetValue(clean, out headEntry);
+                    if (headEntry != null) {
+                        GitIndexEntry e = new GitIndexEntry();
+                        e.path = clean;
+                        e.oid = headEntry.oid;
+                        e.mode = headEntry.mode == "100755" ? 33261 : 33188;
+                        byte[] blob = this.store.ReadBlobBytes(headEntry.oid);
+                        e.fileSize = blob.Length;
+                        this.index.SetEntry(e);
+                    } else {
+                        GitIndexEntry curIe = null;
+                        this.index.byPath.TryGetValue(clean, out curIe);
+                        string orig = this.FindStagedRenameSource(clean, curIe, hmap);
+                        this.index.RemovePath(clean);
+                        if (orig != "") {
+                            GitTreeEntry origHe = null;
+                            if (hmap.TryGetValue(orig, out origHe) && origHe != null) {
+                                GitIndexEntry oe = new GitIndexEntry();
+                                oe.path = orig;
+                                oe.oid = origHe.oid;
+                                oe.mode = origHe.mode == "100755" ? 33261 : 33188;
+                                oe.fileSize = this.store.ReadBlobBytes(origHe.oid).Length;
+                                this.index.SetEntry(oe);
+                            }
+                        }
+                    }
+                    count = count + 1;
+                }
+                i = i + 1;
+            }
+            if (count > 0) { this.index.Save(); }
+            return new GitOpResult(true, "已取消暂存 " + Convert.ToString(count) + " 个文件", "");
+        }
+
+        public GitOpResult DiscardPaths(List<string> relPaths) {
+            if (relPaths == null || relPaths.Count == 0) {
+                return new GitOpResult(false, "未选择要丢弃的文件", "");
+            }
+            int count = 0;
+            int i = 0;
+            while (i < relPaths.Count) {
+                GitOpResult r = this.DiscardWorktreeFile(relPaths[i]);
+                if (r.ok) { count = count + 1; }
+                i = i + 1;
+            }
+            return new GitOpResult(true, "已丢弃 " + Convert.ToString(count) + " 个文件的修改", "");
+        }
+
+        // SourceGit-parity Merge / Rebase / Cherry-Pick / Revert
+        public GitOpResult MergeBranch(string branchName) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("merge"); args.Add("--no-edit"); args.Add(branchName.Trim());
+            return this.RunGitHelper(args, "Merged " + branchName.Trim(), "Merge failed");
+        }
+
+        public GitOpResult RebaseBranch(string branchName) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("rebase"); args.Add(branchName.Trim());
+            return this.RunGitHelper(args, "Rebased onto " + branchName.Trim(), "Rebase failed");
+        }
+
+        public GitOpResult CherryPick(string commitOid) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("cherry-pick"); args.Add(commitOid.Trim());
+            return this.RunGitHelper(args, "Cherry-picked " + GitOid.Short(commitOid), "Cherry-pick failed");
+        }
+
+        public GitOpResult RevertCommit(string commitOid) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("revert"); args.Add("--no-edit"); args.Add(commitOid.Trim());
+            return this.RunGitHelper(args, "Reverted " + GitOid.Short(commitOid), "Revert failed");
+        }
+
+        // SourceGit-parity Stash Management (pure-Zan log read + safe stash mutation)
+        public List<GitStashItem> ListStashes() {
+            List<GitStashItem> list = new List<GitStashItem>();
+            string stashLog = Path.Combine(Path.Combine(Path.Combine(this.commonDir, "logs"), "refs"), "stash");
+            if (!File.Exists(stashLog)) { return list; }
+            string content = File.ReadAllText(stashLog);
+            if (content == null || content.Trim().Length == 0) { return list; }
+            List<string> lines = content.Split("\n");
+            // Stash reflog is oldest-first; stash@{0} is the last non-empty line.
+            List<string> valid = new List<string>();
+            int i = 0;
+            while (i < lines.Count) {
+                string ln = lines[i].Trim();
+                if (ln.Length > 82) { valid.Add(ln); }
+                i = i + 1;
+            }
+            int idx = 0;
+            int k = valid.Count - 1;
+            while (k >= 0) {
+                string ln = valid[k];
+                string newOid = ln.Substring(41, 40);
+                int tab = ln.IndexOf("\t");
+                string msg = tab >= 0 ? ln.Substring(tab + 1).Trim() : "WIP stash";
+                list.Add(new GitStashItem(idx, newOid, msg));
+                idx = idx + 1;
+                k = k - 1;
+            }
+            return list;
+        }
+
+        public GitOpResult StashPush(string message, bool includeUntracked) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("stash"); args.Add("push");
+            if (includeUntracked) { args.Add("-u"); }
+            if (message != null && message.Trim().Length > 0) {
+                args.Add("-m");
+                args.Add(message.Trim());
+            }
+            return this.RunGitHelper(args, "已创建储藏 Stash", "创建储藏失败");
+        }
+
+        public GitOpResult StashApply(int idx) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("stash"); args.Add("apply"); args.Add("stash@{" + Convert.ToString(idx) + "}");
+            return this.RunGitHelper(args, "已应用 stash@{" + Convert.ToString(idx) + "}", "应用储藏失败");
+        }
+
+        public GitOpResult StashPop(int idx) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("stash"); args.Add("pop"); args.Add("stash@{" + Convert.ToString(idx) + "}");
+            return this.RunGitHelper(args, "已弹出 stash@{" + Convert.ToString(idx) + "}", "弹出储藏失败");
+        }
+
+        public GitOpResult StashDrop(int idx) {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("stash"); args.Add("drop"); args.Add("stash@{" + Convert.ToString(idx) + "}");
+            return this.RunGitHelper(args, "已删除 stash@{" + Convert.ToString(idx) + "}", "删除储藏失败");
+        }
+
+        public GitOpResult StashClear() {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("stash"); args.Add("clear");
+            return this.RunGitHelper(args, "已清空全部储藏", "清空储藏失败");
+        }
+
+        public List<GitDiffFile> GetStashDiff(string stashOid) {
+            return this.GetCommitDiff(stashOid);
+        }
+
+        // Pure-Zan One-Click Undo Last Commit (git reset --soft HEAD~1): keeps changes staged and returns undone message.
+        public GitOpResult UndoLastCommitSoft(out string undoneMsg) {
+            undoneMsg = "";
+            this.RefreshMetadata();
+            if (this.headOid == "") {
+                return new GitOpResult(false, "当前分支尚无提交可撤回", "");
+            }
+            GitCommit hc = this.store.ParseCommit(this.headOid);
+            if (hc == null) {
+                return new GitOpResult(false, "无法解析当前 HEAD 提交", "");
+            }
+            string rawMsg = (hc.fullMessage != null && hc.fullMessage.Trim() != "") ? hc.fullMessage.Trim() : hc.summary;
+            undoneMsg = rawMsg;
+            if (hc.parents.Count == 0) {
+                return new GitOpResult(false, "根提交（首次提交）无法通过 reset --soft HEAD~1 撤回", "");
+            }
+            GitOpResult rr = this.ResetTo(hc.parents[0], "soft");
+            if (!rr.ok) { return rr; }
+            return new GitOpResult(true, "已撤回提交 " + GitOid.Short(hc.oid) + "，改动已保留在暂存区", hc.oid);
+        }
+    }
+}

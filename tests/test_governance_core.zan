@@ -359,6 +359,48 @@ class TestGovernanceCore {
         try { Directory.DeleteRecursive(repoDir); } catch (Exception) { }
     }
 
+    static void TestWorktreeDiffConfigAndBatchPaths() {
+        string repoDir = "/tmp/zangit_gov_diffcfg_" + Convert.ToString(Environment.ProcessId);
+        if (Directory.Exists(repoDir)) { Directory.DeleteRecursive(repoDir); }
+        GitRepository repo = GitRepository.Init(repoDir);
+        TestGovernanceCore.Assert(repo != null, "Init diff/config test repo");
+        if (repo == null) { return; }
+
+        repo.SetLocalConfig("user", "", "name", "Diff Tester");
+        repo.SetLocalConfig("user", "", "email", "diff@zangit.local");
+        TestGovernanceCore.Assert(repo.GetLocalConfig("user", "", "name") == "Diff Tester", "GetLocalConfig user.name");
+        TestGovernanceCore.Assert(repo.GetConfigValue("user", "email") == "diff@zangit.local", "GetConfigValue effective email");
+
+        File.WriteAllText(Path.Combine(repoDir, "f1.txt"), "alpha\nbeta\n");
+        File.WriteAllText(Path.Combine(repoDir, "f2.txt"), "one\ntwo\n");
+        List<string> paths = new List<string>();
+        paths.Add("f1.txt");
+        paths.Add("f2.txt");
+        TestGovernanceCore.Assert(repo.StagePaths(paths).ok, "StagePaths multi-file ok");
+        TestGovernanceCore.Assert(repo.Commit("init two files", false).ok, "Commit two files ok");
+
+        // Modify both files: stage f1.txt, leave f2.txt unstaged, verify GetWorktreeDiff(staged/unstaged)
+        File.WriteAllText(Path.Combine(repoDir, "f1.txt"), "alpha\nbeta-staged\n");
+        File.WriteAllText(Path.Combine(repoDir, "f2.txt"), "one\ntwo-unstaged\n");
+        List<string> onlyF1 = new List<string>();
+        onlyF1.Add("f1.txt");
+        TestGovernanceCore.Assert(repo.StagePaths(onlyF1).ok, "StagePaths f1 ok");
+
+        GitDiffFile stagedDiff = repo.GetWorktreeDiff("f1.txt", true);
+        TestGovernanceCore.Assert(stagedDiff.status == "M" && stagedDiff.added == 1 && stagedDiff.deleted == 1, "GetWorktreeDiff staged M +1/-1");
+        GitDiffFile unstagedDiff = repo.GetWorktreeDiff("f2.txt", false);
+        TestGovernanceCore.Assert(unstagedDiff.status == "M" && unstagedDiff.added == 1 && unstagedDiff.deleted == 1, "GetWorktreeDiff unstaged M +1/-1");
+
+        // UnstagePaths + DiscardPaths restore clean working tree
+        TestGovernanceCore.Assert(repo.UnstagePaths(onlyF1).ok, "UnstagePaths f1 ok");
+        TestGovernanceCore.Assert(repo.DiscardPaths(paths).ok, "DiscardPaths restores both files");
+        TestGovernanceCore.Assert(File.ReadAllText(Path.Combine(repoDir, "f1.txt")) == "alpha\nbeta\n", "DiscardPaths restored f1.txt");
+        TestGovernanceCore.Assert(File.ReadAllText(Path.Combine(repoDir, "f2.txt")) == "one\ntwo\n", "DiscardPaths restored f2.txt");
+        TestGovernanceCore.Assert(repo.GetStatus().Count == 0, "Repo clean after UnstagePaths + DiscardPaths");
+
+        try { Directory.DeleteRecursive(repoDir); } catch (Exception) { }
+    }
+
     static int Main() {
         TestGovernanceCore.TestUpdateSemverAndJson();
         TestGovernanceCore.TestUndoAndSmartCheckout();
@@ -369,6 +411,7 @@ class TestGovernanceCore {
         TestGovernanceCore.TestAtomicBinaryWrites();
         TestGovernanceCore.TestAuthDiagnosisAndRemoteCrud();
         TestGovernanceCore.TestIgnoreBranchAndTagLifecycle();
+        TestGovernanceCore.TestWorktreeDiffConfigAndBatchPaths();
         if (TestGovernanceCore.failures > 0) {
             Console.WriteLine("GOVERNANCE CORE TESTS FAILED: " + Convert.ToString(TestGovernanceCore.failures));
             return 1;
