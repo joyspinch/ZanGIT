@@ -90,31 +90,50 @@ CORE_SRCS=(
 
 TARGET="${1:-gui}"
 
-if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
-  echo "[build] Compiling ZanGIT GUI..."
+GUI_APP_SRCS=(
+  "$ROOT/src/app/GitFileTreeBuilder.zan"
+  "$ROOT/src/app/ZanGitRows.zan"
+  "$ROOT/src/app/ZanGitApp.Models.zan"
+  "$ROOT/src/app/ZanGitApp.zan"
+  "$ROOT/src/app/ZanGitApp.Session.zan"
+  "$ROOT/src/app/ZanGitApp.RepoOps.zan"
+  "$ROOT/src/app/ZanGitApp.HunkOps.zan"
+  "$ROOT/src/app/ZanGitApp.RepoGrid.zan"
+  "$ROOT/src/app/ZanGitApp.Batch.zan"
+  "$ROOT/src/app/ZanGitApp.AutoFetch.zan"
+  "$ROOT/src/app/ZanGitApp.QuickUx.zan"
+  "$ROOT/src/app/ZanGitApp.Update.zan"
+  "$ROOT/src/app/ZanGitApp.Menus.zan"
+  "$ROOT/src/app/ZanGitApp.RepoActions.zan"
+  "$ROOT/src/app/ZanGitApp.Modals.zan"
+  "$ROOT/src/app/ZanGitApp.Inspectors.zan"
+  "$ROOT/src/app/ZanGitApp.AdvancedModals.zan"
+  "$ROOT/src/app/ZanGitApp.ConfigModal.zan"
+  "$ROOT/src/app/ZanGitApp.ConfigPanes.zan"
+  "$ROOT/src/app/ZanGitApp.AuthModal.zan"
+  "$ROOT/src/app/ZanGitApp.AuthRecovery.zan"
+)
+
+if [[ "$TARGET" == "gui" || "$TARGET" == "release" || "$TARGET" == "all" ]]; then
+  echo "[build] Compiling ZanGIT GUI (release -Oz whole-program stripped)..."
   "$ZANC" \
     "${CORE_SRCS[@]}" \
-    "$ROOT/src/app/GitFileTreeBuilder.zan" \
-    "$ROOT/src/app/ZanGitRows.zan" \
-    "$ROOT/src/app/ZanGitApp.Models.zan" \
-    "$ROOT/src/app/ZanGitApp.zan" \
-    "$ROOT/src/app/ZanGitApp.Session.zan" \
-    "$ROOT/src/app/ZanGitApp.RepoOps.zan" \
-    "$ROOT/src/app/ZanGitApp.HunkOps.zan" \
-    "$ROOT/src/app/ZanGitApp.RepoGrid.zan" \
-    "$ROOT/src/app/ZanGitApp.Batch.zan" \
-    "$ROOT/src/app/ZanGitApp.AutoFetch.zan" \
-    "$ROOT/src/app/ZanGitApp.QuickUx.zan" \
-    "$ROOT/src/app/ZanGitApp.Update.zan" \
-    "$ROOT/src/app/ZanGitApp.Menus.zan" \
-    "$ROOT/src/app/ZanGitApp.RepoActions.zan" \
-    "$ROOT/src/app/ZanGitApp.Modals.zan" \
-    "$ROOT/src/app/ZanGitApp.Inspectors.zan" \
-    "$ROOT/src/app/ZanGitApp.AdvancedModals.zan" \
-    "$ROOT/src/app/ZanGitApp.ConfigModal.zan" \
-    "$ROOT/src/app/ZanGitApp.ConfigPanes.zan" \
-    "$ROOT/src/app/ZanGitApp.AuthModal.zan" \
-    "$ROOT/src/app/ZanGitApp.AuthRecovery.zan" \
+    "${GUI_APP_SRCS[@]}" \
+    --entry "$ROOT/src/app/ZanGitApp.zan" \
+    --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
+    --auto-stdlib \
+    ${PKG_ARGS[@]+"${PKG_ARGS[@]}"} \
+    -Oz \
+    --codegen-units 1 \
+    --runtime-from-source \
+    --strip \
+    -o "$ROOT/build/ZanGIT"
+  echo "[build] Built $ROOT/build/ZanGIT"
+elif [[ "$TARGET" == "dev" || "$TARGET" == "debug" ]]; then
+  echo "[build] Compiling ZanGIT GUI (dev -O2 + ZANGIT_UI_TEST)..."
+  "$ZANC" \
+    "${CORE_SRCS[@]}" \
+    "${GUI_APP_SRCS[@]}" \
     --entry "$ROOT/src/app/ZanGitApp.zan" \
     --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
     -D ZANGIT_UI_TEST \
@@ -124,6 +143,6 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
     -o "$ROOT/build/ZanGIT"
   echo "[build] Built $ROOT/build/ZanGIT"
 else
-  echo "Usage: bash scripts/build.sh [gui|all]" >&2
+  echo "Usage: bash scripts/build.sh [gui|release|dev|all]" >&2
   exit 1
 fi
