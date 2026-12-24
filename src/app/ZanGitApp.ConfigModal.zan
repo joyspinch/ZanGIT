@@ -18,50 +18,6 @@ public partial class ZanGitApp : Form {
     //   Pane 3: 全局配置 (~/.gitconfig: global identity, init.defaultBranch, pull.rebase, core.autocrlf, quotepath, proxy)
     //   Pane 4: 状态颜色 (Customizable M/A/D/?/R/U file status colors via native ColorPicker + live preview + reset)
 
-    private static ColorPicker BuildStatusColorRow(
-        Flex host,
-        App app,
-        string pickerName,
-        string titleText,
-        string sampleText,
-        string initHex,
-        string fallbackHex,
-        out Label outSample
-    ) {
-        Flex row = Flex.Row();
-        row.AddClass("zgit-modal-row");
-
-        Label titleLbl = new Label(titleText);
-        titleLbl.AddClass("zgit-title strong shrink-0");
-        titleLbl.Prefer(148, 0);
-        row.Add(titleLbl);
-
-        string normHex = GitWorkspaceStore.NormalizeHexColor(initHex, fallbackHex);
-        Label sampleLbl = new Label(sampleText);
-        sampleLbl.AddClass("zgit-title flex-1");
-        sampleLbl.Grow();
-        sampleLbl.SetProp("style", "color: " + normHex + ";");
-        row.Add(sampleLbl);
-
-        int initArgb = GitWorkspaceStore.ParseHexArgb(normHex, (255 << 24) | (128 << 16) | (128 << 8) | 128);
-        ColorPicker picker = new ColorPicker(initArgb);
-        picker.name = pickerName;
-        picker.AddClass("small shrink-0");
-        picker.SetShowAlpha(false);
-        picker.SetModeName("hex");
-        picker.Prefer(132, 0);
-        picker.Change.Add(() => {
-            string nextHex = GitWorkspaceStore.FormatHexRgb(picker.CurrentRgb());
-            sampleLbl.SetProp("style", "color: " + nextHex + ";");
-            app.RequestRedraw();
-        });
-        row.Add(picker);
-
-        host.Add(row);
-        outSample = sampleLbl;
-        return picker;
-    }
-
     static void ShowRepoConfigModal(string targetRepoPath, int initialPane) {
         App app = ZanGitApp.ui.GetApp();
         GitRepository repo = (targetRepoPath != null && targetRepoPath != "")
@@ -264,312 +220,11 @@ public partial class ZanGitApp : Form {
         }
 
         // =========================================================================
-        // PANE 1: Remotes Manager (Pure-Zan Remotes CRUD)
+        // PANE 1 & 2: Remotes Manager & .gitignore Editor (Extracted to ConfigPanes)
         // =========================================================================
-        Flex remPane = Flex.Column();
-        remPane.AddClass("zgit-modal-col flex-1");
-        remPane.Grow();
-
-        List<GitRemoteInfo> remItems = hasRepo ? repo.GetRemotes() : new List<GitRemoteInfo>();
-        ListView<GitRemoteInfo> remLv = null;
-        Input remNameInp = null;
-        Input remUrlInp = null;
-        Label remStatusLbl = null;
-
-        if (hasRepo) {
-            Label remTip = new Label("纯 Zan 零子进程管理 .git/config 远端配置（点击列表项可自动填入下方编辑框）");
-            remTip.AddClass("zgit-sub");
-            remPane.Add(remTip);
-
-            Panel remBox = Panel.Column();
-            remBox.AddClass("zgit-modal-list-box flex-1");
-            remBox.Grow();
-
-            remLv = new ListView<GitRemoteInfo>(RemoteConfigRow.Of);
-            remLv.Class = "zgit-list flex-1 flat";
-            remLv.Grow();
-            remLv.WithFixedRowHeight(34);
-            remLv.EmptyText("当前仓库尚未配置任何远端（在下方输入 origin 与远端地址后点击「新增远端」）");
-            remLv.Bind(remItems);
-            remBox.Add(remLv);
-            remPane.Add(remBox);
-
-            Flex editRow = Flex.Row();
-            editRow.AddClass("zgit-modal-row");
-            remNameInp = new Input("远端名，如 origin");
-            remNameInp.name = "InpRemoteName";
-            remNameInp.AddClass("small shrink-0");
-            remNameInp.Prefer(140, 0);
-            remNameInp.Clearable = true;
-
-            remUrlInp = new Input("输入远端 Git 仓库地址（HTTPS 或 SSH 格式）");
-            remUrlInp.name = "InpRemoteUrl";
-            remUrlInp.AddClass("small flex-1");
-            remUrlInp.Grow();
-            remUrlInp.Clearable = true;
-
-            if (remItems.Count > 0) {
-                remNameInp.SetText(remItems[0].name);
-                remUrlInp.SetText(remItems[0].url);
-                remLv.SetSelectedProp(0);
-            }
-
-            editRow.Add(remNameInp);
-            editRow.Add(remUrlInp);
-            remPane.Add(editRow);
-
-            remLv.OnSelect(() => {
-                int idx = remLv.SelectedIndex();
-                if (idx >= 0 && idx < remItems.Count) {
-                    remNameInp.SetText(remItems[idx].name);
-                    remUrlInp.SetText(remItems[idx].url);
-                }
-            });
-
-            remStatusLbl = new Label("共 " + Convert.ToString(remItems.Count) + " 个远端仓库");
-            remStatusLbl.AddClass("zgit-sub");
-
-            Action reloadRemotesInModal = () => {
-                GitRepository fresh = GitRepository.Open(canonicalPath);
-                if (fresh != null) {
-                    remItems = fresh.GetRemotes();
-                    remLv.Bind(remItems);
-                    if (remItems.Count > 0) { remLv.SetSelectedProp(0); }
-                }
-                RepoTabSession openSess = ZanGitApp.FindOpenSession(canonicalPath);
-                if (openSess != null) { ZanGitApp.ReloadSessionAsync(openSess); }
-                ZanGitApp.RefreshRepoManagerListAsync(false);
-            };
-
-            Flex actRow = Flex.Row();
-            actRow.AddClass("zgit-modal-row");
-
-            Button btnAddRem = new Button("新增远端");
-            btnAddRem.name = "BtnRemoteAdd";
-            btnAddRem.AddClass("small primary shrink-0");
-            btnAddRem.Click.Add(() => {
-                GitRepository r0 = GitRepository.Open(canonicalPath);
-                if (r0 == null) { return; }
-                string nm = remNameInp.GetText().Trim();
-                if (nm == "") { nm = "origin"; remNameInp.SetText(nm); }
-                GitOpResult res = r0.AddRemote(nm, remUrlInp.GetText().Trim());
-                string msg = res.message;
-                remStatusLbl.Text = msg;
-                if (res.ok) { reloadRemotesInModal(); }
-                app.RequestRedraw();
-            });
-            actRow.Add(btnAddRem);
-
-            Button btnSaveUrl = new Button("更新 URL");
-            btnSaveUrl.name = "BtnRemoteSaveUrl";
-            btnSaveUrl.AddClass("small shrink-0");
-            btnSaveUrl.Click.Add(() => {
-                GitRepository r0 = GitRepository.Open(canonicalPath);
-                if (r0 == null) { return; }
-                string targetNm = remNameInp.GetText().Trim();
-                int selIdx = remLv.SelectedIndex();
-                if (targetNm == "" && selIdx >= 0 && selIdx < remItems.Count) {
-                    targetNm = remItems[selIdx].name;
-                }
-                GitOpResult res = r0.SetRemoteUrl(targetNm, remUrlInp.GetText().Trim());
-                string msg = res.message;
-                remStatusLbl.Text = msg;
-                if (res.ok) { reloadRemotesInModal(); }
-                app.RequestRedraw();
-            });
-            actRow.Add(btnSaveUrl);
-
-            Button btnRenRem = new Button("重命名选中");
-            btnRenRem.name = "BtnRemoteRename";
-            btnRenRem.AddClass("small ghost shrink-0");
-            btnRenRem.Click.Add(() => {
-                int selIdx = remLv.SelectedIndex();
-                if (selIdx < 0 || selIdx >= remItems.Count) {
-                    remStatusLbl.Text = "请先在列表中点击选中要重命名的远端";
-                    app.RequestRedraw();
-                    return;
-                }
-                string oldNm = remItems[selIdx].name;
-                string newNm = remNameInp.GetText().Trim();
-                GitRepository r0 = GitRepository.Open(canonicalPath);
-                if (r0 == null) { return; }
-                GitOpResult res = r0.RenameRemote(oldNm, newNm);
-                string msg = res.message;
-                remStatusLbl.Text = msg;
-                if (res.ok) { reloadRemotesInModal(); }
-                app.RequestRedraw();
-            });
-            actRow.Add(btnRenRem);
-
-            Button btnDelRem = new Button("删除选中");
-            btnDelRem.name = "BtnRemoteDelete";
-            btnDelRem.AddClass("small ghost shrink-0");
-            btnDelRem.Click.Add(() => {
-                int selIdx = remLv.SelectedIndex();
-                string targetNm = (selIdx >= 0 && selIdx < remItems.Count) ? remItems[selIdx].name : remNameInp.GetText().Trim();
-                if (targetNm == "") {
-                    remStatusLbl.Text = "请先选择要删除的远端";
-                    app.RequestRedraw();
-                    return;
-                }
-                GitRepository r0 = GitRepository.Open(canonicalPath);
-                if (r0 == null) { return; }
-                GitOpResult res = r0.RemoveRemote(targetNm);
-                string msg = res.message;
-                remStatusLbl.Text = msg;
-                if (res.ok) {
-                    remNameInp.SetText("");
-                    remUrlInp.SetText("");
-                    reloadRemotesInModal();
-                }
-                app.RequestRedraw();
-            });
-            actRow.Add(btnDelRem);
-
-            Button btnProtoSwap = new Button("HTTPS↔SSH");
-            btnProtoSwap.AddClass("small ghost shrink-0");
-            btnProtoSwap.Tip = "在 HTTPS 与 SSH 远端地址格式之间一键互转并保存";
-            btnProtoSwap.Click.Add(() => {
-                string curU = remUrlInp.GetText().Trim();
-                string swapped = GitAuthManager.ConvertUrlProtocol(curU);
-                if (swapped == "" || swapped == curU) {
-                    remStatusLbl.Text = "当前地址无法自动转换协议: " + curU;
-                    app.RequestRedraw();
-                    return;
-                }
-                remUrlInp.SetText(swapped);
-                string targetNm = remNameInp.GetText().Trim();
-                int selIdx = remLv.SelectedIndex();
-                if (targetNm == "" && selIdx >= 0 && selIdx < remItems.Count) { targetNm = remItems[selIdx].name; }
-                GitRepository r0 = GitRepository.Open(canonicalPath);
-                if (r0 != null && targetNm != "" && r0.HasRemote(targetNm)) {
-                    GitOpResult res = r0.SetRemoteUrl(targetNm, swapped);
-                    remStatusLbl.Text = res.message;
-                    if (res.ok) { reloadRemotesInModal(); }
-                } else {
-                    remStatusLbl.Text = "已转换为: " + swapped + "（点击「新增远端」或「更新 URL」保存）";
-                }
-                app.RequestRedraw();
-            });
-            actRow.Add(btnProtoSwap);
-
-            Button btnTestRem = new Button("测试连接");
-            btnTestRem.name = "BtnRemoteTestConn";
-            btnTestRem.AddClass("small ghost shrink-0");
-            btnTestRem.Tip = "检测远端连接、PAT 授权与 SSL/SSH 证书是否通畅";
-            btnTestRem.Click.Add(() => {
-                int selIdx = remLv.SelectedIndex();
-                string targetNm = (selIdx >= 0 && selIdx < remItems.Count) ? remItems[selIdx].name : remNameInp.GetText().Trim();
-                string testUrl = remUrlInp.GetText().Trim();
-                if (testUrl == "" && targetNm != "") {
-                    GitRepository r0 = GitRepository.Open(canonicalPath);
-                    if (r0 != null) { testUrl = r0.RemoteUrlForName(targetNm); }
-                }
-                if (testUrl == "" && targetNm == "") {
-                    remStatusLbl.Text = "请先输入或选择要测试的远端地址";
-                    app.RequestRedraw();
-                    return;
-                }
-                btnTestRem.Disabled.Set(true);
-                btnTestRem.SetText("测试中...");
-                remStatusLbl.Text = "正在测试远端连接与证书授权...";
-                app.RequestRedraw();
-                string probeTarget = testUrl != "" ? testUrl : targetNm;
-                ZanGitApp.RunSafeBg<GitOpResult>("remote-test", (CancellationToken ct) => {
-                    GitAuthManager am = GitAuthManager.Load();
-                    return am.TestRemoteConnection(canonicalPath, probeTarget);
-                }, (GitOpResult tr) => {
-                    btnTestRem.Disabled.Set(false);
-                    btnTestRem.SetText("测试连接");
-                    remStatusLbl.Text = tr.message;
-                    app.RequestRedraw();
-                    if (!tr.ok) {
-                        dlg.Hide();
-                        bool handled = ZanGitApp.TryHandleRemoteAuthFailure("remote-test", canonicalPath, targetNm, testUrl, tr, () => {
-                            ZanGitApp.RunRemoteTargetForRepoAsync(canonicalPath, "fetch", targetNm);
-                        }, null);
-                        if (!handled) { ZanGitApp.RecordOpResult("remote-test", tr); }
-                    }
-                }, (string err) => {
-                    btnTestRem.Disabled.Set(false);
-                    btnTestRem.SetText("测试连接");
-                    remStatusLbl.Text = "连接测试异常: " + err;
-                    app.RequestRedraw();
-                });
-            });
-            actRow.Add(btnTestRem);
-
-            Button btnFetchRem = new Button("立即抓取");
-            btnFetchRem.AddClass("small ghost shrink-0");
-            btnFetchRem.Click.Add(() => {
-                int selIdx = remLv.SelectedIndex();
-                string targetNm = (selIdx >= 0 && selIdx < remItems.Count) ? remItems[selIdx].name : remNameInp.GetText().Trim();
-                if (targetNm != "") {
-                    dlg.Hide();
-                    ZanGitApp.RunRemoteTargetForRepoAsync(canonicalPath, "fetch", targetNm);
-                }
-            });
-            actRow.Add(btnFetchRem);
-
-            remPane.Add(actRow);
-            remPane.Add(remStatusLbl);
-        }
-
-        // =========================================================================
-        // PANE 2: .gitignore Rules Editor
-        // =========================================================================
-        Flex ignPane = Flex.Column();
-        ignPane.AddClass("zgit-modal-col flex-1");
-        ignPane.Grow();
-
-        TextArea ignArea = null;
-        string origIgnoreText = "";
-
-        if (hasRepo) {
-            origIgnoreText = repo.ReadGitIgnore();
-            Flex presetRow = Flex.Row();
-            presetRow.AddClass("zgit-modal-row");
-            Label ignLbl = new Label("快捷追加常用跨平台忽略模板:");
-            ignLbl.AddClass("zgit-sub flex-1");
-            ignLbl.Grow();
-            presetRow.Add(ignLbl);
-
-            ignArea = new TextArea("每行一条 Git 忽略规则，如:\nbuild/\n*.log\n.DS_Store\nThumbs.db");
-            ignArea.name = "AreaGitIgnore";
-            ignArea.Class = "zgit-textarea flex-1 small";
-            ignArea.Grow();
-            ignArea.SetText(origIgnoreText);
-
-            Action<string> appendPreset = (string block) => {
-                string cur = ignArea.GetText();
-                if (cur != "" && !cur.EndsWith("\n")) { cur = cur + "\n"; }
-                ignArea.SetText(cur + block);
-                app.RequestRedraw();
-            };
-
-            Button pZan = new Button("+ Zan / 编译产物");
-            pZan.AddClass("tiny ghost shrink-0");
-            pZan.Click.Add(() => { appendPreset("# Build outputs\nbuild/\ndist/\nout/\n*.o\n*.obj\n*.exe\n*.dll\n*.so\n*.dylib\n"); });
-            presetRow.Add(pZan);
-
-            Button pOs = new Button("+ 跨平台系统文件");
-            pOs.AddClass("tiny ghost shrink-0");
-            pOs.Click.Add(() => { appendPreset("# OS metadata (macOS / Windows / Linux)\n.DS_Store\nThumbs.db\nDesktop.ini\n._*\n"); });
-            presetRow.Add(pOs);
-
-            Button pIde = new Button("+ IDE 与日志");
-            pIde.AddClass("tiny ghost shrink-0");
-            pIde.Click.Add(() => { appendPreset("# Editor & logs\n.vscode/\n.idea/\n*.log\n*.swp\n*.tmp\n"); });
-            presetRow.Add(pIde);
-
-            ignPane.Add(presetRow);
-
-            Panel ignBox = Panel.Column();
-            ignBox.AddClass("zgit-modal-list-box flex-1");
-            ignBox.Grow();
-            ignBox.Add(ignArea);
-            ignPane.Add(ignBox);
-        }
+        Flex remPane = hasRepo ? ZanGitApp.BuildRemotesConfigPane(app, dlg, canonicalPath, repo) : null;
+        AuthPaneHandle ignHandle = hasRepo ? ZanGitApp.BuildGitIgnoreConfigPane(app, canonicalPath, repo) : null;
+        Flex ignPane = ignHandle != null ? ignHandle.pane : null;
 
         // =========================================================================
         // PANE 3: Global Git Config (~/.gitconfig)
@@ -709,85 +364,10 @@ public partial class ZanGitApp : Form {
         globPane.Add(gfAutoFetch);
 
         // =========================================================================
-        // PANE 4: Customizable Git File Status Colors (M / A / D / ? / R / U)
+        // PANE 4, 5, 6: Status Colors, Auth/Certs & AI Assistant (Global Only)
         // =========================================================================
-        Flex colorPane = Flex.Column();
-        colorPane.AddClass("zgit-modal-col flex-1");
-        colorPane.Grow();
-
-        Flex colorTopRow = Flex.Row();
-        colorTopRow.AddClass("zgit-modal-row");
-        Label colorTip = new Label("自定义文件状态树与仓库总表标签配色（点击色块取色或输入 #RRGGBB，自动持久化）");
-        colorTip.AddClass("zgit-sub flex-1");
-        colorTip.Grow();
-        colorTopRow.Add(colorTip);
-
-        Button btnResetColors = new Button("恢复默认配色");
-        btnResetColors.name = "BtnResetStatusColors";
-        btnResetColors.AddClass("tiny ghost shrink-0");
-        colorTopRow.Add(btnResetColors);
-        colorPane.Add(colorTopRow);
-
-        Label smpMod = null;
-        Label smpAdd = null;
-        Label smpDel = null;
-        Label smpUnt = null;
-        Label smpRen = null;
-        Label smpCon = null;
-
-        ColorPicker cpMod = ZanGitApp.BuildStatusColorRow(
-            colorPane, app, "CpColorModified",
-            "修改文件  [M]", "[M]  src/app/ZanGitApp.zan",
-            ZanGitApp.workspace.colorModified, GitWorkspaceStore.DefaultColorModified, out smpMod);
-
-        ColorPicker cpAdd = ZanGitApp.BuildStatusColorRow(
-            colorPane, app, "CpColorAdded",
-            "新增文件  [A]", "[A]  src/core/GitConfig.zan",
-            ZanGitApp.workspace.colorAdded, GitWorkspaceStore.DefaultColorAdded, out smpAdd);
-
-        ColorPicker cpDel = ZanGitApp.BuildStatusColorRow(
-            colorPane, app, "CpColorDeleted",
-            "删除文件  [D]", "[D]  legacy/OldHelper.zan",
-            ZanGitApp.workspace.colorDeleted, GitWorkspaceStore.DefaultColorDeleted, out smpDel);
-
-        ColorPicker cpUnt = ZanGitApp.BuildStatusColorRow(
-            colorPane, app, "CpColorUntracked",
-            "未跟踪项  [?]", "[?]  notes/draft.md",
-            ZanGitApp.workspace.colorUntracked, GitWorkspaceStore.DefaultColorUntracked, out smpUnt);
-
-        ColorPicker cpRen = ZanGitApp.BuildStatusColorRow(
-            colorPane, app, "CpColorRenamed",
-            "重命名项  [R]", "[R]  src/app/ZanGitRows.zan",
-            ZanGitApp.workspace.colorRenamed, GitWorkspaceStore.DefaultColorRenamed, out smpRen);
-
-        ColorPicker cpCon = ZanGitApp.BuildStatusColorRow(
-            colorPane, app, "CpColorConflict",
-            "合并冲突  [U]", "[U]  src/core/GitRepository.zan",
-            ZanGitApp.workspace.colorConflict, GitWorkspaceStore.DefaultColorConflict, out smpCon);
-
-        btnResetColors.Click.Add(() => {
-            cpMod.SetText(GitWorkspaceStore.DefaultColorModified);
-            cpAdd.SetText(GitWorkspaceStore.DefaultColorAdded);
-            cpDel.SetText(GitWorkspaceStore.DefaultColorDeleted);
-            cpUnt.SetText(GitWorkspaceStore.DefaultColorUntracked);
-            cpRen.SetText(GitWorkspaceStore.DefaultColorRenamed);
-            cpCon.SetText(GitWorkspaceStore.DefaultColorConflict);
-            smpMod.SetProp("style", "color: " + GitWorkspaceStore.DefaultColorModified + ";");
-            smpAdd.SetProp("style", "color: " + GitWorkspaceStore.DefaultColorAdded + ";");
-            smpDel.SetProp("style", "color: " + GitWorkspaceStore.DefaultColorDeleted + ";");
-            smpUnt.SetProp("style", "color: " + GitWorkspaceStore.DefaultColorUntracked + ";");
-            smpRen.SetProp("style", "color: " + GitWorkspaceStore.DefaultColorRenamed + ";");
-            smpCon.SetProp("style", "color: " + GitWorkspaceStore.DefaultColorConflict + ";");
-            app.RequestRedraw();
-        });
-
-        Label colorHint = new Label("保存后立即刷新未暂存、已暂存、历史变更树及仓库总表状态色，保持万级文件零控件虚拟化。");
-        colorHint.AddClass("zgit-sub");
-        colorPane.Add(colorHint);
-
-        // =========================================================================
-        // PANE 5: Authentication, PAT Tokens, SSL/TLS Certificates & SSH Keys (Global Only)
-        // =========================================================================
+        AuthPaneHandle colorHandle = !hasRepo ? ZanGitApp.BuildStatusColorsConfigPane(app) : null;
+        Flex colorPane = colorHandle != null ? colorHandle.pane : null;
         AuthPaneHandle authHandle = !hasRepo ? ZanGitApp.BuildAuthAndCertConfigPane(app, false, "") : null;
         Flex authPane = authHandle != null ? authHandle.pane : null;
         AuthPaneHandle aiHandle = !hasRepo ? ZanGitApp.BuildAiConfigPane(app) : null;
@@ -795,11 +375,11 @@ public partial class ZanGitApp : Form {
 
         if (hasRepo) {
             root.Add(repoPane);
-            root.Add(remPane);
-            root.Add(ignPane);
+            if (remPane != null) { root.Add(remPane); }
+            if (ignPane != null) { root.Add(ignPane); }
         } else {
             root.Add(globPane);
-            root.Add(colorPane);
+            if (colorPane != null) { root.Add(colorPane); }
             if (authPane != null) { root.Add(authPane); }
             if (aiPane != null) { root.Add(aiPane); }
         }
@@ -809,7 +389,7 @@ public partial class ZanGitApp : Form {
                 int gIdx = idx;
                 if (gIdx < 0 || gIdx > 3) { gIdx = 0; }
                 globPane.SetShown(gIdx == 0);
-                colorPane.SetShown(gIdx == 1);
+                if (colorPane != null) { colorPane.SetShown(gIdx == 1); }
                 if (authPane != null) { authPane.SetShown(gIdx == 2); }
                 if (aiPane != null) { aiPane.SetShown(gIdx == 3); }
                 app.RequestRedraw();
@@ -817,8 +397,8 @@ public partial class ZanGitApp : Form {
             }
             if (idx < 0 || idx > 2) { idx = 0; }
             repoPane.SetShown(idx == 0);
-            remPane.SetShown(idx == 1);
-            ignPane.SetShown(idx == 2);
+            if (remPane != null) { remPane.SetShown(idx == 1); }
+            if (ignPane != null) { ignPane.SetShown(idx == 2); }
             app.RequestRedraw();
         };
 
@@ -875,13 +455,9 @@ public partial class ZanGitApp : Form {
                     string lpVal = locProxyInp.GetText().Trim();
                     fresh.SetLocalConfig("http", "", "proxy", lpVal);
                     fresh.SetLocalConfig("https", "", "proxy", lpVal);
-
-                    if (ignArea != null) {
-                        string newIgn = ignArea.GetText();
-                        if (newIgn != origIgnoreText) {
-                            fresh.WriteGitIgnore(newIgn);
-                        }
-                    }
+                }
+                if (ignHandle != null && ignHandle.onSave != null) {
+                    ignHandle.onSave();
                 }
             } else {
                 // Save Global Config (~/.gitconfig), Status Colors, Auth/Certificates & AI Assistant
@@ -891,12 +467,9 @@ public partial class ZanGitApp : Form {
                 if (aiHandle != null && aiHandle.onSave != null) {
                     aiHandle.onSave();
                 }
-                ZanGitApp.workspace.colorModified = GitWorkspaceStore.FormatHexRgb(cpMod.CurrentRgb());
-                ZanGitApp.workspace.colorAdded = GitWorkspaceStore.FormatHexRgb(cpAdd.CurrentRgb());
-                ZanGitApp.workspace.colorDeleted = GitWorkspaceStore.FormatHexRgb(cpDel.CurrentRgb());
-                ZanGitApp.workspace.colorUntracked = GitWorkspaceStore.FormatHexRgb(cpUnt.CurrentRgb());
-                ZanGitApp.workspace.colorRenamed = GitWorkspaceStore.FormatHexRgb(cpRen.CurrentRgb());
-                ZanGitApp.workspace.colorConflict = GitWorkspaceStore.FormatHexRgb(cpCon.CurrentRgb());
+                if (colorHandle != null && colorHandle.onSave != null) {
+                    colorHandle.onSave();
+                }
                 ZanGitApp.workspace.autoRefreshOnFocus = globAutoRefreshFocusChk.IsChecked();
                 int arSel = globAutoRefreshSeg.Selected();
                 ZanGitApp.workspace.autoRefreshIntervalSec = arSel == 1 ? 30 : (arSel == 2 ? 60 : (arSel == 3 ? 300 : 0));

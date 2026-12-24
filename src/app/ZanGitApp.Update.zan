@@ -163,7 +163,10 @@ public partial class ZanGitApp : Form {
         Button closeBtn = new Button("关闭");
         closeBtn.AddClass("small ghost");
 
+        bool modalClosed = false;
+
         Action renderInfo = () => {
+            if (modalClosed) { return; }
             GitUpdateInfo info = ZanGitApp.latestUpdateInfo;
             if (ZanGitApp.updateInstallInFlight) {
                 installBtn.Disabled = true;
@@ -263,6 +266,7 @@ public partial class ZanGitApp : Form {
                 ZanGitApp.workspace.Save();
                 ZanGitApp.SyncTopUpdateBadge();
                 Message.Info(app, "已跳过版本 v" + ZanGitApp.latestUpdateInfo.latestVersion + " 的顶部提示");
+                modalClosed = true;
                 dlg.Hide();
             }
         });
@@ -273,13 +277,16 @@ public partial class ZanGitApp : Form {
                 return;
             }
             ZanGitApp.updateInstallInFlight = true;
-            statusLbl.Text = "正在下载 v" + target.latestVersion + " 并校验 SHA-256，请稍候...";
-            assetLbl.Text = "正在下载 " + target.assetName + " ...";
+            if (!modalClosed) {
+                statusLbl.Text = "正在下载 v" + target.latestVersion + " 并校验 SHA-256，请稍候...";
+                assetLbl.Text = "正在下载 " + target.assetName + " ...";
+            }
             renderInfo();
 
             ZanGitApp.ui.RunBackground<UpdateInstallOutcome>((CancellationToken ct) => {
+                if (ct.IsCancellationRequested) { return null; }
                 GitUpdateDownloadResult dl = GitUpdateService.DownloadAndVerifyUpdate(target);
-                if (!dl.ok) {
+                if (!dl.ok || ct.IsCancellationRequested) {
                     return new UpdateInstallOutcome(dl, null);
                 }
                 GitUpdateApplyResult ap = GitUpdateService.StageAndScheduleInstall(dl.zipPath, target.latestVersion);
@@ -287,50 +294,64 @@ public partial class ZanGitApp : Form {
             }, (UpdateInstallOutcome res) => {
                 ZanGitApp.updateInstallInFlight = false;
                 if (res == null || res.dl == null) {
-                    statusLbl.Text = "下载更新失败";
+                    if (!modalClosed) { statusLbl.Text = "下载更新失败"; }
                     renderInfo();
                     return;
                 }
                 if (!res.dl.ok) {
-                    statusLbl.Text = "下载或校验失败";
-                    assetLbl.Text = res.dl.error;
+                    if (!modalClosed) {
+                        statusLbl.Text = "下载或校验失败";
+                        assetLbl.Text = res.dl.error;
+                    }
                     Message.Warning(app, res.dl.error);
                     renderInfo();
                     return;
                 }
                 if (res.apply == null || !res.apply.ok) {
                     string errMsg = res.apply != null ? res.apply.message : "准备安装更新失败";
-                    statusLbl.Text = "安装准备失败";
-                    assetLbl.Text = errMsg;
+                    if (!modalClosed) {
+                        statusLbl.Text = "安装准备失败";
+                        assetLbl.Text = errMsg;
+                    }
                     Message.Warning(app, errMsg);
                     renderInfo();
                     return;
                 }
                 if (res.apply.willRelaunch) {
-                    statusLbl.Text = res.apply.message;
-                    assetLbl.Text = res.dl.checksumVerified ? "SHA-256 校验通过，正在自动替换并重启..." : "正在自动替换并重启...";
+                    if (!modalClosed) {
+                        statusLbl.Text = res.apply.message;
+                        assetLbl.Text = res.dl.checksumVerified ? "SHA-256 校验通过，正在自动替换并重启..." : "正在自动替换并重启...";
+                        modalClosed = true;
+                        dlg.Hide();
+                    }
                     if (ZanGitApp.workspace != null) {
                         ZanGitApp.workspace.Save();
                     }
-                    dlg.Hide();
                     app.RequestClose();
                     return;
                 }
-                statusLbl.Text = "新版本已下载并解压完成";
-                assetLbl.Text = res.apply.message;
+                if (!modalClosed) {
+                    statusLbl.Text = "新版本已下载并解压完成";
+                    assetLbl.Text = res.apply.message;
+                }
                 Message.Success(app, res.apply.message);
                 renderInfo();
             }, (Exception ex) => {
                 ZanGitApp.updateInstallInFlight = false;
                 GitDiagnosticsService.RecordException("auto_update_install", ex, false);
-                statusLbl.Text = "自动更新过程出现异常";
-                assetLbl.Text = ex.Message;
+                if (!modalClosed) {
+                    statusLbl.Text = "自动更新过程出现异常";
+                    assetLbl.Text = ex.Message;
+                }
                 Message.Warning(app, "自动更新失败: " + ex.Message);
                 renderInfo();
             });
         });
 
-        closeBtn.Click.Add(() => { dlg.Hide(); });
+        closeBtn.Click.Add(() => {
+            modalClosed = true;
+            dlg.Hide();
+        });
 
         List<Control> acts = new List<Control>();
         acts.Add(recheckBtn);

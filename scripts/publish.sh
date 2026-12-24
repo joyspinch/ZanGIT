@@ -119,6 +119,7 @@ GUI_SRCS=(
   "$ROOT/src/app/ZanGitApp.Menus.zan"
   "$ROOT/src/app/ZanGitApp.Modals.zan"
   "$ROOT/src/app/ZanGitApp.ConfigModal.zan"
+  "$ROOT/src/app/ZanGitApp.ConfigPanes.zan"
   "$ROOT/src/app/ZanGitApp.AuthModal.zan"
 )
 

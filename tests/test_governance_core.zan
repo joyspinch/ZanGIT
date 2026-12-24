@@ -201,12 +201,42 @@ class TestGovernanceCore {
         try { Directory.DeleteRecursive(rootDir); } catch (Exception) { }
     }
 
+    static void TestDiffAndHunkPatcher() {
+        // Multi-hunk CRLF text: forward apply hunk 0 only, then reverse hunk 0 back to exact original bytes
+        string baseTxt = "l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\nl8\r\nl9\r\nl10\r\nl11\r\nl12\r\n";
+        string targetTxt = "l1\r\nl2-changed\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\nl8\r\nl9\r\nl10\r\nl11-changed\r\nl12\r\n";
+        byte[] b0 = System.Text.Encoding.UTF8.GetBytes(baseTxt);
+        byte[] b1 = System.Text.Encoding.UTF8.GetBytes(targetTxt);
+
+        GitDiffFile df = GitDiffEngine.DiffBytes("sample.txt", "M", b0, b1);
+        TestGovernanceCore.Assert(!df.isBinary && df.added == 2 && df.deleted == 2, "DiffBytes counts 2 added / 2 deleted");
+        TestGovernanceCore.Assert(GitHunkPatcher.CountHunks(df.lines) == 2, "DiffBytes produces 2 separate hunks");
+
+        byte[] partialBytes = new byte[0];
+        string err = "";
+        TestGovernanceCore.Assert(GitHunkPatcher.ApplyHunkBytes(b0, b1, 0, false, out partialBytes, out err), "ApplyHunkBytes forward hunk 0 ok");
+        string partialTxt = System.Text.Encoding.UTF8.GetString(partialBytes);
+        TestGovernanceCore.Assert(partialTxt.IndexOf("l2-changed\r\n") >= 0 && partialTxt.IndexOf("l11-changed") < 0, "Forward hunk 0 applies only hunk 0 preserving CRLF");
+
+        byte[] revertedBytes = new byte[0];
+        TestGovernanceCore.Assert(GitHunkPatcher.ApplyHunkBytes(b0, partialBytes, 0, true, out revertedBytes, out err), "ApplyHunkBytes reverse hunk 0 ok");
+        TestGovernanceCore.Assert(System.Text.Encoding.UTF8.GetString(revertedBytes) == baseTxt, "Reverse hunk 0 restores exact CRLF base bytes");
+
+        // Binary guard & similarity score
+        byte[] binBytes = new byte[] { 65, 0, 66, 67 };
+        byte[] dummyOut = new byte[0];
+        TestGovernanceCore.Assert(!GitHunkPatcher.ApplyHunkBytes(b0, binBytes, 0, false, out dummyOut, out err), "ApplyHunkBytes rejects binary payload");
+        TestGovernanceCore.Assert(GitHunkPatcher.ComputeSimilarityScore(b0, b1) >= 75, "ComputeSimilarityScore >= 75% for 2/12 lines changed");
+        TestGovernanceCore.Assert(GitHunkPatcher.ComputeSimilarityScore(b0, binBytes) == 0, "ComputeSimilarityScore returns 0 for binary");
+    }
+
     static int Main() {
         TestGovernanceCore.TestUpdateSemverAndJson();
         TestGovernanceCore.TestUndoAndSmartCheckout();
         TestGovernanceCore.TestWorkspaceStoreHelpers();
         TestGovernanceCore.TestAtomicPersistenceAndConfig();
         TestGovernanceCore.TestMultiRepoBatchEngine();
+        TestGovernanceCore.TestDiffAndHunkPatcher();
         if (TestGovernanceCore.failures > 0) {
             Console.WriteLine("GOVERNANCE CORE TESTS FAILED: " + Convert.ToString(TestGovernanceCore.failures));
             return 1;

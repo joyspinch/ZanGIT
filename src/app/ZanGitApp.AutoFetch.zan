@@ -305,7 +305,7 @@ public partial class ZanGitApp : Form {
                             if (openSess == ZanGitApp.ActiveSession()) {
                                 ZanGitApp.UpdateActiveBranchBadge(openSess.snap);
                             }
-                            if (res.behindCount != prevTabBehind && !openSess.loading) {
+                            if (res.behindCount != prevTabBehind) {
                                 ZanGitApp.ReloadSessionAsync(openSess);
                             }
                         }
