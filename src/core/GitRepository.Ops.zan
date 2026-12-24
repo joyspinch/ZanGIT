@@ -156,7 +156,7 @@ namespace ZanGit.Core {
                 if (parentDir != null && parentDir != "") {
                     Directory.CreateDirectoryRecursive(parentDir);
                 }
-                File.WriteAllBytes(fullPath, blob);
+                GitPlatform.WriteBytesAtomic(fullPath, blob);
                 return new GitOpResult(true, "Restored from index: " + clean, "");
             }
             if (File.Exists(fullPath)) {
@@ -315,7 +315,7 @@ namespace ZanGit.Core {
                     if (mode == "hard") {
                         string dir = Path.GetDirectoryName(full);
                         if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
-                        File.WriteAllBytes(full, blob);
+                        GitPlatform.WriteBytesAtomic(full, blob);
                         if (ne.mode == "100755") { File.SetExecutable(full, true); }
                     }
                     GitIndexEntry ie = new GitIndexEntry();
@@ -463,7 +463,7 @@ namespace ZanGit.Core {
                     if (!same || !File.Exists(full)) {
                         string dir = Path.GetDirectoryName(full);
                         if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
-                        File.WriteAllBytes(full, blob);
+                        GitPlatform.WriteBytesAtomic(full, blob);
                         if (ne.mode == "100755") { File.SetExecutable(full, true); }
                     }
                     GitIndexEntry ie = new GitIndexEntry();

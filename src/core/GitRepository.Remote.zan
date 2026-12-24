@@ -164,7 +164,7 @@ namespace ZanGit.Core {
             int i = 0;
             while (i < files.Count) {
                 string fn = Path.GetFileName(files[i]);
-                File.WriteAllBytes(Path.Combine(dstDir, fn), File.ReadAllBytes(files[i]));
+                GitPlatform.WriteBytesAtomic(Path.Combine(dstDir, fn), File.ReadAllBytes(files[i]));
                 i = i + 1;
             }
             List<string> subs = Directory.GetDirectoryPaths(srcDir);

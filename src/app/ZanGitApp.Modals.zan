@@ -184,6 +184,9 @@ public partial class ZanGitApp : Form {
                 ZanGitApp.SetStatus("已初始化新仓库: " + createdPath, "Pure Zan Init OK");
                 ZanGitApp.OpenOrActivateRepoTab(createdPath);
                 ZanGitApp.RefreshRepoManagerListAsync(false);
+            } else {
+                ZanGitApp.SetStatus("初始化 Git 仓库失败: " + normDir, "Init Failed");
+                Message.Warning(ZanGitApp.ui.GetApp(), "初始化 Git 仓库失败，请检查目录权限或路径: " + normDir);
             }
         }, null);
     }
@@ -329,13 +332,22 @@ public partial class ZanGitApp : Form {
             repoPath = ZanGitApp.allRepoItems[0].path;
         }
 
+        bool modalClosed = false;
+        int reportSeq = 0;
+
         Action loadGuard = () => {
+            if (modalClosed) { return; }
+            reportSeq = reportSeq + 1;
+            int seq = reportSeq;
             ZanGitApp.RunSafeBg<string>("resource-guard", (CancellationToken ct) => {
+                if (ct.IsCancellationRequested) { return ""; }
                 return ZanGitApp.BuildGuardReportText(repoPath);
             }, (string rep) => {
+                if (modalClosed || seq != reportSeq) { return; }
                 reportView.SetText(rep);
                 app.RequestRedraw();
             }, (string err) => {
+                if (modalClosed || seq != reportSeq) { return; }
                 reportView.SetText("扫描本机进程与对象库异常: " + err);
                 app.RequestRedraw();
             });
@@ -344,25 +356,31 @@ public partial class ZanGitApp : Form {
         Button benchBtn = new Button("运行 Pure-Zan vs 官方 Git 性能对拍");
         benchBtn.AddClass("small");
         benchBtn.Click.Add(() => {
+            if (modalClosed) { return; }
             if (repoPath == "") {
                 reportView.SetText("请先打开至少一个 Git 仓库再运行性能对拍。");
                 return;
             }
+            reportSeq = reportSeq + 1;
+            int seq = reportSeq;
             benchBtn.Disabled.Set(true);
             benchBtn.SetText("性能对拍中...");
             reportView.SetText("正在对 " + repoPath + " 执行实机性能对拍...");
             app.RequestRedraw();
             ZanGitApp.RunSafeBg<string>("benchmark", (CancellationToken ct) => {
+                if (ct.IsCancellationRequested) { return ""; }
                 return ZanGitApp.BuildBenchmarkReportText(repoPath);
             }, (string rep) => {
+                if (modalClosed) { return; }
                 benchBtn.Disabled.Set(false);
                 benchBtn.SetText("运行 Pure-Zan vs 官方 Git 性能对拍");
-                reportView.SetText(rep);
+                if (seq == reportSeq) { reportView.SetText(rep); }
                 app.RequestRedraw();
             }, (string err) => {
+                if (modalClosed) { return; }
                 benchBtn.Disabled.Set(false);
                 benchBtn.SetText("运行 Pure-Zan vs 官方 Git 性能对拍");
-                reportView.SetText("性能对拍异常: " + err);
+                if (seq == reportSeq) { reportView.SetText("性能对拍异常: " + err); }
                 app.RequestRedraw();
             });
         });
@@ -373,7 +391,7 @@ public partial class ZanGitApp : Form {
 
         Button closeBtn = new Button("关闭");
         closeBtn.AddClass("primary small");
-        closeBtn.Click.Add(() => { dlg.Hide(); });
+        closeBtn.Click.Add(() => { modalClosed = true; dlg.Hide(); });
 
         List<Control> acts = new List<Control>();
         acts.Add(refreshBtn);

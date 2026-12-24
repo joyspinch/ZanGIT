@@ -230,6 +230,31 @@ class TestGovernanceCore {
         TestGovernanceCore.Assert(GitHunkPatcher.ComputeSimilarityScore(b0, binBytes) == 0, "ComputeSimilarityScore returns 0 for binary");
     }
 
+    static void TestAtomicBinaryWrites() {
+        string tmpDir = "/tmp/zangit_gov_bin_" + Convert.ToString(Environment.ProcessId);
+        if (Directory.Exists(tmpDir)) { Directory.DeleteRecursive(tmpDir); }
+        Directory.CreateDirectoryRecursive(tmpDir);
+
+        string target = Path.Combine(tmpDir, "nested/blob.bin");
+        byte[] payload1 = new byte[] { 0, 1, 2, 0, 255, 128, 65, 66 };
+        TestGovernanceCore.Assert(GitPlatform.WriteBytesAtomic(target, payload1), "WriteBytesAtomic binary ok");
+        byte[] read1 = File.ReadAllBytes(target);
+        TestGovernanceCore.Assert(read1.Length == 8 && (read1[0] & 255) == 0 && (read1[4] & 255) == 255 && (read1[7] & 255) == 66, "WriteBytesAtomic preserves NUL/high bytes");
+        TestGovernanceCore.Assert(!File.Exists(target + ".tmp"), "WriteBytesAtomic leaves zero .tmp");
+
+        byte[] payload2 = new byte[] { 90, 97, 110 };
+        TestGovernanceCore.Assert(GitPlatform.WriteBytesAtomic(target, payload2), "WriteBytesAtomic overwrite ok");
+        byte[] read2 = File.ReadAllBytes(target);
+        TestGovernanceCore.Assert(read2.Length == 3 && (read2[0] & 255) == 90 && (read2[2] & 255) == 110, "WriteBytesAtomic overwrite content exact");
+        TestGovernanceCore.Assert(!File.Exists(target + ".tmp"), "WriteBytesAtomic overwrite leaves zero .tmp");
+
+        string emptyTarget = Path.Combine(tmpDir, "empty.bin");
+        TestGovernanceCore.Assert(GitPlatform.WriteBytesAtomic(emptyTarget, new byte[0]), "WriteBytesAtomic empty ok");
+        TestGovernanceCore.Assert(File.Exists(emptyTarget) && File.ReadAllBytes(emptyTarget).Length == 0, "WriteBytesAtomic empty file length 0");
+
+        try { Directory.DeleteRecursive(tmpDir); } catch (Exception) { }
+    }
+
     static int Main() {
         TestGovernanceCore.TestUpdateSemverAndJson();
         TestGovernanceCore.TestUndoAndSmartCheckout();
@@ -237,6 +262,7 @@ class TestGovernanceCore {
         TestGovernanceCore.TestAtomicPersistenceAndConfig();
         TestGovernanceCore.TestMultiRepoBatchEngine();
         TestGovernanceCore.TestDiffAndHunkPatcher();
+        TestGovernanceCore.TestAtomicBinaryWrites();
         if (TestGovernanceCore.failures > 0) {
             Console.WriteLine("GOVERNANCE CORE TESTS FAILED: " + Convert.ToString(TestGovernanceCore.failures));
             return 1;

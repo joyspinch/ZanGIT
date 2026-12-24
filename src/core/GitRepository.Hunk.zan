@@ -166,7 +166,7 @@ namespace ZanGit.Core {
                 return new GitOpResult(false, err, "");
             }
 
-            File.WriteAllBytes(fullPath, reverted);
+            GitPlatform.WriteBytesAtomic(fullPath, reverted);
             return new GitOpResult(true, "已丢弃代码块 #" + Convert.ToString(hunkOrdinal + 1) + ": " + clean, "");
         }
 
@@ -194,7 +194,7 @@ namespace ZanGit.Core {
                 if (parentDir != null && parentDir != "") {
                     Directory.CreateDirectoryRecursive(parentDir);
                 }
-                File.WriteAllBytes(fullPath, blob);
+                GitPlatform.WriteBytesAtomic(fullPath, blob);
                 if (stageEntry.mode == 33261) { File.SetExecutable(fullPath, true); }
 
                 GitIndexEntry resolved = new GitIndexEntry();
@@ -277,7 +277,7 @@ namespace ZanGit.Core {
                     if (!same || !File.Exists(full)) {
                         string dir = Path.GetDirectoryName(full);
                         if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
-                        File.WriteAllBytes(full, blob);
+                        GitPlatform.WriteBytesAtomic(full, blob);
                         if (ne.mode == "100755") { File.SetExecutable(full, true); }
                     }
                     GitIndexEntry ie = new GitIndexEntry();

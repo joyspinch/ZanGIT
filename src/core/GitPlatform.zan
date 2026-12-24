@@ -135,6 +135,34 @@ namespace ZanGit.Core {
             }
         }
 
+        public static bool WriteBytesAtomic(string targetPath, byte[] data) {
+            if (targetPath == null || targetPath == "") { return false; }
+            byte[] payload = data != null ? data : new byte[0];
+            try {
+                string dir = Path.GetDirectoryName(targetPath);
+                if (dir != null && dir != "") {
+                    Directory.CreateDirectoryRecursive(dir);
+                }
+                string tmpPath = targetPath + ".tmp";
+                bool moved = false;
+                try {
+                    File.WriteAllBytes(tmpPath, payload);
+                    File.Move(tmpPath, targetPath, true);
+                    moved = true;
+                } catch (Exception) {
+                    try {
+                        if (File.Exists(tmpPath)) { File.Delete(tmpPath); }
+                    } catch (Exception) { }
+                }
+                if (!moved) {
+                    File.WriteAllBytes(targetPath, payload);
+                }
+                return true;
+            } catch (Exception) {
+                return false;
+            }
+        }
+
         public static string GlobalGitConfigPath() {
             string home = GitPlatform.HomeDir();
             string dotCfg = Path.Combine(home, ".gitconfig");

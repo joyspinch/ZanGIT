@@ -97,13 +97,13 @@ jobs:
                   if "(Exception" not in call_body:
                       ln = txt[:m.start()].count("\n") + 1
                       errors.append(f"Unhandled RunBackground without onError in {p}:{ln}")
-          # 5. All src/core/*.zan text writes (outside GitPlatform.zan) must use GitPlatform.WriteTextAtomic
+          # 5. All src/core/*.zan text & binary writes must use atomic primitives
           for p in sorted(pathlib.Path("src/core").glob("*.zan")):
-              if p.name == "GitPlatform.zan":
-                  continue
               txt = p.read_text(encoding="utf-8", errors="ignore")
-              if "File.WriteAllText(" in txt:
+              if p.name != "GitPlatform.zan" and "File.WriteAllText(" in txt:
                   errors.append(f"Non-atomic File.WriteAllText( in {p}")
+              if p.name not in ("GitPlatform.zan", "GitObjectStore.zan", "GitIndex.zan") and "File.WriteAllBytes(" in txt:
+                  errors.append(f"Non-atomic File.WriteAllBytes( in {p}")
           # 6. Build/Publish source manifest sync: every src/app/*.zan and active src/core/*.zan must be in both scripts
           build_sh = pathlib.Path("scripts/build.sh").read_text(encoding="utf-8")
           publish_sh = pathlib.Path("scripts/publish.sh").read_text(encoding="utf-8")
