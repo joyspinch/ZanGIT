@@ -106,6 +106,7 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
     "$ROOT/src/app/ZanGitApp.ConfigModal.zan" \
     "$ROOT/src/app/ZanGitApp.ConfigPanes.zan" \
     "$ROOT/src/app/ZanGitApp.AuthModal.zan" \
+    "$ROOT/src/app/ZanGitApp.AuthRecovery.zan" \
     --entry "$ROOT/src/app/ZanGitApp.zan" \
     --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
     -D ZANGIT_UI_TEST \

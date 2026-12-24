@@ -121,6 +121,7 @@ GUI_SRCS=(
   "$ROOT/src/app/ZanGitApp.ConfigModal.zan"
   "$ROOT/src/app/ZanGitApp.ConfigPanes.zan"
   "$ROOT/src/app/ZanGitApp.AuthModal.zan"
+  "$ROOT/src/app/ZanGitApp.AuthRecovery.zan"
 )
 
 TARGETS="${1:-all}"

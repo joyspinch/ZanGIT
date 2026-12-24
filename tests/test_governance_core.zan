@@ -255,6 +255,52 @@ class TestGovernanceCore {
         try { Directory.DeleteRecursive(tmpDir); } catch (Exception) { }
     }
 
+    static void TestAuthDiagnosisAndRemoteCrud() {
+        string httpsSample = "https:" + "//github.com/org/repo.git";
+        string sshSample = "git@github.com:org/repo.git";
+
+        // 1. Auth & Cert diagnosis classification
+        GitAuthDiagnosis dHttps = GitAuthManager.DiagnoseError("fatal: Authentication failed for '" + httpsSample + "'", httpsSample);
+        TestGovernanceCore.Assert(dHttps.IsAuthOrCertIssue() && dHttps.kind == "https-auth", "DiagnoseError classifies https-auth");
+
+        GitAuthDiagnosis dSsl = GitAuthManager.DiagnoseError("fatal: unable to access: SSL certificate problem: self signed certificate", httpsSample);
+        TestGovernanceCore.Assert(dSsl.IsAuthOrCertIssue() && dSsl.kind == "ssl-cert", "DiagnoseError classifies ssl-cert");
+
+        GitAuthDiagnosis dHost = GitAuthManager.DiagnoseError("Host key verification failed.\nfatal: Could not read from remote repository.", sshSample);
+        TestGovernanceCore.Assert(dHost.IsAuthOrCertIssue() && dHost.kind == "ssh-hostkey", "DiagnoseError classifies ssh-hostkey");
+
+        GitAuthDiagnosis dSsh = GitAuthManager.DiagnoseError("git@github.com: Permission denied (publickey).", sshSample);
+        TestGovernanceCore.Assert(dSsh.IsAuthOrCertIssue() && dSsh.kind == "ssh-auth", "DiagnoseError classifies ssh-auth");
+
+        GitAuthDiagnosis dNone = GitAuthManager.DiagnoseError("fatal: repository not found on disk", httpsSample);
+        TestGovernanceCore.Assert(!dNone.IsAuthOrCertIssue(), "DiagnoseError ignores non-auth errors");
+
+        // 2. Protocol conversion & origin normalization
+        TestGovernanceCore.Assert(GitAuthManager.NormalizeOriginKey(httpsSample) == (GitAuthManager.HttpsPrefix() + "github.com"), "NormalizeOriginKey normalizes scheme+host");
+        TestGovernanceCore.Assert(GitAuthManager.ExtractHostOnly(httpsSample) == "github.com", "ExtractHostOnly extracts bare host");
+        TestGovernanceCore.Assert(GitAuthManager.ConvertUrlProtocol(httpsSample) == sshSample, "ConvertUrlProtocol HTTPS->SSH");
+        TestGovernanceCore.Assert(GitAuthManager.ConvertUrlProtocol(sshSample) == httpsSample, "ConvertUrlProtocol SSH->HTTPS");
+
+        // 3. Pure-Zan Remote CRUD (Add / Duplicate / Invalid / SetUrl / Rename / Remove)
+        string repoDir = "/tmp/zangit_gov_rem_" + Convert.ToString(Environment.ProcessId);
+        if (Directory.Exists(repoDir)) { Directory.DeleteRecursive(repoDir); }
+        GitRepository repo = GitRepository.Init(repoDir);
+        TestGovernanceCore.Assert(repo != null, "Init remote CRUD test repo");
+        if (repo == null) { return; }
+
+        TestGovernanceCore.Assert(!repo.AddRemote("bad/name", httpsSample).ok, "AddRemote rejects invalid name");
+        TestGovernanceCore.Assert(repo.AddRemote("origin", httpsSample).ok, "AddRemote origin ok");
+        TestGovernanceCore.Assert(!repo.AddRemote("origin", httpsSample).ok, "AddRemote rejects duplicate");
+        TestGovernanceCore.Assert(repo.SetRemoteUrl("origin", sshSample).ok, "SetRemoteUrl ok");
+        TestGovernanceCore.Assert(repo.RemoteUrlForName("origin") == sshSample, "RemoteUrlForName returns updated URL");
+        TestGovernanceCore.Assert(repo.RenameRemote("origin", "upstream").ok, "RenameRemote origin->upstream ok");
+        TestGovernanceCore.Assert(!repo.HasRemote("origin") && repo.HasRemote("upstream"), "RenameRemote updates remote set");
+        TestGovernanceCore.Assert(repo.RemoveRemote("upstream").ok && !repo.HasRemote("upstream"), "RemoveRemote ok");
+        TestGovernanceCore.Assert(!File.Exists(Path.Combine(repo.gitDir, "config.tmp")), "Remote CRUD leaves zero config.tmp");
+
+        try { Directory.DeleteRecursive(repoDir); } catch (Exception) { }
+    }
+
     static int Main() {
         TestGovernanceCore.TestUpdateSemverAndJson();
         TestGovernanceCore.TestUndoAndSmartCheckout();
@@ -263,6 +309,7 @@ class TestGovernanceCore {
         TestGovernanceCore.TestMultiRepoBatchEngine();
         TestGovernanceCore.TestDiffAndHunkPatcher();
         TestGovernanceCore.TestAtomicBinaryWrites();
+        TestGovernanceCore.TestAuthDiagnosisAndRemoteCrud();
         if (TestGovernanceCore.failures > 0) {
             Console.WriteLine("GOVERNANCE CORE TESTS FAILED: " + Convert.ToString(TestGovernanceCore.failures));
             return 1;

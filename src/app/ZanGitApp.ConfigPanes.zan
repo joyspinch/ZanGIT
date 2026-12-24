@@ -247,6 +247,7 @@ public partial class ZanGitApp : Form {
         btnTestRem.name = "BtnRemoteTestConn";
         btnTestRem.AddClass("small ghost shrink-0");
         btnTestRem.Tip = "检测远端连接、PAT 授权与 SSL/SSH 证书是否通畅";
+        int remTestSeq = 0;
         btnTestRem.Click.Add(() => {
             int selIdx = remLv.SelectedIndex();
             string targetNm = (selIdx >= 0 && selIdx < remItems.Count) ? remItems[selIdx].name : remNameInp.GetText().Trim();
@@ -260,6 +261,8 @@ public partial class ZanGitApp : Form {
                 app.RequestRedraw();
                 return;
             }
+            remTestSeq = remTestSeq + 1;
+            int seq = remTestSeq;
             btnTestRem.Disabled.Set(true);
             btnTestRem.SetText("测试中...");
             remStatusLbl.Text = "正在测试远端连接与证书授权...";
@@ -270,6 +273,7 @@ public partial class ZanGitApp : Form {
                 GitAuthManager am = GitAuthManager.Load();
                 return am.TestRemoteConnection(canonicalPath, probeTarget);
             }, (GitOpResult tr) => {
+                if (seq != remTestSeq) { return; }
                 btnTestRem.Disabled.Set(false);
                 btnTestRem.SetText("测试连接");
                 remStatusLbl.Text = tr.message;
@@ -282,6 +286,7 @@ public partial class ZanGitApp : Form {
                     if (!handled) { ZanGitApp.RecordOpResult("remote-test", tr); }
                 }
             }, (string err) => {
+                if (seq != remTestSeq) { return; }
                 btnTestRem.Disabled.Set(false);
                 btnTestRem.SetText("测试连接");
                 remStatusLbl.Text = "连接测试异常: " + err;
