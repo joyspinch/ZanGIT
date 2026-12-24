@@ -77,6 +77,7 @@ CORE_SRCS=(
   "$ROOT/src/core/GitRepository.Workflow.zan"
   "$ROOT/src/core/GitRepository.Remote.zan"
   "$ROOT/src/core/GitRepository.Hunk.zan"
+  "$ROOT/src/core/GitRepository.AdvancedOps.zan"
   "$ROOT/src/core/GitAuthManager.zan"
   "$ROOT/src/core/GitAuthManager.Diagnostics.zan"
   "$ROOT/src/core/GitAiCommitService.zan"
@@ -109,6 +110,7 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
     "$ROOT/src/app/ZanGitApp.RepoActions.zan" \
     "$ROOT/src/app/ZanGitApp.Modals.zan" \
     "$ROOT/src/app/ZanGitApp.Inspectors.zan" \
+    "$ROOT/src/app/ZanGitApp.AdvancedModals.zan" \
     "$ROOT/src/app/ZanGitApp.ConfigModal.zan" \
     "$ROOT/src/app/ZanGitApp.ConfigPanes.zan" \
     "$ROOT/src/app/ZanGitApp.AuthModal.zan" \

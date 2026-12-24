@@ -279,6 +279,16 @@ public partial class ZanGitApp : Form {
         RepoTabSession sess = ZanGitApp.ActiveSession();
         if (sess == null) { return; }
         ContextMenu menu = new ContextMenu();
+        GitRepository opRepo = GitRepository.Open(sess.repoPath);
+        string pendingOp = opRepo != null ? opRepo.GetInProgressOp() : "";
+        if (pendingOp != "") {
+            menu.AddItem("继续进行中的 " + pendingOp + " (--continue)", () => { ZanGitApp.RunPendingOpControlAsync(sess, "continue"); });
+            if (pendingOp == "rebase" || pendingOp == "cherry-pick" || pendingOp == "revert") {
+                menu.AddItem("跳过当前 " + pendingOp + " 提交 (--skip)", () => { ZanGitApp.RunPendingOpControlAsync(sess, "skip"); });
+            }
+            menu.AddItem("中止进行中的 " + pendingOp + " (--abort)", () => { ZanGitApp.RunPendingOpControlAsync(sess, "abort"); });
+            menu.AddSeparator();
+        }
         menu.AddItem("新建分支...", () => { ZanGitApp.PromptNewBranchAt("", "HEAD (" + sess.snap.branch + ")"); });
         menu.AddItem("新建标签 (Tag)...", () => { ZanGitApp.PromptNewTagAt("", "HEAD (" + sess.snap.branch + ")"); });
         menu.AddItem("贮藏当前修改 (Stash)...", () => { ZanGitApp.PromptNewStash(); });
@@ -292,6 +302,7 @@ public partial class ZanGitApp : Form {
         menu.AddItem("全局文件状态颜色配置...", () => { ZanGitApp.ShowRepoConfigModal("", 4); });
         menu.AddSeparator();
         menu.AddItem("Worktree 与子模块检视", () => { ZanGitApp.OnShowWorktrees(); });
+        menu.AddItem("稀疏检出 (Sparse Checkout) 与 Git LFS...", () => { ZanGitApp.ShowSparseAndLfsModal(sess); });
         menu.AddItem("贡献者提交统计", () => { ZanGitApp.OnShowAuthorStats(); });
         menu.AddItem("导出当前提交补丁 (.patch)", () => { ZanGitApp.ExportCurrentPatch(); });
         menu.AddItem("查看操作日志", () => { ZanGitApp.OnShowCommandLog(); });
@@ -368,11 +379,17 @@ public partial class ZanGitApp : Form {
             bool singleConflicted = (hit != null && !hit.isDir && ZanGitApp.IsPathConflicted(sess, hit.path));
             if (singleConflicted) {
                 string cPath = hit.path;
+                menu.AddItem("打开三方冲突合并器 (Base / Ours / Theirs)...", () => {
+                    ZanGitApp.ShowConflictResolverModal(sess, cPath);
+                });
                 menu.AddItem("采用当前分支版本 (--ours) 并标记解决", () => {
                     ZanGitApp.RunResolveConflictAsync(sess, cPath, "ours");
                 });
                 menu.AddItem("采用传入分支版本 (--theirs) 并标记解决", () => {
                     ZanGitApp.RunResolveConflictAsync(sess, cPath, "theirs");
+                });
+                menu.AddItem("保留双方改动 (Ours + Theirs) 并标记解决", () => {
+                    ZanGitApp.RunResolveConflictBothAsync(sess, cPath, true);
                 });
                 menu.AddItem("保留工作区当前内容并标记已解决", () => {
                     ZanGitApp.RunResolveConflictAsync(sess, cPath, "mark");

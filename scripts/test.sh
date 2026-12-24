@@ -101,5 +101,6 @@ run_zan_suite() {
 run_zan_suite "test_governance_core" "$ROOT/tests/test_governance_core.zan" "no"
 run_zan_suite "test_crash_diagnostics" "$ROOT/tests/test_crash_diagnostics.zan" "no"
 run_zan_suite "test_security_commercial" "$ROOT/tests/test_security_commercial.zan" "yes"
+run_zan_suite "test_perf_and_advanced" "$ROOT/tests/test_perf_and_advanced.zan" "no"
 
-echo "[test] ALL ZANGIT COMPLIANCE, GOVERNANCE & CORE UNIT TEST SUITES PASSED!"
+echo "[test] ALL ZANGIT COMPLIANCE, GOVERNANCE, CORE & PERF TEST SUITES PASSED!"

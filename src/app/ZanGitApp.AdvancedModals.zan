@@ -1,0 +1,403 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Threading;
+using Zan.Gui;
+using Zan.Gui.Widget;
+using Zan.Gui.Widgets;
+using ZanGit.Core;
+
+public partial class ZanGitApp : Form {
+    // ---- Advanced Git Workflow Modals: 3-Way Conflict Resolver, Pending Op Recovery,
+    //      Squash Range, Interactive Rebase, and Sparse Checkout / Git LFS ----
+
+    static int advModalSeq = 0;
+
+    static void RunResolveConflictBothAsync(RepoTabSession sess, string relPath, bool oursFirst) {
+        if (sess == null || relPath == "" || ZanGitApp.busy) { return; }
+        string repoPath = sess.repoPath;
+        ZanGitApp.SetStatus("正在保留双方改动解决冲突: " + relPath + " ...", "Resolving...");
+        ZanGitApp.RunBusyGitOp("resolve-conflict-both", (CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            return repo != null ? repo.ResolveConflictBoth(relPath, oursFirst) : new GitOpResult(false, "仓库不可用", "");
+        }, (GitOpResult r) => {
+            ZanGitApp.RecordOpResult("resolve-conflict-both", r);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static void RunPendingOpControlAsync(RepoTabSession sess, string action) {
+        if (sess == null || ZanGitApp.busy) { return; }
+        string repoPath = sess.repoPath;
+        ZanGitApp.SetStatus("正在执行 " + action + " ...", action);
+        ZanGitApp.RunBusyGitOp("pending-" + action, (CancellationToken ct) => {
+            GitRepository repo = GitRepository.Open(repoPath);
+            if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
+            if (action == "continue") { return repo.ContinuePendingOp(); }
+            if (action == "skip") { return repo.SkipPendingOp(); }
+            return repo.AbortPendingOp();
+        }, (GitOpResult r) => {
+            ZanGitApp.RecordOpResult("pending-" + action, r);
+            ZanGitApp.ReloadSessionAsync(sess);
+        });
+    }
+
+    static List<GitDiffLine> TextToPreviewLines(string header, string text) {
+        List<GitDiffLine> lines = new List<GitDiffLine>();
+        lines.Add(new GitDiffLine("M", 0, 0, header));
+        if (text == null || text == "") {
+            lines.Add(new GitDiffLine(" ", 0, 1, "(空内容或该侧已删除此文件)"));
+            return lines;
+        }
+        List<string> raw = GitDiffEngine.SplitLines(text);
+        int i = 0;
+        while (i < raw.Count && i < 1200) {
+            string ln = raw[i];
+            string kind = " ";
+            if (ln.StartsWith("<<<<<<<") || ln.StartsWith("=======") || ln.StartsWith(">>>>>>>") || ln.StartsWith("|||||||")) {
+                kind = "H";
+            }
+            lines.Add(new GitDiffLine(kind, i + 1, i + 1, ln));
+            i = i + 1;
+        }
+        return lines;
+    }
+
+    // 3-Way Conflict Resolver Modal (Base / Ours / Theirs / Worktree preview + 1-click resolution)
+    static void ShowConflictResolverModal(RepoTabSession sess, string relPath) {
+        if (sess == null || relPath == "") { return; }
+        App app = ZanGitApp.ui.GetApp();
+        string repoPath = sess.repoPath;
+        ZanGitApp.advModalSeq = ZanGitApp.advModalSeq + 1;
+        int seq = ZanGitApp.advModalSeq;
+
+        Modal dlg = new Modal("三方冲突合并器 — " + relPath);
+        dlg.Width(860);
+        dlg.Height(580);
+        bool modalClosed = false;
+        dlg.Close.Add(() => { modalClosed = true; });
+
+        Panel root = Panel.Column();
+        root.AddClass("flex-1 gap-8");
+        root.Grow();
+
+        Label infoLbl = new Label("正在从 .git/index 读取三方冲突快照 (Base / Ours / Theirs)...");
+        infoLbl.AddClass("small muted");
+        root.Add(infoLbl);
+
+        Flex tabBar = Flex.Row();
+        tabBar.AddClass("gap-6");
+        Button btnOurs = new Button("当前分支 (Ours)"); btnOurs.AddClass("small");
+        Button btnTheirs = new Button("传入分支 (Theirs)"); btnTheirs.AddClass("small");
+        Button btnBase = new Button("共同祖先 (Base)"); btnBase.AddClass("small");
+        Button btnWt = new Button("工作区冲突全文"); btnWt.AddClass("small");
+        tabBar.Add(btnOurs); tabBar.Add(btnTheirs); tabBar.Add(btnBase); tabBar.Add(btnWt);
+        root.Add(tabBar);
+
+        Panel box = Panel.Column();
+        box.AddClass("zgit-modal-list-box flex-1");
+        box.Grow();
+
+        List<GitDiffLine> curLines = new List<GitDiffLine>();
+        curLines.Add(new GitDiffLine("M", 0, 0, "加载中..."));
+        ListView<GitDiffLine> lv = new ListView<GitDiffLine>(DiffLineRow.Of);
+        lv.Class = "zgit-list flex-1 flat";
+        lv.Grow();
+        lv.WithFixedRowHeight(22);
+        lv.Bind(curLines);
+        box.Add(lv);
+        root.Add(box);
+
+        GitConflictSides loaded = new GitConflictSides(relPath);
+
+        btnOurs.Click.Add(() => {
+            lv.Bind(ZanGitApp.TextToPreviewLines("当前分支版本 (Index Stage 2 — Ours)", loaded.oursText));
+            app.RequestRedraw();
+        });
+        btnTheirs.Click.Add(() => {
+            lv.Bind(ZanGitApp.TextToPreviewLines("传入分支版本 (Index Stage 3 — Theirs)", loaded.theirsText));
+            app.RequestRedraw();
+        });
+        btnBase.Click.Add(() => {
+            lv.Bind(ZanGitApp.TextToPreviewLines("共同祖先版本 (Index Stage 1 — Base)", loaded.baseText));
+            app.RequestRedraw();
+        });
+        btnWt.Click.Add(() => {
+            lv.Bind(ZanGitApp.TextToPreviewLines("工作区当前内容 (含冲突标记)", loaded.worktreeText));
+            app.RequestRedraw();
+        });
+
+        Button actOurs = new Button("采用当前 (--ours)"); actOurs.AddClass("small");
+        actOurs.Click.Add(() => { dlg.Hide(); ZanGitApp.RunResolveConflictAsync(sess, relPath, "ours"); });
+
+        Button actTheirs = new Button("采用传入 (--theirs)"); actTheirs.AddClass("small");
+        actTheirs.Click.Add(() => { dlg.Hide(); ZanGitApp.RunResolveConflictAsync(sess, relPath, "theirs"); });
+
+        Button actBoth = new Button("保留双方 (Ours+Theirs)"); actBoth.AddClass("primary small");
+        actBoth.Click.Add(() => { dlg.Hide(); ZanGitApp.RunResolveConflictBothAsync(sess, relPath, true); });
+
+        Button actMark = new Button("标记工作区已解决"); actMark.AddClass("small");
+        actMark.Click.Add(() => { dlg.Hide(); ZanGitApp.RunResolveConflictAsync(sess, relPath, "mark"); });
+
+        Button closeBtn = new Button("关闭"); closeBtn.AddClass("small");
+        closeBtn.Click.Add(() => { dlg.Hide(); });
+
+        List<Control> acts = new List<Control>();
+        acts.Add(actOurs); acts.Add(actTheirs); acts.Add(actBoth); acts.Add(actMark); acts.Add(closeBtn);
+        dlg.Actions(acts);
+        dlg.Content(root);
+        dlg.Show(app);
+
+        ZanGitApp.RunSafeBg<GitConflictSides>("conflict-sides", (CancellationToken ct) => {
+            if (ct.IsCancellationRequested) { return new GitConflictSides(relPath); }
+            GitRepository repo = GitRepository.Open(repoPath);
+            return repo != null ? repo.GetConflictSides(relPath) : new GitConflictSides(relPath);
+        }, (GitConflictSides s) => {
+            if (modalClosed || seq != ZanGitApp.advModalSeq) { return; }
+            loaded = s;
+            string flags = "Base: " + (s.hasBase ? "有" : "无") + "  |  Ours: " + (s.hasOurs ? "有" : "无") + "  |  Theirs: " + (s.hasTheirs ? "有" : "无");
+            infoLbl.SetText("三方快照已加载 — " + flags + "（可点击上方标签对比后一键解决）");
+            lv.Bind(ZanGitApp.TextToPreviewLines("工作区当前内容 (含冲突标记)", s.worktreeText));
+            app.RequestRedraw();
+        }, null);
+    }
+
+    // Squash Range Modal (squashes baseOid..HEAD into one clean commit)
+    static void PromptSquashOntoModal(RepoTabSession sess, string baseOid, string shortSha) {
+        if (sess == null || baseOid == "" || ZanGitApp.busy) { return; }
+        string repoPath = sess.repoPath;
+        ZanGitApp.PromptSingleTextModal(
+            "压缩提交范围 (Squash " + shortSha + "..HEAD)",
+            "将基线提交 " + shortSha + " 之上至当前 HEAD 的全部线性提交合并为 1 个新提交：",
+            "输入合并后的提交说明，例如 feat: consolidate feature changes",
+            "",
+            "执行压缩",
+            (string msg) => {
+                ZanGitApp.RunBusyGitOp("squash-range", (CancellationToken ct) => {
+                    GitRepository repo = GitRepository.Open(repoPath);
+                    return repo != null ? repo.SquashCommitsOnto(baseOid, msg) : new GitOpResult(false, "仓库不可用", "");
+                }, (GitOpResult r) => {
+                    ZanGitApp.RecordOpResult("squash-range", r);
+                    ZanGitApp.ReloadSessionAsync(sess);
+                });
+            }
+        );
+    }
+
+    // Interactive Rebase Modal (cycle pick / squash / fixup / drop on baseOid..HEAD)
+    static void ShowInteractiveRebaseModal(RepoTabSession sess, string baseOid, string shortSha) {
+        if (sess == null || baseOid == "" || ZanGitApp.busy) { return; }
+        App app = ZanGitApp.ui.GetApp();
+        string repoPath = sess.repoPath;
+        ZanGitApp.advModalSeq = ZanGitApp.advModalSeq + 1;
+        int seq = ZanGitApp.advModalSeq;
+
+        Modal dlg = new Modal("交互式变基 (Interactive Rebase) — 基于 " + shortSha);
+        dlg.Width(760);
+        dlg.Height(520);
+        bool modalClosed = false;
+        dlg.Close.Add(() => { modalClosed = true; });
+
+        Panel root = Panel.Column();
+        root.AddClass("flex-1 gap-8");
+        root.Grow();
+
+        Label tipLbl = new Label("正在加载 " + shortSha + "..HEAD 提交序列...");
+        tipLbl.AddClass("small muted");
+        root.Add(tipLbl);
+
+        List<GitRebaseStep> steps = new List<GitRebaseStep>();
+        List<GitDiffLine> displayLines = new List<GitDiffLine>();
+        displayLines.Add(new GitDiffLine("M", 0, 0, "加载中..."));
+
+        Panel box = Panel.Column();
+        box.AddClass("zgit-modal-list-box flex-1");
+        box.Grow();
+
+        ListView<GitDiffLine> lv = new ListView<GitDiffLine>(DiffLineRow.Of);
+        lv.Class = "zgit-list flex-1 flat";
+        lv.Grow();
+        lv.WithFixedRowHeight(24);
+        lv.Bind(displayLines);
+        box.Add(lv);
+        root.Add(box);
+
+        Flex opBar = Flex.Row();
+        opBar.AddClass("gap-6");
+        Button btnPick = new Button("设为 pick"); btnPick.AddClass("small");
+        Button btnSquash = new Button("设为 squash"); btnSquash.AddClass("small");
+        Button btnFixup = new Button("设为 fixup"); btnFixup.AddClass("small");
+        Button btnDrop = new Button("设为 drop"); btnDrop.AddClass("small");
+        opBar.Add(btnPick); opBar.Add(btnSquash); opBar.Add(btnFixup); opBar.Add(btnDrop);
+        root.Add(opBar);
+
+        Action refreshList = () => {
+            List<GitDiffLine> rows = new List<GitDiffLine>();
+            int i = 0;
+            while (i < steps.Count) {
+                GitRebaseStep st = steps[i];
+                string kind = st.action == "drop" ? "-" : (st.action == "pick" ? "+" : "H");
+                rows.Add(new GitDiffLine(kind, i + 1, i + 1, "[" + st.action.ToUpper() + "]  " + st.shortOid + "  " + st.summary));
+                i = i + 1;
+            }
+            if (rows.Count == 0) {
+                rows.Add(new GitDiffLine(" ", 0, 1, "(所选基线提交之上没有可交互式变基的线性提交)"));
+            }
+            lv.Bind(rows);
+            app.RequestRedraw();
+        };
+
+        Action<string> setAct = (string act) => {
+            int idx = lv.SelectedIndex();
+            if (idx < 0 || idx >= steps.Count) { return; }
+            if (idx == 0 && (act == "squash" || act == "fixup")) {
+                Message.Info(app, "首条提交不能设为 squash/fixup");
+                return;
+            }
+            steps[idx].action = act;
+            refreshList();
+        };
+
+        btnPick.Click.Add(() => { setAct("pick"); });
+        btnSquash.Click.Add(() => { setAct("squash"); });
+        btnFixup.Click.Add(() => { setAct("fixup"); });
+        btnDrop.Click.Add(() => { setAct("drop"); });
+
+        Button runBtn = new Button("执行变基");
+        runBtn.AddClass("primary small");
+        runBtn.Click.Add(() => {
+            if (steps.Count == 0) { dlg.Hide(); return; }
+            dlg.Hide();
+            ZanGitApp.RunBusyGitOp("interactive-rebase", (CancellationToken ct) => {
+                GitRepository repo = GitRepository.Open(repoPath);
+                return repo != null ? repo.InteractiveRebaseExecute(baseOid, steps) : new GitOpResult(false, "仓库不可用", "");
+            }, (GitOpResult r) => {
+                ZanGitApp.RecordOpResult("interactive-rebase", r);
+                ZanGitApp.ReloadSessionAsync(sess);
+            });
+        });
+
+        Button closeBtn = new Button("取消");
+        closeBtn.AddClass("small");
+        closeBtn.Click.Add(() => { dlg.Hide(); });
+
+        List<Control> acts = new List<Control>();
+        acts.Add(closeBtn); acts.Add(runBtn);
+        dlg.Actions(acts);
+        dlg.Content(root);
+        dlg.Show(app);
+
+        ZanGitApp.RunSafeBg<List<GitCommit>>("rebase-plan", (CancellationToken ct) => {
+            if (ct.IsCancellationRequested) { return new List<GitCommit>(); }
+            GitRepository repo = GitRepository.Open(repoPath);
+            return repo != null ? repo.ListCommitsSince(baseOid, 64) : new List<GitCommit>();
+        }, (List<GitCommit> commits) => {
+            if (modalClosed || seq != ZanGitApp.advModalSeq) { return; }
+            steps.Clear();
+            int i = 0;
+            while (i < commits.Count) {
+                steps.Add(new GitRebaseStep("pick", commits[i].oid, commits[i].summary));
+                i = i + 1;
+            }
+            tipLbl.SetText("共 " + Convert.ToString(steps.Count) + " 个线性提交（由旧到新）：选中行后点击下方按钮切换动作，确认后执行。");
+            refreshList();
+        }, null);
+    }
+
+    // Sparse Checkout & Git LFS Quick Management Modal
+    static void ShowSparseAndLfsModal(RepoTabSession sess) {
+        if (sess == null) { return; }
+        App app = ZanGitApp.ui.GetApp();
+        string repoPath = sess.repoPath;
+        GitRepository snapRepo = GitRepository.Open(repoPath);
+        List<string> curPatterns = snapRepo != null ? snapRepo.GetSparseCheckoutPatterns() : new List<string>();
+        bool lfsOk = GitRepository.IsLfsInstalled();
+
+        Modal dlg = new Modal("稀疏检出 (Sparse Checkout) 与 Git LFS");
+        dlg.Width(640);
+        dlg.Height(400);
+
+        Panel root = Panel.Column();
+        root.AddClass("flex-1 gap-8");
+        root.Grow();
+
+        Label scLbl = new Label("稀疏检出目录路径（每行一个目录，例如 src/core）：");
+        scLbl.AddClass("small");
+        root.Add(scLbl);
+
+        StringBuilder initSb = new StringBuilder();
+        int i = 0;
+        while (i < curPatterns.Count) {
+            initSb.Append(curPatterns[i]);
+            initSb.Append("\n");
+            i = i + 1;
+        }
+        TextArea scArea = new TextArea("每行输入一个要检出的子目录路径...");
+        scArea.AddClass("zgit-textarea flex-1 small");
+        scArea.Grow();
+        scArea.SetText(initSb.ToString().Trim());
+        root.Add(scArea);
+
+        Label lfsLbl = new Label("Git LFS 状态: " + (lfsOk ? "已安装 git-lfs，可直接拉取大文件对象" : "未检测到 git-lfs（如需使用请先安装 git-lfs）"));
+        lfsLbl.AddClass("small muted");
+        root.Add(lfsLbl);
+
+        Button btnApplySc = new Button("应用稀疏检出"); btnApplySc.AddClass("primary small");
+        btnApplySc.Click.Add(() => {
+            List<string> lines = GitDiffEngine.SplitLines(scArea.GetText());
+            List<string> dirs = new List<string>();
+            int k = 0;
+            while (k < lines.Count) {
+                string t = lines[k].Trim();
+                if (t != "" && !t.StartsWith("#")) { dirs.Add(t); }
+                k = k + 1;
+            }
+            if (dirs.Count == 0) {
+                Message.Info(app, "请输入至少一个目录路径，或点击「关闭稀疏检出」");
+                return;
+            }
+            dlg.Hide();
+            ZanGitApp.RunBusyGitOp("sparse-set", (CancellationToken ct) => {
+                GitRepository r = GitRepository.Open(repoPath);
+                return r != null ? r.SetSparseCheckout(dirs) : new GitOpResult(false, "仓库不可用", "");
+            }, (GitOpResult res) => {
+                ZanGitApp.RecordOpResult("sparse-set", res);
+                ZanGitApp.ReloadSessionAsync(sess);
+            });
+        });
+
+        Button btnDisableSc = new Button("关闭稀疏检出"); btnDisableSc.AddClass("small");
+        btnDisableSc.Click.Add(() => {
+            dlg.Hide();
+            ZanGitApp.RunBusyGitOp("sparse-disable", (CancellationToken ct) => {
+                GitRepository r = GitRepository.Open(repoPath);
+                return r != null ? r.DisableSparseCheckout() : new GitOpResult(false, "仓库不可用", "");
+            }, (GitOpResult res) => {
+                ZanGitApp.RecordOpResult("sparse-disable", res);
+                ZanGitApp.ReloadSessionAsync(sess);
+            });
+        });
+
+        Button btnLfsPull = new Button("拉取 LFS 大文件"); btnLfsPull.AddClass("small");
+        btnLfsPull.Click.Add(() => {
+            dlg.Hide();
+            ZanGitApp.RunBusyGitOp("lfs-pull", (CancellationToken ct) => {
+                GitRepository r = GitRepository.Open(repoPath);
+                return r != null ? r.LfsPull() : new GitOpResult(false, "仓库不可用", "");
+            }, (GitOpResult res) => {
+                ZanGitApp.RecordOpResult("lfs-pull", res);
+                ZanGitApp.ReloadSessionAsync(sess);
+            });
+        });
+
+        Button closeBtn = new Button("关闭"); closeBtn.AddClass("small");
+        closeBtn.Click.Add(() => { dlg.Hide(); });
+
+        List<Control> acts = new List<Control>();
+        acts.Add(btnDisableSc); acts.Add(btnLfsPull); acts.Add(closeBtn); acts.Add(btnApplySc);
+        dlg.Actions(acts);
+        dlg.Content(root);
+        dlg.Show(app);
+    }
+}

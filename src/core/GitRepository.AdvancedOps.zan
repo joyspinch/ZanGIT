@@ -1,0 +1,450 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+namespace ZanGit.Core {
+    public class GitConflictSides {
+        public string path;
+        public string baseText;
+        public string oursText;
+        public string theirsText;
+        public string worktreeText;
+        public bool hasBase;
+        public bool hasOurs;
+        public bool hasTheirs;
+
+        public GitConflictSides(string relPath) {
+            this.path = relPath;
+            this.baseText = "";
+            this.oursText = "";
+            this.theirsText = "";
+            this.worktreeText = "";
+            this.hasBase = false;
+            this.hasOurs = false;
+            this.hasTheirs = false;
+        }
+    }
+
+    public class GitRebaseStep {
+        public string action;     // "pick", "reword", "squash", "fixup", "drop"
+        public string oid;
+        public string shortOid;
+        public string summary;
+
+        public GitRebaseStep(string act, string commitOid, string sum) {
+            this.action = (act != null && act != "") ? act : "pick";
+            this.oid = commitOid != null ? commitOid : "";
+            this.shortOid = GitOid.Short(this.oid);
+            this.summary = sum != null ? sum : "";
+        }
+    }
+
+    // High-level Git workflows:
+    // - Pure-Zan in-progress op detection (merge / rebase / cherry-pick / revert) & continue/abort/skip
+    // - 3-way conflict side extraction (index stages 1/2/3) & Keep-Both atomic resolution
+    // - Squash commit range & deterministic Interactive Rebase
+    // - Shallow/Sparse Clone, Sparse Checkout management, Sign-off / GPG-signed Commit, and Git LFS helpers
+    public partial class GitRepository {
+        // Pure-Zan detection of active multi-step Git state (zero subprocesses).
+        public string GetInProgressOp() {
+            if (Directory.Exists(Path.Combine(this.gitDir, "rebase-merge")) ||
+                Directory.Exists(Path.Combine(this.gitDir, "rebase-apply"))) {
+                return "rebase";
+            }
+            if (File.Exists(Path.Combine(this.gitDir, "MERGE_HEAD"))) { return "merge"; }
+            if (File.Exists(Path.Combine(this.gitDir, "CHERRY_PICK_HEAD"))) { return "cherry-pick"; }
+            if (File.Exists(Path.Combine(this.gitDir, "REVERT_HEAD"))) { return "revert"; }
+            return "";
+        }
+
+        public GitOpResult ContinuePendingOp() {
+            string op = this.GetInProgressOp();
+            if (op == "") { return new GitOpResult(false, "当前没有进行中的合并/变基/拣选/撤销操作", ""); }
+            List<string> args = new List<string>();
+            args.Add("-c"); args.Add("core.editor=true");
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add(op);
+            args.Add("--continue");
+            return this.RunGitHelper(args, "已继续 " + op + " 操作", "继续 " + op + " 失败（请确认冲突已全部解决并暂存）");
+        }
+
+        public GitOpResult AbortPendingOp() {
+            string op = this.GetInProgressOp();
+            if (op == "") { return new GitOpResult(false, "当前没有可中止的操作", ""); }
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add(op);
+            args.Add("--abort");
+            return this.RunGitHelper(args, "已中止 " + op + " 操作并恢复原状态", "中止 " + op + " 失败");
+        }
+
+        public GitOpResult SkipPendingOp() {
+            string op = this.GetInProgressOp();
+            if (op != "rebase" && op != "cherry-pick" && op != "revert") {
+                return new GitOpResult(false, "当前操作 (" + (op != "" ? op : "无") + ") 不支持跳过提交", "");
+            }
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add(op);
+            args.Add("--skip");
+            return this.RunGitHelper(args, "已跳过当前 " + op + " 提交", "跳过当前提交失败");
+        }
+
+        // Pure-Zan 3-way conflict side extraction from .git/index stages 1 (base), 2 (ours), 3 (theirs).
+        public GitConflictSides GetConflictSides(string relPath) {
+            string clean = GitRepository.NormalizeRelPath(relPath != null ? relPath : "");
+            GitConflictSides res = new GitConflictSides(clean);
+            if (clean == "") { return res; }
+            this.index.Load();
+
+            GitIndexEntry e1 = null;
+            if (this.index.stage1ByPath.TryGetValue(clean, out e1) && e1 != null) {
+                res.hasBase = true;
+                res.baseText = GitRepository.DecodeUtf8Safe(this.store.ReadBlobBytes(e1.oid));
+            }
+            GitIndexEntry e2 = null;
+            if (this.index.stage2ByPath.TryGetValue(clean, out e2) && e2 != null) {
+                res.hasOurs = true;
+                res.oursText = GitRepository.DecodeUtf8Safe(this.store.ReadBlobBytes(e2.oid));
+            }
+            GitIndexEntry e3 = null;
+            if (this.index.stage3ByPath.TryGetValue(clean, out e3) && e3 != null) {
+                res.hasTheirs = true;
+                res.theirsText = GitRepository.DecodeUtf8Safe(this.store.ReadBlobBytes(e3.oid));
+            }
+            string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
+            if (File.Exists(fullPath)) {
+                res.worktreeText = GitRepository.DecodeUtf8Safe(File.ReadAllBytes(fullPath));
+            }
+            return res;
+        }
+
+        private static string DecodeUtf8Safe(byte[] data) {
+            if (data == null || data.Length == 0) { return ""; }
+            if (GitDiffEngine.IsBinary(data)) { return "(二进制文件内容，长度 " + Convert.ToString(data.Length) + " 字节)"; }
+            return Encoding.UTF8.GetString(data).Replace("\r\n", "\n");
+        }
+
+        // Pure-Zan Keep-Both conflict resolution: strips conflict markers while keeping both sides, writes atomically & stages.
+        public GitOpResult ResolveConflictBoth(string relPath, bool oursFirst) {
+            string clean = GitRepository.NormalizeRelPath(relPath != null ? relPath : "");
+            if (clean == "") { return new GitOpResult(false, "文件路径为空", ""); }
+            GitConflictSides sides = this.GetConflictSides(clean);
+            string fullPath = GitPlatform.ToNativePath(this.workDir, clean);
+            string merged = "";
+            if (sides.worktreeText.IndexOf("<<<<<<<") >= 0 && sides.worktreeText.IndexOf(">>>>>>>") >= 0) {
+                merged = GitRepository.StripConflictMarkersKeepBoth(sides.worktreeText, oursFirst);
+            } else {
+                StringBuilder sb = new StringBuilder();
+                string first = oursFirst ? sides.oursText : sides.theirsText;
+                string second = oursFirst ? sides.theirsText : sides.oursText;
+                if (first != "") {
+                    sb.Append(first);
+                    if (!first.EndsWith("\n")) { sb.Append("\n"); }
+                }
+                if (second != "") {
+                    sb.Append(second);
+                    if (!second.EndsWith("\n")) { sb.Append("\n"); }
+                }
+                merged = sb.ToString();
+            }
+            string parentDir = Path.GetDirectoryName(fullPath);
+            if (parentDir != null && parentDir != "") { Directory.CreateDirectoryRecursive(parentDir); }
+            GitPlatform.WriteTextAtomic(fullPath, merged, false);
+            GitOpResult sr = this.StageFile(clean);
+            if (!sr.ok) { return sr; }
+            string orderLbl = oursFirst ? "当前 + 传入" : "传入 + 当前";
+            return new GitOpResult(true, "已保留双方改动 (" + orderLbl + ") 并暂存: " + clean, sr.output);
+        }
+
+        private static string StripConflictMarkersKeepBoth(string text, bool oursFirst) {
+            List<string> lines = GitDiffEngine.SplitLines(text);
+            StringBuilder outSb = new StringBuilder();
+            StringBuilder oursBuf = new StringBuilder();
+            StringBuilder theirsBuf = new StringBuilder();
+            int state = 0; // 0=normal, 1=ours, 2=base(diff3), 3=theirs
+            int i = 0;
+            while (i < lines.Count) {
+                string ln = lines[i];
+                if (state == 0 && ln.StartsWith("<<<<<<<")) {
+                    state = 1;
+                    oursBuf = new StringBuilder();
+                    theirsBuf = new StringBuilder();
+                } else if (state == 1 && ln.StartsWith("|||||||")) {
+                    state = 2;
+                } else if ((state == 1 || state == 2) && ln.StartsWith("=======")) {
+                    state = 3;
+                } else if (state == 3 && ln.StartsWith(">>>>>>>")) {
+                    if (oursFirst) {
+                        outSb.Append(oursBuf.ToString());
+                        outSb.Append(theirsBuf.ToString());
+                    } else {
+                        outSb.Append(theirsBuf.ToString());
+                        outSb.Append(oursBuf.ToString());
+                    }
+                    state = 0;
+                } else if (state == 1) {
+                    oursBuf.Append(ln);
+                    oursBuf.Append("\n");
+                } else if (state == 3) {
+                    theirsBuf.Append(ln);
+                    theirsBuf.Append("\n");
+                } else if (state == 0) {
+                    outSb.Append(ln);
+                    outSb.Append("\n");
+                }
+                i = i + 1;
+            }
+            return outSb.ToString();
+        }
+
+        // Collect linear commits in baseOid..HEAD (oldest-first) for Squash / Interactive Rebase planning.
+        public List<GitCommit> ListCommitsSince(string baseOid, int maxCount) {
+            List<GitCommit> rev = new List<GitCommit>();
+            string baseFull = this.ResolveRef(baseOid);
+            if (baseFull == "" || this.headOid == "" || baseFull == this.headOid) { return rev; }
+            if (maxCount <= 0) { maxCount = 64; }
+            string cur = this.headOid;
+            bool reached = false;
+            int guard = 0;
+            while (cur != "" && guard < maxCount) {
+                if (cur == baseFull) { reached = true; break; }
+                GitCommit c = this.store.ParseCommit(cur);
+                if (c == null) { break; }
+                rev.Add(c);
+                if (c.parents.Count == 0) { break; }
+                cur = c.parents[0];
+                guard = guard + 1;
+            }
+            if (!reached) { return new List<GitCommit>(); }
+            List<GitCommit> ordered = new List<GitCommit>();
+            int k = rev.Count - 1;
+            while (k >= 0) {
+                ordered.Add(rev[k]);
+                k = k - 1;
+            }
+            return ordered;
+        }
+
+        // Pure-Zan Squash Range: squashes all commits in baseOid..HEAD into a single commit cleanly.
+        public GitOpResult SquashCommitsOnto(string baseOid, string newMessage) {
+            string msg = newMessage != null ? newMessage.Trim() : "";
+            if (msg == "") { return new GitOpResult(false, "压缩提交说明不能为空", ""); }
+            if (this.GetInProgressOp() != "") {
+                return new GitOpResult(false, "存在进行中的操作，请先完成或中止后再压缩提交", "");
+            }
+            List<GitStatusItem> dirty = this.GetStatus();
+            if (dirty.Count > 0) {
+                return new GitOpResult(false, "工作区或暂存区存在未提交改动，请先提交或贮藏后再压缩历史", "");
+            }
+            List<GitCommit> range = this.ListCommitsSince(baseOid, 128);
+            if (range.Count < 2) {
+                return new GitOpResult(false, "所选基线提交之上至少需要 2 个线性提交才能执行压缩", "");
+            }
+            string baseFull = this.ResolveRef(baseOid);
+            GitOpResult rr = this.ResetTo(baseFull, "soft");
+            if (!rr.ok) { return rr; }
+            GitOpResult cr = this.Commit(msg, false);
+            if (!cr.ok) { return cr; }
+            return new GitOpResult(true, "已将 " + Convert.ToString(range.Count) + " 个提交压缩为 " + GitOid.Short(cr.output), cr.output);
+        }
+
+        // Deterministic non-hanging Interactive Rebase (pick / squash / fixup / drop) using GIT_SEQUENCE_EDITOR.
+        public GitOpResult InteractiveRebaseExecute(string baseOid, List<GitRebaseStep> steps) {
+            if (steps == null || steps.Count == 0) {
+                return new GitOpResult(false, "变基计划为空", "");
+            }
+            if (this.GetInProgressOp() != "") {
+                return new GitOpResult(false, "存在进行中的操作，请先完成或中止", "");
+            }
+            string baseFull = this.ResolveRef(baseOid);
+            if (baseFull == "") {
+                return new GitOpResult(false, "无效的基线提交: " + baseOid, "");
+            }
+            StringBuilder todo = new StringBuilder();
+            int i = 0;
+            while (i < steps.Count) {
+                GitRebaseStep st = steps[i];
+                string act = st.action != null ? st.action.Trim().ToLower() : "pick";
+                if (act != "pick" && act != "squash" && act != "fixup" && act != "drop") { act = "pick"; }
+                todo.Append(act);
+                todo.Append(" ");
+                todo.Append(st.oid);
+                todo.Append(" ");
+                todo.Append(st.summary.Replace("\n", " ").Replace("\r", ""));
+                todo.Append("\n");
+                i = i + 1;
+            }
+            string tmpDir = Path.Combine(this.gitDir, "zangit-rebase-tmp");
+            Directory.CreateDirectoryRecursive(tmpDir);
+            string todoFile = Path.Combine(tmpDir, "rebase-todo.txt");
+            GitPlatform.WriteTextAtomic(todoFile, todo.ToString(), false);
+
+            string seqEditor = "";
+            if (GitPlatform.IsWindows()) {
+                string batPath = Path.Combine(tmpDir, "seq-ed.cmd");
+                GitPlatform.WriteTextAtomic(batPath, "@echo off\r\ncopy /Y \"" + todoFile + "\" \"%~1\" >nul\r\n", false);
+                seqEditor = batPath;
+            } else {
+                string shPath = Path.Combine(tmpDir, "seq-ed.sh");
+                GitPlatform.WriteTextAtomic(shPath, "#!/bin/sh\ncp \"" + todoFile + "\" \"$1\"\n", false);
+                File.SetExecutable(shPath, true);
+                seqEditor = shPath;
+            }
+
+            List<string> args = new List<string>();
+            args.Add("-c"); args.Add("sequence.editor=" + seqEditor);
+            args.Add("-c"); args.Add("core.editor=true");
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("rebase"); args.Add("-i"); args.Add(baseFull);
+
+            GitOpResult r = this.RunGitHelper(args, "交互式变基已完成", "交互式变基中断（如遇冲突请解决后继续或中止）");
+            GitRepository.CleanupTempDirSafe(tmpDir);
+            return r;
+        }
+
+        private static void CleanupTempDirSafe(string dir) {
+            if (!Directory.Exists(dir)) { return; }
+            List<string> files = Directory.GetFiles(dir);
+            int i = 0;
+            while (i < files.Count) {
+                try { File.Delete(files[i]); } catch (Exception) { }
+                i = i + 1;
+            }
+            try { Directory.Delete(dir); } catch (Exception) { }
+        }
+
+        // Commit with optional Signed-off-by trailer and optional GPG/SSH signature (-S).
+        public GitOpResult CommitWithOptions(string message, bool amend, bool signOff, bool gpgSign) {
+            string msg = message != null ? message.Trim() : "";
+            if (msg == "") { return new GitOpResult(false, "提交说明不能为空", ""); }
+            if (signOff && msg.IndexOf("Signed-off-by:") < 0) {
+                string uName = this.GetEffectiveConfig("user", "", "name");
+                string uEmail = this.GetEffectiveConfig("user", "", "email");
+                if (uName == "") { uName = "ZanGIT User"; }
+                if (uEmail == "") { uEmail = "user@localhost"; }
+                msg = msg + "\n\nSigned-off-by: " + uName + " <" + uEmail + ">";
+            }
+            if (!gpgSign) {
+                return this.Commit(msg, amend);
+            }
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("commit");
+            args.Add("-S");
+            if (amend) { args.Add("--amend"); }
+            args.Add("-m"); args.Add(msg);
+            return this.RunGitHelper(args, "已创建签名提交", "签名提交失败（请检查 GPG/SSH 签名配置）");
+        }
+
+        // Clone with optional shallow depth (--depth N) and sparse-checkout (--sparse / --no-checkout).
+        public static GitOpResult CloneWithOptions(string url, string targetDir, int shallowDepth, bool sparse) {
+            if (url == null || url.Trim().Length == 0) {
+                return new GitOpResult(false, "Clone URL 不能为空", "");
+            }
+            string cleanUrl = url.Trim();
+            string normDir = GitRepository.NormalizeUserPath(targetDir);
+            if (normDir == "") {
+                return new GitOpResult(false, "目标目录不能为空", "");
+            }
+            GitAuthManager auth = GitAuthManager.Load();
+            List<string> args = auth.BuildGitNetworkPrefixArgs("", cleanUrl);
+            args.Add("clone");
+            if (shallowDepth > 0) {
+                args.Add("--depth");
+                args.Add(Convert.ToString(shallowDepth));
+            }
+            if (sparse) {
+                args.Add("--sparse");
+            }
+            args.Add(cleanUrl);
+            args.Add(normDir);
+            ProcessResult pr = Process.CaptureSafe("git", args, 120000);
+            string combined = pr.Text().Trim();
+            if (pr.Ok()) {
+                return new GitOpResult(true, "克隆成功: " + normDir, combined);
+            }
+            GitAuthDiagnosis diag = GitAuthManager.DiagnoseError(combined, cleanUrl);
+            if (diag.IsAuthOrCertIssue()) {
+                return new GitOpResult(false, "克隆失败 — " + diag.title, combined);
+            }
+            string firstErr = combined != "" ? GitRepository.FirstLine(combined) : "";
+            return new GitOpResult(false, "克隆失败" + (firstErr != "" ? (": " + firstErr) : (" (exit " + Convert.ToString(pr.ExitCode()) + ")")), combined);
+        }
+
+        // Sparse Checkout management (read patterns, set cone/non-cone patterns, disable).
+        public List<string> GetSparseCheckoutPatterns() {
+            List<string> patterns = new List<string>();
+            string scFile = Path.Combine(Path.Combine(this.gitDir, "info"), "sparse-checkout");
+            if (!File.Exists(scFile)) { return patterns; }
+            List<string> lines = GitDiffEngine.SplitLines(File.ReadAllText(scFile));
+            int i = 0;
+            while (i < lines.Count) {
+                string ln = lines[i].Trim();
+                if (ln != "" && !ln.StartsWith("#")) { patterns.Add(ln); }
+                i = i + 1;
+            }
+            return patterns;
+        }
+
+        public GitOpResult SetSparseCheckout(List<string> paths) {
+            if (paths == null || paths.Count == 0) {
+                return new GitOpResult(false, "稀疏检出目录列表不能为空", "");
+            }
+            List<string> refArgs = new List<string>();
+            refArgs.Add("-C"); refArgs.Add(this.workDir);
+            refArgs.Add("update-index"); refArgs.Add("-q"); refArgs.Add("--refresh");
+            Process.CaptureSafe("git", refArgs, 15000);
+
+            List<string> initArgs = new List<string>();
+            initArgs.Add("-C"); initArgs.Add(this.workDir);
+            initArgs.Add("sparse-checkout"); initArgs.Add("init"); initArgs.Add("--cone");
+            Process.CaptureSafe("git", initArgs, 15000);
+
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("sparse-checkout"); args.Add("set");
+            int i = 0;
+            while (i < paths.Count) {
+                string p = paths[i] != null ? paths[i].Trim() : "";
+                if (p != "") { args.Add(p); }
+                i = i + 1;
+            }
+            return this.RunGitHelper(args, "已更新稀疏检出目录", "配置稀疏检出失败");
+        }
+
+        public GitOpResult DisableSparseCheckout() {
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("sparse-checkout"); args.Add("disable");
+            return this.RunGitHelper(args, "已关闭稀疏检出并恢复完整工作区", "关闭稀疏检出失败");
+        }
+
+        // Git LFS helpers.
+        public static bool IsLfsInstalled() {
+            List<string> args = new List<string>();
+            args.Add("lfs"); args.Add("version");
+            ProcessResult pr = Process.CaptureSafe("git", args, 5000);
+            return pr.Ok();
+        }
+
+        public GitOpResult LfsPull() {
+            GitAuthManager auth = GitAuthManager.Load();
+            List<string> args = auth.BuildGitNetworkPrefixArgs(this.workDir, "");
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("lfs"); args.Add("pull");
+            return this.RunGitHelper(args, "Git LFS 大文件拉取完成", "Git LFS 拉取失败（请确认已安装 git-lfs）");
+        }
+
+        public GitOpResult LfsTrack(string pattern) {
+            string p = pattern != null ? pattern.Trim() : "";
+            if (p == "") { return new GitOpResult(false, "LFS 匹配模式不能为空（例如 *.psd）", ""); }
+            List<string> args = new List<string>();
+            args.Add("-C"); args.Add(this.workDir);
+            args.Add("lfs"); args.Add("track"); args.Add(p);
+            return this.RunGitHelper(args, "已添加 Git LFS 追踪规则: " + p, "添加 Git LFS 追踪规则失败");
+        }
+    }
+}

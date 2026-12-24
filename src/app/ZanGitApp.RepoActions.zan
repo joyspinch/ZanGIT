@@ -45,6 +45,8 @@ public partial class ZanGitApp : Form {
         menu.AddSeparator();
         menu.AddItem("拣选此提交 (Cherry-Pick)", () => { ZanGitApp.DoCommitPickOrRevert(sess, oid, "cherry-pick"); });
         menu.AddItem("撤销此提交 (Revert)", () => { ZanGitApp.DoCommitPickOrRevert(sess, oid, "revert"); });
+        menu.AddItem("压缩此提交之上的提交 (Squash Range)...", () => { ZanGitApp.PromptSquashOntoModal(sess, oid, shortSha); });
+        menu.AddItem("基于此提交交互式变基 (Interactive Rebase)...", () => { ZanGitApp.ShowInteractiveRebaseModal(sess, oid, shortSha); });
         menu.AddSeparator();
         menu.AddItem("重置当前分支到此 — Soft (保留暂存)", () => { ZanGitApp.DoResetToCommit(sess, oid, "soft"); });
         menu.AddItem("重置当前分支到此 — Mixed (保留修改)", () => { ZanGitApp.DoResetToCommit(sess, oid, "mixed"); });
@@ -95,11 +97,17 @@ public partial class ZanGitApp : Form {
 
         ContextMenu menu = new ContextMenu();
         if (activePath != "" && ZanGitApp.IsPathConflicted(sess, activePath)) {
+            menu.AddItem("打开三方冲突合并器 (Base / Ours / Theirs)...", () => {
+                ZanGitApp.ShowConflictResolverModal(sess, activePath);
+            });
             menu.AddItem("采用当前分支版本 (--ours) 并标记解决", () => {
                 ZanGitApp.RunResolveConflictAsync(sess, activePath, "ours");
             });
             menu.AddItem("采用传入分支版本 (--theirs) 并标记解决", () => {
                 ZanGitApp.RunResolveConflictAsync(sess, activePath, "theirs");
+            });
+            menu.AddItem("保留双方改动 (Ours + Theirs) 并标记解决", () => {
+                ZanGitApp.RunResolveConflictBothAsync(sess, activePath, true);
             });
             menu.AddItem("保留工作区当前内容并标记已解决", () => {
                 ZanGitApp.RunResolveConflictAsync(sess, activePath, "mark");

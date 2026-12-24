@@ -1,0 +1,366 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Diagnostics;
+using ZanGit.Core;
+
+public class TestPerfAndAdvanced {
+    static int failures = 0;
+
+    static void Assert(bool cond, string msg) {
+        if (!cond) {
+            Console.WriteLine("[FAIL] " + msg);
+            TestPerfAndAdvanced.failures = TestPerfAndAdvanced.failures + 1;
+        }
+    }
+
+    static string RunGit(string dir, List<string> args) {
+        List<string> full = new List<string>();
+        if (dir != "") { full.Add("-C"); full.Add(dir); }
+        int i = 0;
+        while (i < args.Count) { full.Add(args[i]); i = i + 1; }
+        ProcessResult pr = Process.CaptureSafe("git", full, 30000);
+        if (!pr.Ok()) {
+            Console.WriteLine("[GIT ERR] " + pr.Text());
+        }
+        return pr.Text().Trim();
+    }
+
+    static void AssertFsck(string dir, string label) {
+        List<string> a = new List<string>();
+        a.Add("fsck"); a.Add("--full"); a.Add("--strict");
+        List<string> full = new List<string>();
+        full.Add("-C"); full.Add(dir);
+        full.Add("fsck"); full.Add("--full"); full.Add("--strict");
+        ProcessResult pr = Process.CaptureSafe("git", full, 30000);
+        TestPerfAndAdvanced.Assert(pr.Ok(), label + ": git fsck --full --strict failed: " + pr.Text());
+    }
+
+    static GitRepository CreateTestRepo(string dir) {
+        Directory.CreateDirectoryRecursive(dir);
+        GitRepository repo = GitRepository.Init(dir);
+        TestPerfAndAdvanced.Assert(repo != null, "Init failed: " + dir);
+        if (repo != null) {
+            repo.SetLocalConfig("user", "", "name", "ZanGIT Tester");
+            repo.SetLocalConfig("user", "", "email", "tester@zangit.local");
+        }
+        return repo;
+    }
+
+    static void DeleteDirRecursive(string dir) {
+        if (!Directory.Exists(dir)) { return; }
+        List<string> files = Directory.GetFiles(dir);
+        int i = 0;
+        while (i < files.Count) {
+            try { File.Delete(files[i]); } catch (Exception) { }
+            i = i + 1;
+        }
+        List<string> subs = Directory.GetDirectoryPaths(dir);
+        i = 0;
+        while (i < subs.Count) {
+            TestPerfAndAdvanced.DeleteDirRecursive(subs[i]);
+            i = i + 1;
+        }
+        try { Directory.Delete(dir); } catch (Exception) { }
+    }
+
+    static void TestLocalBareRemoteEndToEnd(string root) {
+        string bareDir = Path.Combine(root, "bare.git");
+        Directory.CreateDirectoryRecursive(bareDir);
+        List<string> initBare = new List<string>();
+        initBare.Add("init"); initBare.Add("--bare"); initBare.Add(bareDir);
+        TestPerfAndAdvanced.RunGit("", initBare);
+
+        string seedDir = Path.Combine(root, "seed");
+        GitRepository seed = TestPerfAndAdvanced.CreateTestRepo(seedDir);
+        GitPlatform.WriteTextAtomic(Path.Combine(seedDir, "a.txt"), "v1\n", false);
+        seed.StageFile("a.txt");
+        TestPerfAndAdvanced.Assert(seed.Commit("init v1", false).ok, "seed commit 1");
+        GitPlatform.WriteTextAtomic(Path.Combine(seedDir, "b.txt"), "v2\n", false);
+        seed.StageFile("b.txt");
+        TestPerfAndAdvanced.Assert(seed.Commit("add b v2", false).ok, "seed commit 2");
+        TestPerfAndAdvanced.Assert(seed.AddRemote("origin", bareDir).ok, "seed add remote");
+        TestPerfAndAdvanced.Assert(seed.RemoteSync("push").ok, "seed push to bare");
+
+        string fullCloneDir = Path.Combine(root, "clone_full");
+        GitOpResult cFull = GitRepository.CloneWithOptions("file://" + bareDir, fullCloneDir, 0, false);
+        TestPerfAndAdvanced.Assert(cFull.ok, "CloneWithOptions full: " + cFull.message);
+        GitRepository rFull = GitRepository.Open(fullCloneDir);
+        TestPerfAndAdvanced.Assert(rFull != null, "open full clone");
+        if (rFull == null) { return; }
+        TestPerfAndAdvanced.Assert(rFull.GetLog(10, "HEAD", "").Count == 2, "full clone should have 2 commits");
+
+        string shallowDir = Path.Combine(root, "clone_shallow");
+        GitOpResult cShallow = GitRepository.CloneWithOptions("file://" + bareDir, shallowDir, 1, false);
+        TestPerfAndAdvanced.Assert(cShallow.ok, "CloneWithOptions shallow: " + cShallow.message);
+        GitRepository rShallow = GitRepository.Open(shallowDir);
+        TestPerfAndAdvanced.Assert(rShallow != null && rShallow.GetLog(10, "HEAD", "").Count == 1, "shallow clone depth=1 should have 1 commit");
+
+        // Peer clone + SmartPullWithAutoStash
+        string peerDir = Path.Combine(root, "clone_peer");
+        TestPerfAndAdvanced.Assert(GitRepository.CloneWithOptions("file://" + bareDir, peerDir, 0, false).ok, "peer clone");
+        rFull.SetLocalConfig("user", "", "name", "Full User");
+        rFull.SetLocalConfig("user", "", "email", "full@zangit.local");
+        GitPlatform.WriteTextAtomic(Path.Combine(fullCloneDir, "c.txt"), "remote update\n", false);
+        rFull.StageFile("c.txt");
+        TestPerfAndAdvanced.Assert(rFull.Commit("commit c from full", false).ok, "full commit c");
+        TestPerfAndAdvanced.Assert(rFull.RemoteSync("push").ok, "full push c");
+
+        GitRepository rPeer = GitRepository.Open(peerDir);
+        TestPerfAndAdvanced.Assert(rPeer != null, "open peer clone");
+        if (rPeer == null) { return; }
+        rPeer.SetLocalConfig("user", "", "name", "Peer User");
+        rPeer.SetLocalConfig("user", "", "email", "peer@zangit.local");
+        GitPlatform.WriteTextAtomic(Path.Combine(peerDir, "local_wip.txt"), "uncommitted wip\n", false);
+        GitOpResult sp = rPeer.SmartPullWithAutoStash("");
+        TestPerfAndAdvanced.Assert(sp.ok, "SmartPullWithAutoStash: " + sp.message);
+        TestPerfAndAdvanced.Assert(File.Exists(Path.Combine(peerDir, "c.txt")), "peer should receive c.txt");
+        TestPerfAndAdvanced.Assert(File.Exists(Path.Combine(peerDir, "local_wip.txt")), "peer should preserve local_wip.txt");
+
+        TestPerfAndAdvanced.AssertFsck(bareDir, "bare remote");
+        TestPerfAndAdvanced.AssertFsck(peerDir, "peer clone");
+        Console.WriteLine("[PASS] TestLocalBareRemoteEndToEnd (full + shallow clone, push/pull, smart autostash, fsck)");
+    }
+
+    static void TestThreeWayConflictAndPendingOps(string root) {
+        string dir = Path.Combine(root, "conflict_repo");
+        GitRepository repo = TestPerfAndAdvanced.CreateTestRepo(dir);
+        string p = Path.Combine(dir, "shared.txt");
+        GitPlatform.WriteTextAtomic(p, "line1\nBASE_LINE\nline3\n", false);
+        repo.StageFile("shared.txt");
+        TestPerfAndAdvanced.Assert(repo.Commit("base commit", false).ok, "base commit");
+
+        TestPerfAndAdvanced.Assert(repo.CreateBranch("feat", "").ok, "create feat");
+        TestPerfAndAdvanced.Assert(repo.CheckoutBranch("feat").ok, "checkout feat");
+        GitPlatform.WriteTextAtomic(p, "line1\nTHEIRS_LINE\nline3\n", false);
+        repo.StageFile("shared.txt");
+        TestPerfAndAdvanced.Assert(repo.Commit("feat change", false).ok, "feat commit");
+
+        TestPerfAndAdvanced.Assert(repo.CheckoutBranch("main").ok, "checkout main");
+        GitPlatform.WriteTextAtomic(p, "line1\nOURS_LINE\nline3\n", false);
+        repo.StageFile("shared.txt");
+        TestPerfAndAdvanced.Assert(repo.Commit("main change", false).ok, "main commit");
+
+        GitOpResult mr = repo.MergeBranch("feat");
+        TestPerfAndAdvanced.Assert(!mr.ok, "merge should hit conflict");
+        TestPerfAndAdvanced.Assert(repo.GetInProgressOp() == "merge", "GetInProgressOp should report merge");
+
+        GitConflictSides sides = repo.GetConflictSides("shared.txt");
+        TestPerfAndAdvanced.Assert(sides.hasBase && sides.baseText.IndexOf("BASE_LINE") >= 0, "stage 1 baseText");
+        TestPerfAndAdvanced.Assert(sides.hasOurs && sides.oursText.IndexOf("OURS_LINE") >= 0, "stage 2 oursText");
+        TestPerfAndAdvanced.Assert(sides.hasTheirs && sides.theirsText.IndexOf("THEIRS_LINE") >= 0, "stage 3 theirsText");
+
+        // Test AbortPendingOp restores clean state
+        GitOpResult ab = repo.AbortPendingOp();
+        TestPerfAndAdvanced.Assert(ab.ok, "AbortPendingOp: " + ab.message);
+        TestPerfAndAdvanced.Assert(repo.GetInProgressOp() == "", "op should clear after abort");
+        TestPerfAndAdvanced.Assert(repo.GetStatus().Count == 0, "repo should be clean after abort");
+
+        // Re-trigger conflict and resolve via Keep Both (Ours + Theirs)
+        repo.MergeBranch("feat");
+        GitOpResult both = repo.ResolveConflictBoth("shared.txt", true);
+        TestPerfAndAdvanced.Assert(both.ok, "ResolveConflictBoth: " + both.message);
+        string resolved = File.ReadAllText(p);
+        TestPerfAndAdvanced.Assert(resolved.IndexOf("OURS_LINE") >= 0 && resolved.IndexOf("THEIRS_LINE") >= 0, "Keep Both keeps both lines");
+        TestPerfAndAdvanced.Assert(resolved.IndexOf("<<<<<<<") < 0 && resolved.IndexOf(">>>>>>>") < 0, "Keep Both strips markers");
+        TestPerfAndAdvanced.Assert(repo.Commit("merge feat keep both", false).ok, "commit resolved merge");
+        TestPerfAndAdvanced.Assert(repo.GetInProgressOp() == "", "merge state cleared after commit");
+        TestPerfAndAdvanced.AssertFsck(dir, "conflict_repo");
+        Console.WriteLine("[PASS] TestThreeWayConflictAndPendingOps (Base/Ours/Theirs, Abort, Keep-Both, fsck)");
+    }
+
+    static void TestSquashAndInteractiveRebase(string root) {
+        string dir = Path.Combine(root, "rebase_repo");
+        GitRepository repo = TestPerfAndAdvanced.CreateTestRepo(dir);
+        GitPlatform.WriteTextAtomic(Path.Combine(dir, "f0.txt"), "0\n", false);
+        repo.StageFile("f0.txt");
+        GitOpResult c0 = repo.Commit("c0 base", false);
+        TestPerfAndAdvanced.Assert(c0.ok, "c0");
+        string baseOid = c0.output;
+
+        GitPlatform.WriteTextAtomic(Path.Combine(dir, "f1.txt"), "1\n", false);
+        repo.StageFile("f1.txt");
+        TestPerfAndAdvanced.Assert(repo.Commit("c1", false).ok, "c1");
+        GitPlatform.WriteTextAtomic(Path.Combine(dir, "f2.txt"), "2\n", false);
+        repo.StageFile("f2.txt");
+        TestPerfAndAdvanced.Assert(repo.Commit("c2", false).ok, "c2");
+        GitPlatform.WriteTextAtomic(Path.Combine(dir, "f3.txt"), "3\n", false);
+        repo.StageFile("f3.txt");
+        TestPerfAndAdvanced.Assert(repo.Commit("c3", false).ok, "c3");
+
+        GitOpResult sq = repo.SquashCommitsOnto(baseOid, "squashed c1..c3");
+        TestPerfAndAdvanced.Assert(sq.ok, "SquashCommitsOnto: " + sq.message);
+        List<GitCommit> afterSq = repo.ListCommitsSince(baseOid, 20);
+        TestPerfAndAdvanced.Assert(afterSq.Count == 1 && afterSq[0].summary == "squashed c1..c3", "squash should leave 1 commit");
+        TestPerfAndAdvanced.Assert(File.Exists(Path.Combine(dir, "f3.txt")), "f3.txt preserved after squash");
+
+        // Now add 3 commits and run Interactive Rebase (pick + fixup + drop)
+        string sqOid = repo.headOid;
+        GitPlatform.WriteTextAtomic(Path.Combine(dir, "r1.txt"), "r1\n", false);
+        repo.StageFile("r1.txt");
+        GitOpResult r1 = repo.Commit("r1 keep", false);
+        GitPlatform.WriteTextAtomic(Path.Combine(dir, "r2.txt"), "r2\n", false);
+        repo.StageFile("r2.txt");
+        GitOpResult r2 = repo.Commit("r2 fixup into r1", false);
+        GitPlatform.WriteTextAtomic(Path.Combine(dir, "r3.txt"), "r3\n", false);
+        repo.StageFile("r3.txt");
+        GitOpResult r3 = repo.Commit("r3 drop me", false);
+
+        List<GitRebaseStep> steps = new List<GitRebaseStep>();
+        steps.Add(new GitRebaseStep("pick", r1.output, "r1 keep"));
+        steps.Add(new GitRebaseStep("fixup", r2.output, "r2 fixup into r1"));
+        steps.Add(new GitRebaseStep("drop", r3.output, "r3 drop me"));
+
+        GitOpResult ir = repo.InteractiveRebaseExecute(sqOid, steps);
+        TestPerfAndAdvanced.Assert(ir.ok, "InteractiveRebaseExecute: " + ir.message);
+        List<GitCommit> afterIr = repo.ListCommitsSince(sqOid, 20);
+        TestPerfAndAdvanced.Assert(afterIr.Count == 1 && afterIr[0].summary == "r1 keep", "interactive rebase should leave 1 commit");
+        TestPerfAndAdvanced.Assert(File.Exists(Path.Combine(dir, "r1.txt")) && File.Exists(Path.Combine(dir, "r2.txt")), "r1 and r2 kept");
+        TestPerfAndAdvanced.Assert(!File.Exists(Path.Combine(dir, "r3.txt")), "r3 dropped");
+        TestPerfAndAdvanced.AssertFsck(dir, "rebase_repo");
+        Console.WriteLine("[PASS] TestSquashAndInteractiveRebase (SquashCommitsOnto + InteractiveRebase pick/fixup/drop)");
+    }
+
+    static void TestSparseCheckoutAndSignOff(string root) {
+        string dir = Path.Combine(root, "sparse_repo");
+        GitRepository repo = TestPerfAndAdvanced.CreateTestRepo(dir);
+        Directory.CreateDirectoryRecursive(Path.Combine(dir, "dirA"));
+        Directory.CreateDirectoryRecursive(Path.Combine(dir, "dirB"));
+        GitPlatform.WriteTextAtomic(Path.Combine(Path.Combine(dir, "dirA"), "a.txt"), "alpha\n", false);
+        GitPlatform.WriteTextAtomic(Path.Combine(Path.Combine(dir, "dirB"), "b.txt"), "beta\n", false);
+        repo.StageAll();
+        GitOpResult cr = repo.CommitWithOptions("feat: add dirA and dirB", false, true, false);
+        TestPerfAndAdvanced.Assert(cr.ok, "CommitWithOptions signOff: " + cr.message);
+        GitCommit hc = repo.store.ParseCommit(repo.headOid);
+        TestPerfAndAdvanced.Assert(hc != null && hc.fullMessage.IndexOf("Signed-off-by: ZanGIT Tester <tester@zangit.local>") >= 0, "Signed-off-by trailer missing");
+
+        List<string> dirs = new List<string>();
+        dirs.Add("dirA");
+        GitOpResult sc = repo.SetSparseCheckout(dirs);
+        TestPerfAndAdvanced.Assert(sc.ok, "SetSparseCheckout: " + sc.message);
+        List<string> pats = repo.GetSparseCheckoutPatterns();
+        TestPerfAndAdvanced.Assert(pats.Count > 0, "GetSparseCheckoutPatterns non-empty");
+        TestPerfAndAdvanced.Assert(File.Exists(Path.Combine(Path.Combine(dir, "dirA"), "a.txt")), "dirA/a.txt present");
+        TestPerfAndAdvanced.Assert(!File.Exists(Path.Combine(Path.Combine(dir, "dirB"), "b.txt")), "dirB/b.txt omitted by sparse-checkout");
+
+        GitOpResult sd = repo.DisableSparseCheckout();
+        TestPerfAndAdvanced.Assert(sd.ok, "DisableSparseCheckout: " + sd.message);
+        TestPerfAndAdvanced.Assert(File.Exists(Path.Combine(Path.Combine(dir, "dirB"), "b.txt")), "dirB/b.txt restored");
+        Console.WriteLine("[PASS] TestSparseCheckoutAndSignOff (Signed-off-by + sparse-checkout set/read/disable)");
+    }
+
+    static void TestLargeRepoPerformanceBaseline(string root) {
+        string dir = Path.Combine(root, "perf_repo");
+        GitRepository repo = TestPerfAndAdvanced.CreateTestRepo(dir);
+
+        // Create 2,000 tracked files across 20 directories in one batch commit
+        List<string> allRel = new List<string>();
+        int d = 0;
+        while (d < 20) {
+            string subName = "mod_" + Convert.ToString(d);
+            string subPath = Path.Combine(dir, subName);
+            Directory.CreateDirectoryRecursive(subPath);
+            int f = 0;
+            while (f < 100) {
+                string fn = "file_" + Convert.ToString(f) + ".txt";
+                string rel = subName + "/" + fn;
+                GitPlatform.WriteTextAtomic(Path.Combine(subPath, fn), "module=" + subName + " file=" + fn + "\nline2\n", false);
+                allRel.Add(rel);
+                f = f + 1;
+            }
+            d = d + 1;
+        }
+        long tStage0 = DateTime.GetCurrentUnixMilliseconds();
+        GitOpResult stAll = repo.StagePaths(allRel);
+        long tStageMs = DateTime.GetCurrentUnixMilliseconds() - tStage0;
+        TestPerfAndAdvanced.Assert(stAll.ok, "StagePaths 2000 files");
+        TestPerfAndAdvanced.Assert(repo.Commit("initial 2000 files", false).ok, "commit 2000 files");
+
+        // Add 150 incremental commits
+        int c = 0;
+        while (c < 150) {
+            string rel = "mod_0/file_" + Convert.ToString(c % 10) + ".txt";
+            GitPlatform.WriteTextAtomic(GitPlatform.ToNativePath(dir, rel), "commit=" + Convert.ToString(c) + "\n", false);
+            repo.StageFile(rel);
+            repo.Commit("perf commit #" + Convert.ToString(c), false);
+            c = c + 1;
+        }
+
+        // Benchmark Open + Clean GetStatus + Dirty GetStatus + GetLog(150) + 5000-line Diff
+        long tOpen0 = DateTime.GetCurrentUnixMilliseconds();
+        GitRepository reopened = GitRepository.Open(dir);
+        long tOpenMs = DateTime.GetCurrentUnixMilliseconds() - tOpen0;
+        TestPerfAndAdvanced.Assert(reopened != null, "reopen perf repo");
+        if (reopened == null) { return; }
+
+        long tClean0 = DateTime.GetCurrentUnixMilliseconds();
+        List<GitStatusItem> cleanSt = reopened.GetStatus();
+        long tCleanMs = DateTime.GetCurrentUnixMilliseconds() - tClean0;
+        TestPerfAndAdvanced.Assert(cleanSt.Count == 0, "clean status should be 0");
+
+        int k = 0;
+        while (k < 5) {
+            GitPlatform.WriteTextAtomic(GitPlatform.ToNativePath(dir, "mod_1/file_" + Convert.ToString(k) + ".txt"), "dirty-" + Convert.ToString(k) + "\n", false);
+            k = k + 1;
+        }
+        long tDirty0 = DateTime.GetCurrentUnixMilliseconds();
+        List<GitStatusItem> dirtySt = reopened.GetStatus();
+        long tDirtyMs = DateTime.GetCurrentUnixMilliseconds() - tDirty0;
+        TestPerfAndAdvanced.Assert(dirtySt.Count == 5, "dirty status should be 5");
+
+        long tLog0 = DateTime.GetCurrentUnixMilliseconds();
+        List<GitCommit> logs = reopened.GetLog(150, "HEAD", "");
+        long tLogMs = DateTime.GetCurrentUnixMilliseconds() - tLog0;
+        TestPerfAndAdvanced.Assert(logs.Count == 150, "GetLog(150) should return 150 commits");
+
+        // 5,000-line Myers diff benchmark
+        StringBuilder sbOld = new StringBuilder();
+        StringBuilder sbNew = new StringBuilder();
+        int ln = 0;
+        while (ln < 5000) {
+            sbOld.Append("line_" + Convert.ToString(ln) + "_payload_content\n");
+            if (ln >= 2400 && ln < 2600 && (ln % 10 == 0)) {
+                sbNew.Append("line_" + Convert.ToString(ln) + "_MODIFIED_content\n");
+            } else {
+                sbNew.Append("line_" + Convert.ToString(ln) + "_payload_content\n");
+            }
+            ln = ln + 1;
+        }
+        byte[] oldB = Encoding.UTF8.GetBytes(sbOld.ToString());
+        byte[] newB = Encoding.UTF8.GetBytes(sbNew.ToString());
+        long tDiff0 = DateTime.GetCurrentUnixMilliseconds();
+        GitDiffFile df = GitDiffEngine.DiffBytes("big.txt", "M", oldB, newB);
+        long tDiffMs = DateTime.GetCurrentUnixMilliseconds() - tDiff0;
+        TestPerfAndAdvanced.Assert(df != null && df.added == 20 && df.deleted == 20, "5000-line diff counts");
+
+        Console.WriteLine("[PERF] 2000-file repo baseline: Stage2000=" + Convert.ToString(tStageMs) + "ms | Open=" + Convert.ToString(tOpenMs) +
+                          "ms | Status(clean)=" + Convert.ToString(tCleanMs) + "ms | Status(5 dirty)=" + Convert.ToString(tDirtyMs) +
+                          "ms | Log(150)=" + Convert.ToString(tLogMs) + "ms | Diff(5000 lines)=" + Convert.ToString(tDiffMs) + "ms");
+
+        TestPerfAndAdvanced.Assert(tCleanMs < 5000L, "clean GetStatus(2000 files) exceeded 5s budget");
+        TestPerfAndAdvanced.Assert(tDirtyMs < 5000L, "dirty GetStatus(2000 files) exceeded 5s budget");
+        TestPerfAndAdvanced.Assert(tLogMs < 3000L, "GetLog(150) exceeded 3s budget");
+        TestPerfAndAdvanced.Assert(tDiffMs < 3000L, "DiffBytes(5000 lines) exceeded 3s budget");
+        Console.WriteLine("[PASS] TestLargeRepoPerformanceBaseline");
+    }
+
+    public static void Main() {
+        string tmp = Path.Combine("/tmp", "zangit_adv_perf_" + Convert.ToString(DateTime.GetCurrentUnixMilliseconds()));
+        Directory.CreateDirectoryRecursive(tmp);
+        try {
+            TestPerfAndAdvanced.TestLocalBareRemoteEndToEnd(tmp);
+            TestPerfAndAdvanced.TestThreeWayConflictAndPendingOps(tmp);
+            TestPerfAndAdvanced.TestSquashAndInteractiveRebase(tmp);
+            TestPerfAndAdvanced.TestSparseCheckoutAndSignOff(tmp);
+            TestPerfAndAdvanced.TestLargeRepoPerformanceBaseline(tmp);
+        } finally {
+            TestPerfAndAdvanced.DeleteDirRecursive(tmp);
+        }
+        if (TestPerfAndAdvanced.failures > 0) {
+            Console.WriteLine("FAILED with " + Convert.ToString(TestPerfAndAdvanced.failures) + " failures");
+            Environment.Exit(1);
+        }
+        Console.WriteLine("ADVANCED WORKFLOWS & PERF BASELINE TESTS PASSED!");
+    }
+}
