@@ -5,3 +5,5 @@ _scratch/
 *.o
 *.ll
 *.bc
+.zan-cache/
+.zan-packages/

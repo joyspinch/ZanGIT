@@ -1,0 +1,19 @@
+name = "ZanGIT"
+version = "0.1.0"
+description = "Cross-platform native Git desktop client built on Zan"
+license = "LicenseRef-Zan-MIT-Custom"
+capabilities = ["Clipboard", "File", "Native", "Net", "Process"]
+
+[dependencies]
+Zan.AppUpdate = { version = "^1.0.0", source = "github:joyspinch/zan-appupdate#main" }
+Zan.Commercial = { version = "^1.1.0", source = "github:joyspinch/zan-commercial#main" }
+Zan.Diagnostics = { version = "^1.1.0", source = "github:joyspinch/zan-diagnostics#main" }
+Zan.Gui = { version = "^1.0.0", source = "github:joyspinch/zan-gui#main" }
+Zan.Gui.DataTable = { version = "^1.0.0", source = "github:joyspinch/zan-gui-datatable#main" }
+Zan.Gui.Markup = { version = "^1.0.0", source = "github:joyspinch/zan-gui-markup#main" }
+Zan.Gui.Testing = { version = "^1.0.0", source = "github:joyspinch/zan-gui-testing#main" }
+Zan.IO = { version = "^1.0.0", source = "github:joyspinch/zan-io#main" }
+Zan.Json = { version = "^1.0.0", source = "github:joyspinch/zan-json#main" }
+Zan.Keychain = { version = "^0.1.0", source = "github:joyspinch/zan-keychain#main" }
+Zan.Net = { version = "^1.0.0", source = "github:joyspinch/zan-net#main" }
+Zan.Security = { version = "^1.0.0", source = "github:joyspinch/zan-security#main" }
