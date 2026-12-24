@@ -68,6 +68,7 @@ public class RepoTabSession {
     public string repoName;
     public bool loaded;
     public bool loading;
+    public bool pendingReload;
     public string stageMode; // "changes", "history", "stashes"
     public bool modeAutoChosen;
     public string refFilter;
@@ -90,6 +91,7 @@ public class RepoTabSession {
         this.repoName = Path.GetFileName(path);
         this.loaded = false;
         this.loading = false;
+        this.pendingReload = false;
         this.stageMode = "changes";
         this.modeAutoChosen = false;
         this.refFilter = "";

@@ -94,6 +94,7 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
     "$ROOT/src/app/ZanGitRows.zan" \
     "$ROOT/src/app/ZanGitApp.Models.zan" \
     "$ROOT/src/app/ZanGitApp.zan" \
+    "$ROOT/src/app/ZanGitApp.Session.zan" \
     "$ROOT/src/app/ZanGitApp.RepoOps.zan" \
     "$ROOT/src/app/ZanGitApp.RepoGrid.zan" \
     "$ROOT/src/app/ZanGitApp.Batch.zan" \

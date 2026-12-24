@@ -136,10 +136,77 @@ class TestGovernanceCore {
         TestGovernanceCore.Assert(GitWorkspaceStore.NormalizeAutoFetchInterval(-1) == 0, "NormalizeAutoFetchInterval <=0 -> 0");
     }
 
+    static void TestAtomicPersistenceAndConfig() {
+        string tmpDir = "/tmp/zangit_gov_atomic_" + Convert.ToString(Environment.ProcessId);
+        if (Directory.Exists(tmpDir)) { Directory.DeleteRecursive(tmpDir); }
+        Directory.CreateDirectoryRecursive(tmpDir);
+
+        string target = Path.Combine(tmpDir, "state.json");
+        TestGovernanceCore.Assert(GitPlatform.WriteTextAtomic(target, "{\"v\":1}\n", true), "WriteTextAtomic v1 ok");
+        TestGovernanceCore.Assert(File.Exists(target) && File.ReadAllText(target) == "{\"v\":1}\n", "WriteTextAtomic target content");
+        TestGovernanceCore.Assert(File.Exists(target + ".bak") && File.ReadAllText(target + ".bak") == "{\"v\":1}\n", "WriteTextAtomic .bak content");
+        TestGovernanceCore.Assert(!File.Exists(target + ".tmp") && !File.Exists(target + ".bak.tmp"), "WriteTextAtomic leaves zero .tmp files");
+
+        // Atomic GitConfig CRUD leaves zero .tmp files and preserves comments
+        string cfg = Path.Combine(tmpDir, "gitconfig");
+        GitPlatform.WriteTextAtomic(cfg, "# user comment\n[user]\n\tname = Init\n", false);
+        GitConfig.Set(cfg, "user", "", "email", "atomic@zangit.local");
+        GitConfig.Set(cfg, "remote", "origin", "url", "git@example.local:org/repo.git");
+        GitConfig.RenameSection(cfg, "remote", "origin", "upstream");
+        TestGovernanceCore.Assert(GitConfig.Get(cfg, "user", "", "email") == "atomic@zangit.local", "GitConfig atomic Set/Get");
+        TestGovernanceCore.Assert(GitConfig.Get(cfg, "remote", "upstream", "url") == "git@example.local:org/repo.git", "GitConfig atomic RenameSection");
+        TestGovernanceCore.Assert(File.ReadAllText(cfg).IndexOf("# user comment") >= 0, "GitConfig preserves comments");
+        TestGovernanceCore.Assert(!File.Exists(cfg + ".tmp"), "GitConfig leaves zero .tmp files");
+
+        try { Directory.DeleteRecursive(tmpDir); } catch (Exception) { }
+    }
+
+    static void TestMultiRepoBatchEngine() {
+        string rootDir = "/tmp/zangit_gov_batch_" + Convert.ToString(Environment.ProcessId);
+        if (Directory.Exists(rootDir)) { Directory.DeleteRecursive(rootDir); }
+        string dirtyDir = Path.Combine(rootDir, "dirty_repo");
+        string cleanDir = Path.Combine(rootDir, "clean_repo");
+
+        GitRepository r1 = GitRepository.Init(dirtyDir);
+        GitRepository r2 = GitRepository.Init(cleanDir);
+        TestGovernanceCore.Assert(r1 != null && r2 != null, "Init batch test repos");
+        if (r1 == null || r2 == null) { return; }
+
+        r1.SetLocalConfig("user", "", "name", "Batch Tester");
+        r1.SetLocalConfig("user", "", "email", "batch@zangit.local");
+        r2.SetLocalConfig("user", "", "name", "Batch Tester");
+        r2.SetLocalConfig("user", "", "email", "batch@zangit.local");
+
+        File.WriteAllText(Path.Combine(dirtyDir, "a.txt"), "hello\n");
+        TestGovernanceCore.Assert(r1.StageAll().ok && r1.Commit("init r1", false).ok, "r1 base commit");
+        File.WriteAllText(Path.Combine(cleanDir, "b.txt"), "clean\n");
+        TestGovernanceCore.Assert(r2.StageAll().ok && r2.Commit("init r2", false).ok, "r2 base commit");
+
+        // Plant stale index.lock + dirty file in r1
+        string staleLock = Path.Combine(r1.gitDir, "index.lock");
+        File.WriteAllText(staleLock, "stale");
+        File.WriteAllText(Path.Combine(dirtyDir, "a.txt"), "hello-dirty\n");
+
+        GitBatchReportItem lock1 = GitResourceGuard.ExecuteSingleBatchStep(dirtyDir, "clean-locks", "");
+        GitBatchReportItem lock2 = GitResourceGuard.ExecuteSingleBatchStep(cleanDir, "clean-locks", "");
+        TestGovernanceCore.Assert(lock1.ok && !lock1.skipped && !File.Exists(staleLock), "Batch clean-locks removes stale lock");
+        TestGovernanceCore.Assert(lock2.ok && lock2.skipped, "Batch clean-locks skips clean repo");
+
+        GitBatchReportItem cm1 = GitResourceGuard.ExecuteSingleBatchStep(dirtyDir, "commit", "chore: batch gov commit");
+        GitBatchReportItem cm2 = GitResourceGuard.ExecuteSingleBatchStep(cleanDir, "commit", "chore: batch gov commit");
+        TestGovernanceCore.Assert(cm1.ok && !cm1.skipped, "Batch commit commits dirty repo");
+        TestGovernanceCore.Assert(cm2.ok && cm2.skipped, "Batch commit skips clean repo");
+        TestGovernanceCore.Assert(!File.Exists(staleLock), "No index.lock left after atomic index save");
+
+        try { Directory.DeleteRecursive(rootDir); } catch (Exception) { }
+    }
+
     static int Main() {
         TestGovernanceCore.TestUpdateSemverAndJson();
         TestGovernanceCore.TestUndoAndSmartCheckout();
         TestGovernanceCore.TestWorkspaceStoreHelpers();
+        TestGovernanceCore.TestAtomicPersistenceAndConfig();
+        TestGovernanceCore.TestMultiRepoBatchEngine();
         if (TestGovernanceCore.failures > 0) {
             Console.WriteLine("GOVERNANCE CORE TESTS FAILED: " + Convert.ToString(TestGovernanceCore.failures));
             return 1;

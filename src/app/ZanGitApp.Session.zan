@@ -1,0 +1,522 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Threading;
+using Zan.Gui;
+using Zan.Gui.Widget;
+using Zan.Gui.Widgets;
+using ZanGit.Core;
+
+public partial class ZanGitApp : Form {
+    // ---- Top Multi-Tab Lifecycle ----
+
+    static RepoTabSession ActiveSession() {
+        int sIdx = ZanGitApp.activeTabIdx - 1;
+        if (sIdx >= 0 && sIdx < ZanGitApp.openTabs.Count) {
+            return ZanGitApp.openTabs[sIdx];
+        }
+        return null;
+    }
+
+    static string ActiveRepoPath() {
+        RepoTabSession s = ZanGitApp.ActiveSession();
+        return s != null ? s.repoPath : "";
+    }
+
+    static RepoTabSession FindOpenSession(string canonicalPath) {
+        if (canonicalPath == null || canonicalPath == "") { return null; }
+        int i = 0;
+        while (i < ZanGitApp.openTabs.Count) {
+            if (GitPlatform.PathsEqual(ZanGitApp.openTabs[i].repoPath, canonicalPath)) {
+                return ZanGitApp.openTabs[i];
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    static void RebuildTopTabItems(int wantedActiveIdx) {
+        if (ZanGitApp.workspaceTabs == null) { return; }
+        ZanGitApp.suppressTabEvents = true;
+        List<TabItem> items = new List<TabItem>();
+        TabItem homeItem = new TabItem("仓库列表 (" + Convert.ToString(ZanGitApp.allRepoItems.Count) + ")", false);
+        homeItem.Header(new IconView("list", 13));
+        items.Add(homeItem);
+
+        int i = 0;
+        while (i < ZanGitApp.openTabs.Count) {
+            RepoTabSession sess = ZanGitApp.openTabs[i];
+            bool dirty = sess.loaded && sess.snap.statusItems.Count > 0;
+            string title = (dirty ? "● " : "") + sess.repoName;
+            TabItem ti = new TabItem(title, true);
+            items.Add(ti);
+            i = i + 1;
+        }
+
+        if (wantedActiveIdx < 0 || wantedActiveIdx >= items.Count) {
+            wantedActiveIdx = 0;
+        }
+        ZanGitApp.workspaceTabs.tabs = items;
+        ZanGitApp.workspaceTabs.ActiveIndex.Set(wantedActiveIdx);
+        ZanGitApp.workspaceTabs.BuildTree();
+        ZanGitApp.suppressTabEvents = false;
+
+        // Sync isOpenTab markers in repo manager grid
+        int ri = 0;
+        while (ri < ZanGitApp.allRepoItems.Count) {
+            RepoSummary rs = ZanGitApp.allRepoItems[ri];
+            rs.isOpenTab = (ZanGitApp.FindOpenSession(rs.path) != null);
+            ri = ri + 1;
+        }
+        if (ZanGitApp.repoManagerGrid != null) {
+            ZanGitApp.repoManagerGrid.Refresh();
+            ZanGitApp.SyncModelSelectionToGrid();
+        }
+    }
+
+    static void OpenOrActivateRepoTab(string rawPath) {
+        if (rawPath == null || rawPath.Trim().Length == 0) { return; }
+        GitRepository repo = GitRepository.Open(rawPath);
+        if (repo == null) {
+            ZanGitApp.SetStatus("未找到有效 Git 仓库: " + rawPath, "Invalid Repo");
+            return;
+        }
+        string canonical = repo.workDir;
+        ZanGitApp.workspace.AddOpenTabPath(canonical);
+        string stored = ZanGitApp.workspace.FindMatchingRepoPath(canonical);
+        if (stored != "") { canonical = stored; }
+        ZanGitApp.workspace.activeRepoPath = canonical;
+        ZanGitApp.workspace.activeTabPath = canonical;
+        ZanGitApp.workspace.Save();
+
+        int foundIdx = -1;
+        int i = 0;
+        while (i < ZanGitApp.openTabs.Count) {
+            if (GitPlatform.PathsEqual(ZanGitApp.openTabs[i].repoPath, canonical)) {
+                foundIdx = i;
+                break;
+            }
+            i = i + 1;
+        }
+        if (foundIdx < 0) {
+            RepoTabSession created = new RepoTabSession(canonical);
+            ZanGitApp.openTabs.Add(created);
+            foundIdx = ZanGitApp.openTabs.Count - 1;
+            if (ZanGitApp.FindRepoSummary(canonical) == null) {
+                ZanGitApp.SyncImmediateWorkspacePlaceholders(true);
+                ZanGitApp.RefreshRepoManagerListCoreAsync(false, true);
+            }
+        }
+        int tabIdx = foundIdx + 1;
+        ZanGitApp.RebuildTopTabItems(tabIdx);
+        ZanGitApp.SwitchTopTabCore(tabIdx, false);
+    }
+
+    static void CloseRepoTabAt(int tabIdx) {
+        int sIdx = tabIdx - 1;
+        if (sIdx < 0 || sIdx >= ZanGitApp.openTabs.Count) { return; }
+        string removedPath = ZanGitApp.openTabs[sIdx].repoPath;
+        ZanGitApp.openTabs.RemoveAt(sIdx);
+        ZanGitApp.workspace.RemoveOpenTabPath(removedPath);
+
+        int nextTab = ZanGitApp.activeTabIdx;
+        if (ZanGitApp.activeTabIdx == tabIdx) {
+            nextTab = sIdx < ZanGitApp.openTabs.Count ? (sIdx + 1) : ZanGitApp.openTabs.Count;
+        } else if (ZanGitApp.activeTabIdx > tabIdx) {
+            nextTab = ZanGitApp.activeTabIdx - 1;
+        }
+        if (nextTab < 0 || nextTab > ZanGitApp.openTabs.Count) { nextTab = 0; }
+        ZanGitApp.workspace.activeTabPath = nextTab == 0 ? "" : ZanGitApp.openTabs[nextTab - 1].repoPath;
+        ZanGitApp.workspace.Save();
+
+        ZanGitApp.RebuildTopTabItems(nextTab);
+        ZanGitApp.SwitchTopTabCore(nextTab, false);
+    }
+
+    static void CloseOtherRepoTabs(int keepTabIdx) {
+        int keepSIdx = keepTabIdx - 1;
+        if (keepSIdx < 0 || keepSIdx >= ZanGitApp.openTabs.Count) { return; }
+        RepoTabSession keep = ZanGitApp.openTabs[keepSIdx];
+        ZanGitApp.openTabs.Clear();
+        ZanGitApp.openTabs.Add(keep);
+        ZanGitApp.workspace.openTabPaths.Clear();
+        ZanGitApp.workspace.openTabPaths.Add(keep.repoPath);
+        ZanGitApp.workspace.activeTabPath = keep.repoPath;
+        ZanGitApp.workspace.Save();
+        ZanGitApp.RebuildTopTabItems(1);
+        ZanGitApp.SwitchTopTabCore(1, false);
+    }
+
+    static void CloseAllRepoTabs() {
+        ZanGitApp.openTabs.Clear();
+        ZanGitApp.workspace.openTabPaths.Clear();
+        ZanGitApp.workspace.activeTabPath = "";
+        ZanGitApp.workspace.Save();
+        ZanGitApp.RebuildTopTabItems(0);
+        ZanGitApp.SwitchTopTabCore(0, false);
+    }
+
+    static void SwitchTopTab(int tabIdx) { ZanGitApp.SwitchTopTabCore(tabIdx, true); }
+
+    static void SwitchTopTabCore(int tabIdx, bool userInitiated) {
+        if (tabIdx < 0 || tabIdx > ZanGitApp.openTabs.Count) { tabIdx = 0; }
+        ZanGitApp.activeTabIdx = tabIdx;
+        if (ZanGitApp.workspaceTabs != null && ZanGitApp.workspaceTabs.Active() != tabIdx) {
+            ZanGitApp.suppressTabEvents = true;
+            ZanGitApp.workspaceTabs.Select(tabIdx);
+            ZanGitApp.suppressTabEvents = false;
+        }
+
+        Control listPage = ZanGitApp.ui.Ctl("RepoListTabPage");
+        Control detailPage = ZanGitApp.ui.Ctl("RepoDetailTabPage");
+        if (listPage != null) { listPage.SetShown(tabIdx == 0); }
+        if (detailPage != null) { detailPage.SetShown(tabIdx > 0); }
+
+        if (tabIdx == 0) {
+            if (userInitiated && ZanGitApp.workspace.activeTabPath != "") {
+                ZanGitApp.workspace.activeTabPath = "";
+                ZanGitApp.workspace.Save();
+            }
+            ZanGitApp.SetStatus("仓库列表 DataTable — 支持多选勾选、列排序、按列筛选、右键操作与双击打开独立标签页", "Multi-Repo DataGrid");
+            if (userInitiated && ZanGitApp.allRepoItems.Count > 0) {
+                ZanGitApp.RefreshRepoManagerListCoreAsync(true, true);
+            }
+        } else {
+            RepoTabSession sess = ZanGitApp.openTabs[tabIdx - 1];
+            if (userInitiated && (ZanGitApp.workspace.activeTabPath != sess.repoPath || ZanGitApp.workspace.activeRepoPath != sess.repoPath)) {
+                ZanGitApp.workspace.activeTabPath = sess.repoPath;
+                ZanGitApp.workspace.activeRepoPath = sess.repoPath;
+                ZanGitApp.workspace.Save();
+            }
+            if (!sess.loaded && !sess.loading) {
+                ZanGitApp.BindSessionToWorkbench(sess);
+                ZanGitApp.ReloadSessionAsync(sess);
+            } else {
+                ZanGitApp.BindSessionToWorkbench(sess);
+            }
+        }
+        ZanGitApp.ui.GetApp().RequestRedraw();
+    }
+
+    // ---- Single-Repo Session Loading & Workbench Binding ----
+
+    static void ReloadSessionAsync(RepoTabSession sess) {
+        if (sess == null) { return; }
+        if (sess.loading) {
+            // Coalesce concurrent reload requests so post-mutation refreshes are never silently dropped.
+            sess.pendingReload = true;
+            return;
+        }
+        sess.loading = true;
+        sess.pendingReload = false;
+        string targetPath = sess.repoPath;
+        string histQuery = sess.historyFilter;
+        string histScope = sess.historyHeadOnly ? "HEAD" : "ALL";
+        int histMax = sess.historyLimit > 0 ? sess.historyLimit : 200;
+        string prevActivePath = sess.activeFilePath;
+        bool prevActiveStaged = sess.activeFileStaged;
+        if (sess == ZanGitApp.ActiveSession()) {
+            ZanGitApp.SetStatus("正在加载仓库: " + sess.repoName + " ...", "Pure Zan Engine: scanning...");
+        }
+
+        ZanGitApp.ui.RunBackground<RepoSnapshot>((CancellationToken ct) => {
+            RepoSnapshot snap = new RepoSnapshot();
+            snap.repoPath = targetPath;
+            GitRepository repo = GitRepository.Open(targetPath);
+            if (repo == null) {
+                snap.error = "未找到有效 Git 仓库: " + targetPath;
+                return snap;
+            }
+            snap.repoPath = repo.workDir;
+            snap.repoName = Path.GetFileName(repo.workDir);
+            snap.branch = repo.currentBranch;
+            snap.headOid = repo.headOid;
+            snap.refs = repo.refs;
+            snap.statusItems = repo.GetStatus();
+            snap.commits = repo.GetLog(histMax, histScope, histQuery);
+            snap.stashes = repo.ListStashes();
+            snap.remotes = repo.GetRemotes();
+            snap.submodules = repo.GetSubmodules();
+            snap.worktrees = repo.GetWorktrees();
+            snap.stats = repo.CollectStats();
+            snap.pendingMergeMsg = repo.ReadPendingMergeMessage();
+            int ah = 0;
+            int bh = 0;
+            repo.ComputeAheadBehind(out ah, out bh);
+            snap.aheadCount = ah;
+            snap.behindCount = bh;
+
+            if (snap.commits.Count > 0) {
+                GitCommit c0 = snap.commits[0];
+                snap.headCommitFiles = repo.GetCommitDiff(c0.oid);
+                snap.headCommitDiffLines = ZanGitApp.FlattenCommitDiff(c0, snap.headCommitFiles);
+                snap.headCommitHeader = "提交 " + c0.shortOid + " — " + c0.summary;
+            }
+            if (snap.statusItems.Count > 0) {
+                GitStatusItem chosen = snap.statusItems[0];
+                int ci = 0;
+                while (ci < snap.statusItems.Count) {
+                    if (snap.statusItems[ci].IsConflicted()) {
+                        chosen = snap.statusItems[ci];
+                        break;
+                    }
+                    ci = ci + 1;
+                }
+                bool showStaged = chosen.IsStaged() && !chosen.IsUnstaged();
+                if (prevActivePath != "") {
+                    int si = 0;
+                    while (si < snap.statusItems.Count) {
+                        GitStatusItem cand = snap.statusItems[si];
+                        if (cand.path == prevActivePath) {
+                            chosen = cand;
+                            if (prevActiveStaged && cand.IsStaged()) { showStaged = true; }
+                            else if (!prevActiveStaged && cand.IsUnstaged()) { showStaged = false; }
+                            else { showStaged = cand.IsStaged() && !cand.IsUnstaged(); }
+                            break;
+                        }
+                        si = si + 1;
+                    }
+                }
+                GitDiffFile df = repo.GetWorktreeDiff(chosen.path, showStaged);
+                snap.firstWorktreeDiffLines = ZanGitApp.FlattenSingleDiff(df);
+                string scopeTag = showStaged ? "[已暂存] " : "[未暂存] ";
+                string dispPath = (df.oldPath != null && df.oldPath != "" && df.oldPath != df.path)
+                    ? (df.oldPath + " -> " + df.path)
+                    : chosen.path;
+                snap.firstWorktreeHeader = scopeTag + "+" + Convert.ToString(df.added) + " -" + Convert.ToString(df.deleted) + "  " + dispPath;
+                snap.firstWorktreePath = chosen.path;
+                snap.firstWorktreeStaged = showStaged;
+            }
+            if (snap.stashes.Count > 0) {
+                GitStashItem st0 = snap.stashes[0];
+                snap.firstStashDiffLines = ZanGitApp.FlattenStashDiff(st0, repo.GetStashDiff(st0.oid));
+            }
+            return snap;
+        }, (RepoSnapshot snap) => {
+            sess.loading = false;
+            bool runFollowUp = sess.pendingReload;
+            sess.pendingReload = false;
+            if (snap.error != "") {
+                if (sess == ZanGitApp.ActiveSession()) {
+                    ZanGitApp.SetStatus(snap.error, "Error");
+                }
+                if (runFollowUp && ZanGitApp.FindOpenSession(sess.repoPath) == sess) {
+                    ZanGitApp.ReloadSessionAsync(sess);
+                }
+                return;
+            }
+            sess.snap = snap;
+            sess.loaded = true;
+            if (!sess.modeAutoChosen) {
+                sess.stageMode = snap.statusItems.Count > 0 ? "changes" : "history";
+                sess.modeAutoChosen = true;
+            }
+            sess.activeFilePath = snap.firstWorktreePath;
+            sess.activeFileStaged = snap.firstWorktreeStaged;
+            if (snap.pendingMergeMsg != "" && sess.draftCommitMsg.Trim() == "") {
+                sess.draftCommitMsg = snap.pendingMergeMsg;
+            }
+
+            // Sync summary row in Repo Manager DataGrid
+            ZanGitApp.UpdateRepoSummaryFromSnapshot(snap);
+            ZanGitApp.RebuildTopTabItems(ZanGitApp.activeTabIdx);
+
+            if (sess == ZanGitApp.ActiveSession()) {
+                ZanGitApp.BindSessionToWorkbench(sess);
+            }
+            if (runFollowUp && ZanGitApp.FindOpenSession(sess.repoPath) == sess) {
+                ZanGitApp.ReloadSessionAsync(sess);
+            }
+        }, (Exception ex) => {
+            sess.loading = false;
+            sess.pendingReload = false;
+            GitDiagnosticsService.RecordException("reload_session", ex, false);
+            if (sess == ZanGitApp.ActiveSession()) {
+                ZanGitApp.SetStatus("加载仓库遇到异常: " + sess.repoName, "Error");
+            }
+        });
+    }
+
+    static void BindSessionToWorkbench(RepoTabSession sess) {
+        if (sess == null) { return; }
+        ZanGitApp.suppressTabEvents = true;
+
+        Input refInp = (Input)ZanGitApp.ui.Ctl("RefFilterInput");
+        if (refInp != null) { refInp.SetText(sess.refFilter); }
+        Input chgInp = (Input)ZanGitApp.ui.Ctl("ChangesFilterInput");
+        if (chgInp != null) { chgInp.SetText(sess.changesFilter); }
+        Input histInp = (Input)ZanGitApp.ui.Ctl("HistorySearchInput");
+        if (histInp != null) { histInp.SetText(sess.historyFilter); }
+        if (ZanGitApp.commitMsgArea != null) { ZanGitApp.commitMsgArea.SetText(sess.draftCommitMsg); }
+        if (ZanGitApp.amendCheckbox != null) { ZanGitApp.amendCheckbox.SetChecked(sess.amendChecked); }
+        ZanGitApp.UpdateSubjectCounter();
+
+        ZanGitApp.suppressTabEvents = false;
+
+        RepoSnapshot snap = sess.snap;
+        ZanGitApp.UpdateActiveBranchBadge(snap);
+
+        Button btnChg = (Button)ZanGitApp.ui.Ctl("BtnModeChanges");
+        if (btnChg != null) {
+            btnChg.SetText("本地更改 (" + Convert.ToString(snap.statusItems.Count) + ")");
+        }
+        Button btnSt = (Button)ZanGitApp.ui.Ctl("BtnModeStashes");
+        if (btnSt != null) {
+            btnSt.SetText("贮藏列表 (" + Convert.ToString(snap.stashes.Count) + ")");
+        }
+        Label stashLbl = (Label)ZanGitApp.ui.Ctl("StashTitleLabel");
+        if (stashLbl != null) {
+            stashLbl.Text = "贮藏列表 (" + Convert.ToString(snap.stashes.Count) + ")";
+        }
+
+        ZanGitApp.RefreshSidebarRefTree(sess);
+        ZanGitApp.RefreshStageFileTrees(sess);
+        ZanGitApp.ApplyHistoryFilterInMemory(sess);
+
+        ZanGitApp.SetChangesDiffHeader(snap.firstWorktreeHeader);
+        ZanGitApp.ShowChangesDiffLines(snap.firstWorktreeDiffLines);
+        ZanGitApp.SyncHunkToolbarButtons(sess);
+        ZanGitApp.SyncHistoryToolbarButtons(sess);
+
+        ZanGitApp.UpdateHistoryDetailFiles(sess, snap.headCommitFiles, snap.headCommitHeader);
+        ZanGitApp.ShowHistoryDiffLines(snap.headCommitDiffLines);
+
+        if (ZanGitApp.stashListView != null) {
+            ZanGitApp.stashListView.Bind(snap.stashes);
+        }
+        ZanGitApp.ShowStashDiffLines(snap.firstStashDiffLines);
+
+        ZanGitApp.ApplyStageMode(sess.stageMode);
+
+        if (sess.loaded) {
+            string perf = "Pure Zan: Status " + Convert.ToString(snap.stats.statusMs) + "ms · Log " +
+                          Convert.ToString(snap.stats.logMs) + "ms · 零子进程";
+            ZanGitApp.SetStatus(snap.repoName + " [" + snap.branch + "] · " + Convert.ToString(snap.statusItems.Count) + " 项更改", perf);
+        }
+    }
+
+    static void RefreshSidebarRefTree(RepoTabSession sess) {
+        if (sess == null || ZanGitApp.repoRefTreeView == null) { return; }
+        ZanGitApp.currentRefNodes = GitFileTreeBuilder.BuildRepoSidebarRefs(
+            sess.snap.refs,
+            sess.snap.remotes,
+            sess.snap.submodules,
+            sess.snap.worktrees,
+            sess.refFilter,
+            sess.collapsedRefGroups
+        );
+        ZanGitApp.repoRefTreeView.Bind(ZanGitApp.currentRefNodes);
+    }
+
+    static void RefreshStageFileTrees(RepoTabSession sess) {
+        if (sess == null) { return; }
+        int unstagedCnt = 0;
+        int stagedCnt = 0;
+        ZanGitApp.currentUnstagedNodes = GitFileTreeBuilder.BuildStatusTree(
+            sess.snap.statusItems,
+            false,
+            ZanGitApp.fileTreeMode,
+            sess.changesFilter,
+            sess.collapsedUnstagedDirs,
+            ZanGitApp.workspace,
+            out unstagedCnt
+        );
+        ZanGitApp.currentStagedNodes = GitFileTreeBuilder.BuildStatusTree(
+            sess.snap.statusItems,
+            true,
+            ZanGitApp.fileTreeMode,
+            sess.changesFilter,
+            sess.collapsedStagedDirs,
+            ZanGitApp.workspace,
+            out stagedCnt
+        );
+
+        Label uLbl = (Label)ZanGitApp.ui.Ctl("UnstagedTitle");
+        if (uLbl != null) { uLbl.Text = "未暂存 (" + Convert.ToString(unstagedCnt) + ")"; }
+        Label sLbl = (Label)ZanGitApp.ui.Ctl("StagedTitle");
+        if (sLbl != null) { sLbl.Text = "已暂存 (" + Convert.ToString(stagedCnt) + ")"; }
+
+        string modeTxt = ZanGitApp.fileTreeMode ? "树形" : "列表";
+        Button b1 = (Button)ZanGitApp.ui.Ctl("BtnToggleTreeMode");
+        if (b1 != null) { b1.SetText(modeTxt); }
+        Button b2 = (Button)ZanGitApp.ui.Ctl("BtnToggleHistoryTree");
+        if (b2 != null) { b2.SetText(modeTxt); }
+
+        if (ZanGitApp.unstagedTreeView != null) { ZanGitApp.unstagedTreeView.Bind(ZanGitApp.currentUnstagedNodes); }
+        if (ZanGitApp.stagedTreeView != null) { ZanGitApp.stagedTreeView.Bind(ZanGitApp.currentStagedNodes); }
+    }
+
+    static void ApplyHistoryFilterInMemory(RepoTabSession sess) {
+        if (sess == null) { return; }
+        string q = sess.historyFilter.ToLower();
+        ZanGitApp.visibleCommits = new List<GitCommit>();
+        int i = 0;
+        while (i < sess.snap.commits.Count) {
+            GitCommit c = sess.snap.commits[i];
+            if (q == "" || c.summary.ToLower().IndexOf(q) >= 0 || c.authorName.ToLower().IndexOf(q) >= 0 || c.oid.ToLower().IndexOf(q) >= 0) {
+                ZanGitApp.visibleCommits.Add(c);
+            }
+            i = i + 1;
+        }
+        if (ZanGitApp.commitListView != null) {
+            ZanGitApp.commitListView.Bind(ZanGitApp.visibleCommits);
+            ZanGitApp.commitListView.SetSelectedProp(ZanGitApp.visibleCommits.Count > 0 ? 0 : -1);
+        }
+    }
+
+    static void ApplyStageMode(string mode) {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess != null) { sess.stageMode = mode; }
+
+        Control sc = ZanGitApp.ui.Ctl("StageChanges");
+        Control sh = ZanGitApp.ui.Ctl("StageHistory");
+        Control ss = ZanGitApp.ui.Ctl("StageStashes");
+        if (sc != null) { sc.SetShown(mode == "changes"); }
+        if (sh != null) { sh.SetShown(mode == "history"); }
+        if (ss != null) { ss.SetShown(mode == "stashes"); }
+
+        ZanGitApp.SyncModeButton("BtnModeHistory", mode == "history");
+        ZanGitApp.SyncModeButton("BtnModeChanges", mode == "changes");
+        ZanGitApp.SyncModeButton("BtnModeStashes", mode == "stashes");
+        ZanGitApp.ui.GetApp().RequestRedraw();
+    }
+
+    static void SyncModeButton(string id, bool active) {
+        Button b = (Button)ZanGitApp.ui.Ctl(id);
+        if (b != null) {
+            b.SwitchClass("ghost", !active);
+            b.SetType(active ? "primary" : "");
+        }
+    }
+
+    static void Impl_OnToggleFileTreeMode() {
+        ZanGitApp.fileTreeMode = !ZanGitApp.fileTreeMode;
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess != null) {
+            ZanGitApp.RefreshStageFileTrees(sess);
+            ZanGitApp.UpdateHistoryDetailFiles(sess, ZanGitApp.currentDetailFiles, "");
+        }
+    }
+
+    static void SyncCollapsedGroupState(TreeView tv, bool expanded) {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        if (sess == null || tv == null || !tv.HasSelection()) { return; }
+        TreeNode n = tv.Selected();
+        if (n != null && n.isDir && n.path != "") {
+            if (expanded) { sess.collapsedRefGroups.Remove(n.path); }
+            else { sess.collapsedRefGroups[n.path] = true; }
+        }
+    }
+
+    static void SyncCollapsedFileDir(bool staged, bool expanded) {
+        RepoTabSession sess = ZanGitApp.ActiveSession();
+        TreeView tv = staged ? ZanGitApp.stagedTreeView : ZanGitApp.unstagedTreeView;
+        if (sess == null || tv == null || !tv.HasSelection()) { return; }
+        TreeNode n = tv.Selected();
+        if (n != null && n.isDir && n.path != "") {
+            Dictionary<string, bool> map = staged ? sess.collapsedStagedDirs : sess.collapsedUnstagedDirs;
+            if (expanded) { map.Remove(n.path); }
+            else { map[n.path] = true; }
+        }
+    }
+}
