@@ -154,12 +154,10 @@ public partial class ZanGitApp : Form {
 
     static void ExecuteCloneAsync(string url, string normDir) {
         if (ZanGitApp.busy) { return; }
-        ZanGitApp.busy = true;
         ZanGitApp.SetStatus("正在克隆 " + url + " -> " + normDir + " ...", "Cloning...");
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyGitOp("clone", (CancellationToken ct) => {
             return GitRepository.Clone(url, normDir);
         }, (GitOpResult res) => {
-            ZanGitApp.busy = false;
             if (res.ok) {
                 ZanGitApp.RecordOpResult("clone", res);
                 ZanGitApp.OpenOrActivateRepoTab(normDir);
@@ -797,12 +795,10 @@ public partial class ZanGitApp : Form {
             defaultPath,
             "导出补丁",
             (string outPath) => {
-                ZanGitApp.busy = true;
-                ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+                ZanGitApp.RunBusyGitOp("export-patch", (CancellationToken ct) => {
                     GitRepository repo = GitRepository.Open(repoPath);
                     return repo != null ? repo.ExportCommitPatch(oid, GitRepository.NormalizeUserPath(outPath)) : new GitOpResult(false, "仓库不可用", "");
                 }, (GitOpResult res) => {
-                    ZanGitApp.busy = false;
                     ZanGitApp.RecordOpResult("export-patch", res);
                 });
             }

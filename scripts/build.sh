@@ -2,14 +2,19 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ZANC="${ZANC:-/Users/qq/Desktop/zan-lang/build/zanc}"
-PKG_DIR="${ZAN_PKG_DIR:-/Users/qq/Desktop/zan-packages-split}"
+ZAN_LANG_DIR="${ZAN_LANG_DIR:-$ROOT/../zan-lang}"
+ZANC="${ZANC:-$ZAN_LANG_DIR/build/zanc}"
+PKG_DIR="${ZAN_PKG_DIR:-$ROOT/../zan-packages-split}"
+if [[ ! -d "$PKG_DIR" && -d "$ZAN_LANG_DIR/packages" ]]; then
+  PKG_DIR="$ZAN_LANG_DIR/packages"
+fi
 
 # Auto-detect LLVM shared library directory on macOS if not already set
 if [[ -z "${DYLD_LIBRARY_PATH:-}" ]]; then
   for cand in \
     "${LLVM_LIB_DIR:-}" \
-    "/Users/qq/.homebrew/opt/llvm/lib" \
+    "$HOME/.homebrew/opt/llvm/lib" \
+    "$(cd "$ROOT/../.." && pwd)/.homebrew/opt/llvm/lib" \
     "/opt/homebrew/opt/llvm/lib" \
     "/opt/homebrew/opt/llvm@20/lib" \
     "/usr/local/opt/llvm/lib"; do
@@ -68,6 +73,7 @@ CORE_SRCS=(
   "$ROOT/src/core/GitGraph.zan"
   "$ROOT/src/core/GitRepository.zan"
   "$ROOT/src/core/GitRepository.Ops.zan"
+  "$ROOT/src/core/GitRepository.Remote.zan"
   "$ROOT/src/core/GitRepository.Hunk.zan"
   "$ROOT/src/core/GitAuthManager.zan"
   "$ROOT/src/core/GitAiCommitService.zan"
@@ -86,6 +92,7 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
     "${CORE_SRCS[@]}" \
     "$ROOT/src/app/GitFileTreeBuilder.zan" \
     "$ROOT/src/app/ZanGitRows.zan" \
+    "$ROOT/src/app/ZanGitApp.Models.zan" \
     "$ROOT/src/app/ZanGitApp.zan" \
     "$ROOT/src/app/ZanGitApp.RepoOps.zan" \
     "$ROOT/src/app/ZanGitApp.Batch.zan" \

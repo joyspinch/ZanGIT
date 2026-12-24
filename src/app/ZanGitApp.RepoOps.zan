@@ -97,14 +97,12 @@ public partial class ZanGitApp : Form {
 
     static void RunPathsStageOp(RepoTabSession sess, List<string> paths, bool stage) {
         if (sess == null || paths.Count == 0 || ZanGitApp.busy) { return; }
-        ZanGitApp.busy = true;
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyGitOp(stage ? "stage" : "unstage", (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
             return stage ? repo.StagePaths(paths) : repo.UnstagePaths(paths);
         }, (GitOpResult r) => {
-            ZanGitApp.busy = false;
             ZanGitApp.LogCommand(stage ? "stage" : "unstage", r.message);
             ZanGitApp.SetStatus(r.message, stage ? "Pure Zan Stage" : "Pure Zan Unstage");
             ZanGitApp.ReloadSessionAsync(sess);
@@ -114,13 +112,11 @@ public partial class ZanGitApp : Form {
     static void Impl_OnStageAllClick() {
         RepoTabSession sess = ZanGitApp.ActiveSession();
         if (sess == null || ZanGitApp.busy) { return; }
-        ZanGitApp.busy = true;
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyGitOp("stage-all", (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             return repo != null ? repo.StageAll() : new GitOpResult(false, "仓库不可用", "");
         }, (GitOpResult r) => {
-            ZanGitApp.busy = false;
             ZanGitApp.SetStatus(r.message, "Stage All");
             ZanGitApp.ReloadSessionAsync(sess);
         });
@@ -129,13 +125,11 @@ public partial class ZanGitApp : Form {
     static void Impl_OnUnstageAllClick() {
         RepoTabSession sess = ZanGitApp.ActiveSession();
         if (sess == null || ZanGitApp.busy) { return; }
-        ZanGitApp.busy = true;
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyGitOp("unstage-all", (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             return repo != null ? repo.UnstageAll() : new GitOpResult(false, "仓库不可用", "");
         }, (GitOpResult r) => {
-            ZanGitApp.busy = false;
             ZanGitApp.SetStatus(r.message, "Unstage All");
             ZanGitApp.ReloadSessionAsync(sess);
         });
@@ -158,13 +152,11 @@ public partial class ZanGitApp : Form {
 
     static void RunDiscardPathsAsync(RepoTabSession sess, List<string> paths) {
         if (sess == null || paths.Count == 0 || ZanGitApp.busy) { return; }
-        ZanGitApp.busy = true;
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyGitOp("discard", (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             return repo != null ? repo.DiscardPaths(paths) : new GitOpResult(false, "仓库不可用", "");
         }, (GitOpResult r) => {
-            ZanGitApp.busy = false;
             ZanGitApp.SetStatus(r.message, "Discard");
             ZanGitApp.ReloadSessionAsync(sess);
         });
@@ -249,15 +241,12 @@ public partial class ZanGitApp : Form {
             Message.Warning(app, "暂存区为空，请先暂存要提交的文件");
             return;
         }
-        ZanGitApp.busy = true;
         ZanGitApp.SetAiButtonBusy(true);
         ZanGitApp.SetStatus("正在基于已暂存变更按批次调用 AI (" + aiCfg.model + ") 生成提交说明...", "AI Generating...");
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyOp<GitOpResult>("ai-commit-msg", (CancellationToken ct) => {
             return GitAiCommitService.GenerateForRepo(repoPath, false);
         }, (GitOpResult r) => {
-            ZanGitApp.busy = false;
-            ZanGitApp.SetAiButtonBusy(false);
             if (!r.ok || r.output.Trim() == "") {
                 ZanGitApp.RecordOpResult("ai-commit-msg", r);
                 Message.Error(app, "AI 生成失败: " + r.message);
@@ -272,7 +261,7 @@ public partial class ZanGitApp : Form {
             ZanGitApp.LogCommand("ai-commit-msg", r.message);
             ZanGitApp.SetStatus("AI 已生成提交说明，确认后点击「提交」或「提交并推送」", "AI Ready");
             Message.Success(app, "AI 已生成提交说明");
-        });
+        }, () => { ZanGitApp.SetAiButtonBusy(false); });
     }
 
     static void SetRemoteButtonsBusy(bool isBusy, string action) {
@@ -320,16 +309,13 @@ public partial class ZanGitApp : Form {
                 Message.Warning(app, "请先输入提交信息（或在「全局配置 → AI 提交助手」配置模型）");
                 return;
             }
-            ZanGitApp.busy = true;
             ZanGitApp.SetAiButtonBusy(true);
             ZanGitApp.SetStatus("提交说明为空，正在调用 AI (" + aiCfg.model + ") 生成提交说明...", "AI Generating...");
             string repoPathAi = sess.repoPath;
             bool autoSubmit = aiCfg.autoSubmitAfterAi;
-            ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            ZanGitApp.RunBusyOp<GitOpResult>("ai-commit-msg", (CancellationToken ct) => {
                 return GitAiCommitService.GenerateForRepo(repoPathAi, false);
             }, (GitOpResult ar) => {
-                ZanGitApp.busy = false;
-                ZanGitApp.SetAiButtonBusy(false);
                 if (!ar.ok || ar.output.Trim() == "") {
                     ZanGitApp.RecordOpResult("ai-commit-msg", ar);
                     Message.Error(app, "AI 生成提交说明失败: " + ar.message);
@@ -348,7 +334,7 @@ public partial class ZanGitApp : Form {
                     ZanGitApp.SetStatus("AI 已生成提交说明，确认无误后请再次点击「" + (alsoPush ? "提交并推送" : "提交") + "」", "AI Ready");
                     Message.Success(app, "AI 已填入提交说明，确认后再次点击即可" + (alsoPush ? "提交并推送" : "提交"));
                 }
-            });
+            }, () => { ZanGitApp.SetAiButtonBusy(false); });
             return;
         }
         ZanGitApp.ExecuteCommitPayloadAsync(sess, msg, doAmend, alsoPush);
@@ -356,11 +342,10 @@ public partial class ZanGitApp : Form {
 
     static void ExecuteCommitPayloadAsync(RepoTabSession sess, string msg, bool doAmend, bool alsoPush) {
         App app = ZanGitApp.ui.GetApp();
-        ZanGitApp.busy = true;
         ZanGitApp.SetCommitButtonsBusy(true, alsoPush);
         ZanGitApp.SetStatus(alsoPush ? "正在提交并推送..." : "正在提交更改...", alsoPush ? "Commit & Push..." : "Committing...");
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyOp<GitOpResult>(alsoPush ? "commit+push" : "commit", (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
             GitOpResult cr = repo.Commit(msg, doAmend);
@@ -368,8 +353,6 @@ public partial class ZanGitApp : Form {
             GitOpResult pr = repo.RemoteSync("push");
             return new GitOpResult(pr.ok, cr.message + " | " + pr.message, pr.output);
         }, (GitOpResult r) => {
-            ZanGitApp.busy = false;
-            ZanGitApp.SetCommitButtonsBusy(false, alsoPush);
             bool commitDone = r.ok || (alsoPush && r.message.StartsWith("Committed "));
             if (commitDone) {
                 ZanGitApp.RecordRecentCommitMessage(msg);
@@ -398,7 +381,7 @@ public partial class ZanGitApp : Form {
             } else {
                 Message.Error(app, (alsoPush ? "提交并推送失败: " : "提交失败: ") + r.message);
             }
-        });
+        }, () => { ZanGitApp.SetCommitButtonsBusy(false, alsoPush); });
     }
 
     static void ApplyCommitPrefix(string prefix) {
@@ -442,18 +425,15 @@ public partial class ZanGitApp : Form {
         string effRemName = preCheck != null ? preCheck.PreferredRemoteName(remoteName) : remoteName;
         string effRemUrl = preCheck != null ? preCheck.RemoteUrlForName(effRemName) : "";
         string actionZh = action == "push" ? "推送" : (action == "pull" ? "拉取" : "抓取");
-        ZanGitApp.busy = true;
         ZanGitApp.SetRemoteButtonsBusy(true, action);
         string remSuffix = (remoteName != null && remoteName != "") ? (" (" + remoteName + ")") : "";
         ZanGitApp.SetStatus("正在对 " + Path.GetFileName(repoPath) + " 执行" + actionZh + remSuffix + " ...", "Network Sync...");
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyOp<GitOpResult>("remote-" + action, (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
             if (action == "pull") { return repo.SmartPullWithAutoStash(remoteName); }
             return repo.RemoteSyncTarget(action, remoteName);
         }, (GitOpResult r) => {
-            ZanGitApp.busy = false;
-            ZanGitApp.SetRemoteButtonsBusy(false, action);
             RepoTabSession openSess = ZanGitApp.FindOpenSession(repoPath);
             if (openSess != null) { ZanGitApp.ReloadSessionAsync(openSess); }
             else { ZanGitApp.RefreshRepoManagerListAsync(false); }
@@ -469,7 +449,7 @@ public partial class ZanGitApp : Form {
             } else {
                 Message.Error(app, Path.GetFileName(repoPath) + " " + actionZh + "失败: " + r.message);
             }
-        });
+        }, () => { ZanGitApp.SetRemoteButtonsBusy(false, action); });
     }
 
     // ---- History, Ref Tree & Stash Interactions ----
@@ -493,14 +473,12 @@ public partial class ZanGitApp : Form {
     static void DoCheckoutBranchName(RepoTabSession sess, string shortName, bool isRemote) {
         if (sess == null || shortName == "" || ZanGitApp.busy) { return; }
         if (!isRemote && shortName == sess.snap.branch) { return; }
-        ZanGitApp.busy = true;
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyGitOp("checkout", (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
             return repo.SmartCheckoutWithAutoStash(shortName, isRemote);
         }, (GitOpResult res) => {
-            ZanGitApp.busy = false;
             ZanGitApp.RecordOpResult("checkout", res);
             ZanGitApp.ReloadSessionAsync(sess);
         });
@@ -735,16 +713,14 @@ public partial class ZanGitApp : Form {
 
     static void RunHunkOpAsync(RepoTabSession sess, string relPath, int hunkOrd, string op) {
         if (sess == null || relPath == "" || hunkOrd < 0 || ZanGitApp.busy) { return; }
-        ZanGitApp.busy = true;
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyGitOp("hunk-" + op, (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new GitOpResult(false, "仓库不可用", ""); }
             if (op == "stage") { return repo.StageHunk(relPath, hunkOrd); }
             if (op == "unstage") { return repo.UnstageHunk(relPath, hunkOrd); }
             return repo.DiscardHunk(relPath, hunkOrd);
         }, (GitOpResult r) => {
-            ZanGitApp.busy = false;
             ZanGitApp.RecordOpResult("hunk-" + op, r);
             ZanGitApp.ReloadSessionAsync(sess);
         });
@@ -752,13 +728,11 @@ public partial class ZanGitApp : Form {
 
     static void RunResolveConflictAsync(RepoTabSession sess, string relPath, string side) {
         if (sess == null || relPath == "" || ZanGitApp.busy) { return; }
-        ZanGitApp.busy = true;
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyGitOp("resolve-" + side, (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             return repo != null ? repo.ResolveConflictSide(relPath, side) : new GitOpResult(false, "仓库不可用", "");
         }, (GitOpResult r) => {
-            ZanGitApp.busy = false;
             ZanGitApp.RecordOpResult("resolve-" + side, r);
             ZanGitApp.ReloadSessionAsync(sess);
         });
@@ -766,13 +740,11 @@ public partial class ZanGitApp : Form {
 
     static void RunCheckoutCommitDetachedAsync(RepoTabSession sess, string oid, string shortOid) {
         if (sess == null || oid == "" || ZanGitApp.busy) { return; }
-        ZanGitApp.busy = true;
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyGitOp("checkout-detached", (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             return repo != null ? repo.CheckoutCommitDetached(oid) : new GitOpResult(false, "仓库不可用", "");
         }, (GitOpResult r) => {
-            ZanGitApp.busy = false;
             ZanGitApp.RecordOpResult("checkout-detached " + shortOid, r);
             ZanGitApp.ReloadSessionAsync(sess);
         });

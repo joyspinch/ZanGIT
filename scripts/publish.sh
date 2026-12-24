@@ -18,8 +18,8 @@ DIST="$ROOT/dist"
 if [[ -z "${DYLD_LIBRARY_PATH:-}" ]]; then
   for cand in \
     "${LLVM_LIB_DIR:-}" \
-    "/Users/qq/.homebrew/opt/llvm/lib" \
     "$HOME/.homebrew/opt/llvm/lib" \
+    "$(cd "$ROOT/../.." && pwd)/.homebrew/opt/llvm/lib" \
     "/opt/homebrew/opt/llvm/lib" \
     "/opt/homebrew/opt/llvm@20/lib" \
     "/usr/local/opt/llvm/lib"; do
@@ -35,8 +35,10 @@ fi
 if ! command -v lld-link >/dev/null 2>&1; then
   for lld_cand in \
     "${LLD_BIN_DIR:-}" \
-    "/Users/qq/.homebrew/opt/lld/bin" \
-    "/Users/qq/.homebrew/opt/lld@23/bin" \
+    "$HOME/.homebrew/opt/lld/bin" \
+    "$HOME/.homebrew/opt/lld@23/bin" \
+    "$(cd "$ROOT/../.." && pwd)/.homebrew/opt/lld/bin" \
+    "$(cd "$ROOT/../.." && pwd)/.homebrew/opt/lld@23/bin" \
     "/opt/homebrew/opt/lld/bin" \
     "/opt/homebrew/opt/lld@20/bin" \
     "/usr/local/opt/lld/bin"; do
@@ -90,6 +92,7 @@ CORE_SRCS=(
   "$ROOT/src/core/GitGraph.zan"
   "$ROOT/src/core/GitRepository.zan"
   "$ROOT/src/core/GitRepository.Ops.zan"
+  "$ROOT/src/core/GitRepository.Remote.zan"
   "$ROOT/src/core/GitRepository.Hunk.zan"
   "$ROOT/src/core/GitAuthManager.zan"
   "$ROOT/src/core/GitAiCommitService.zan"
@@ -104,6 +107,7 @@ GUI_SRCS=(
   "${CORE_SRCS[@]}"
   "$ROOT/src/app/GitFileTreeBuilder.zan"
   "$ROOT/src/app/ZanGitRows.zan"
+  "$ROOT/src/app/ZanGitApp.Models.zan"
   "$ROOT/src/app/ZanGitApp.zan"
   "$ROOT/src/app/ZanGitApp.RepoOps.zan"
   "$ROOT/src/app/ZanGitApp.Batch.zan"

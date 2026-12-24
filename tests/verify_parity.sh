@@ -2,8 +2,12 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ZANC="${ZANC:-/Users/qq/Desktop/zan-lang/build/zanc}"
-PKG_DIR="${ZAN_PKG_DIR:-/Users/qq/Desktop/zan-packages-split}"
+ZAN_LANG_DIR="${ZAN_LANG_DIR:-$ROOT/../zan-lang}"
+ZANC="${ZANC:-$ZAN_LANG_DIR/build/zanc}"
+PKG_DIR="${ZAN_PKG_DIR:-$ROOT/../zan-packages-split}"
+if [[ ! -d "$PKG_DIR" && -d "$ZAN_LANG_DIR/packages" ]]; then
+  PKG_DIR="$ZAN_LANG_DIR/packages"
+fi
 ZANGIT="/tmp/zangit_core_harness_$$"
 TMP_REPO="/tmp/zangit_parity_test_$$"
 AUTH_TMP="/tmp/zangit_auth_tls_$$"
@@ -13,7 +17,8 @@ rm -rf "$ZANGIT" "$TMP_REPO" "$AUTH_TMP"
 if [[ -z "${DYLD_LIBRARY_PATH:-}" ]]; then
   for cand in \
     "${LLVM_LIB_DIR:-}" \
-    "/Users/qq/.homebrew/opt/llvm/lib" \
+    "$HOME/.homebrew/opt/llvm/lib" \
+    "$(cd "$ROOT/../.." && pwd)/.homebrew/opt/llvm/lib" \
     "/opt/homebrew/opt/llvm/lib" \
     "/opt/homebrew/opt/llvm@20/lib" \
     "/usr/local/opt/llvm/lib"; do
@@ -488,5 +493,12 @@ CONV_HTTPS=$(HOME="$AUTH_HOME" "$ZANGIT" auth convert-url "git@git.corp.local:pl
 [[ "$CONV_HTTPS" == "${SCHEME}${DELIM}git.corp.local/platform/engine.git" ]]
 CONV_SSH=$(HOME="$AUTH_HOME" "$ZANGIT" auth convert-url "$CONV_HTTPS")
 [[ "$CONV_SSH" == "git@git.corp.local:platform/engine.git" ]]
+
+echo "=== [9] Governance & Release Version Consistency ==="
+FILE_VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+CODE_VER="$(sed -n 's/.*AppVersion = "\([^"]*\)".*/\1/p' "$ROOT/src/core/GitUpdateService.zan" | head -n 1)"
+echo "VERSION=$FILE_VER | GitUpdateService.AppVersion=$CODE_VER"
+[[ -n "$FILE_VER" && "$FILE_VER" == "$CODE_VER" ]]
+PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/scripts/verify_compliance.py"
 
 echo "ALL PARITY CHECKS PASSED!"
