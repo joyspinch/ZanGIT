@@ -97,11 +97,35 @@ jobs:
                   if "(Exception" not in call_body:
                       ln = txt[:m.start()].count("\n") + 1
                       errors.append(f"Unhandled RunBackground without onError in {p}:{ln}")
+          # 5. All src/core/*.zan text writes (outside GitPlatform.zan) must use GitPlatform.WriteTextAtomic
+          for p in sorted(pathlib.Path("src/core").glob("*.zan")):
+              if p.name == "GitPlatform.zan":
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              if "File.WriteAllText(" in txt:
+                  errors.append(f"Non-atomic File.WriteAllText( in {p}")
+          # 6. Build/Publish source manifest sync: every src/app/*.zan and active src/core/*.zan must be in both scripts
+          build_sh = pathlib.Path("scripts/build.sh").read_text(encoding="utf-8")
+          publish_sh = pathlib.Path("scripts/publish.sh").read_text(encoding="utf-8")
+          for p in sorted(pathlib.Path("src/app").glob("*.zan")):
+              rel = f"src/app/{p.name}"
+              if rel not in build_sh:
+                  errors.append(f"Missing {rel} in scripts/build.sh")
+              if rel not in publish_sh:
+                  errors.append(f"Missing {rel} in scripts/publish.sh")
+          for p in sorted(pathlib.Path("src/core").glob("*.zan")):
+              if p.name == "GitCommercialService.zan":
+                  continue
+              rel = f"src/core/{p.name}"
+              if rel not in build_sh:
+                  errors.append(f"Missing {rel} in scripts/build.sh")
+              if rel not in publish_sh:
+                  errors.append(f"Missing {rel} in scripts/publish.sh")
           if errors:
               for e in errors:
                   print(f"FAIL: {e}", file=sys.stderr)
               sys.exit(1)
-          print("OK: Portability, Process.CaptureSafe, RunBusyOp, and 100% RunBackground onError invariants verified.")
+          print("OK: Portability, Process.CaptureSafe, RunBusyOp, 100% RunBackground onError, 100% Atomic Core Writes & Build/Publish Manifest Sync verified.")
           PY
 
       - name: Validate GitHub Actions workflow YAML syntax

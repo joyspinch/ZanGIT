@@ -319,7 +319,7 @@ namespace ZanGit.Core {
             sb.Append("From: " + c.authorName + " <" + c.authorEmail + ">\n");
             sb.Append("Subject: [PATCH] " + c.summary + "\n\n");
             sb.Append(GitDiffEngine.FormatDiffText(files, 5000));
-            File.WriteAllText(outPath, sb.ToString());
+            GitPlatform.WriteTextAtomic(outPath, sb.ToString(), false);
             return new GitOpResult(true, "已导出补丁: " + outPath, outPath);
         }
 

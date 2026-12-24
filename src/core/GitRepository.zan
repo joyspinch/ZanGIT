@@ -146,18 +146,18 @@ namespace ZanGit.Core {
             if (defBr == "") { defBr = "main"; }
             string headFile = Path.Combine(git, "HEAD");
             if (!File.Exists(headFile)) {
-                File.WriteAllText(headFile, "ref: refs/heads/" + defBr + "\n");
+                GitPlatform.WriteTextAtomic(headFile, "ref: refs/heads/" + defBr + "\n", false);
             }
             string cfgFile = Path.Combine(git, "config");
             if (!File.Exists(cfgFile)) {
                 string coreBody = GitPlatform.IsWindows()
                     ? "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = false\n\tlogallrefupdates = true\n\tsymlinks = false\n\tignorecase = true\n"
                     : "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n";
-                File.WriteAllText(cfgFile, coreBody);
+                GitPlatform.WriteTextAtomic(cfgFile, coreBody, false);
             }
             string descFile = Path.Combine(git, "description");
             if (!File.Exists(descFile)) {
-                File.WriteAllText(descFile, "Unnamed repository; edit this file 'description' to name the repository.\n");
+                GitPlatform.WriteTextAtomic(descFile, "Unnamed repository; edit this file 'description' to name the repository.\n", false);
             }
             return new GitRepository(full, git);
         }

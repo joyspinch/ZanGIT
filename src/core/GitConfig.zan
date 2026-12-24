@@ -400,7 +400,7 @@ namespace ZanGit.Core {
                 sb.Append("\n");
                 i = i + 1;
             }
-            File.WriteAllText(filePath, sb.ToString());
+            GitPlatform.WriteTextAtomic(filePath, sb.ToString(), false);
         }
     }
 }

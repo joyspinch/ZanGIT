@@ -140,7 +140,7 @@ namespace ZanGit.Core {
             if (cleanKey != "" && !savedInKeychain) {
                 root.PutStr("apiKeyFallback", cleanKey);
             }
-            File.WriteAllText(path, root.ToJson());
+            GitPlatform.WriteTextAtomic(path, root.ToJson(), false);
             File.SetPermissions(path, 384);
         }
     }

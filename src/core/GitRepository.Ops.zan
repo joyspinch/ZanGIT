@@ -269,10 +269,10 @@ namespace ZanGit.Core {
                 if (refDir != null && refDir != "") {
                     Directory.CreateDirectoryRecursive(refDir);
                 }
-                File.WriteAllText(refPath, newOid + "\n");
+                GitPlatform.WriteTextAtomic(refPath, newOid + "\n", false);
                 this.AppendReflog(this.headRefName, oldOid, newOid, sigLine, refReason);
             } else {
-                File.WriteAllText(Path.Combine(this.gitDir, "HEAD"), newOid + "\n");
+                GitPlatform.WriteTextAtomic(Path.Combine(this.gitDir, "HEAD"), newOid + "\n", false);
             }
             this.AppendReflog("HEAD", oldOid, newOid, sigLine, refReason);
 
@@ -341,10 +341,10 @@ namespace ZanGit.Core {
 
             if (this.headRefName != "") {
                 string refPath = Path.Combine(this.commonDir, this.headRefName);
-                File.WriteAllText(refPath, targetOid + "\n");
+                GitPlatform.WriteTextAtomic(refPath, targetOid + "\n", false);
                 this.AppendReflog(this.headRefName, oldOid, targetOid, sigLine, "reset (" + mode + "): moving to " + GitOid.Short(targetOid));
             } else {
-                File.WriteAllText(Path.Combine(this.gitDir, "HEAD"), targetOid + "\n");
+                GitPlatform.WriteTextAtomic(Path.Combine(this.gitDir, "HEAD"), targetOid + "\n", false);
             }
             this.AppendReflog("HEAD", oldOid, targetOid, sigLine, "reset (" + mode + "): moving to " + GitOid.Short(targetOid));
 
@@ -382,7 +382,7 @@ namespace ZanGit.Core {
             if (refDir != null && refDir != "") {
                 Directory.CreateDirectoryRecursive(refDir);
             }
-            File.WriteAllText(refPath, targetOid + "\n");
+            GitPlatform.WriteTextAtomic(refPath, targetOid + "\n", false);
             this.RefreshMetadata();
             return new GitOpResult(true, "Created branch " + clean + " at " + GitOid.Short(targetOid), targetOid);
         }
@@ -487,7 +487,7 @@ namespace ZanGit.Core {
             }
             this.index.Save();
 
-            File.WriteAllText(Path.Combine(this.gitDir, "HEAD"), "ref: refs/heads/" + clean + "\n");
+            GitPlatform.WriteTextAtomic(Path.Combine(this.gitDir, "HEAD"), "ref: refs/heads/" + clean + "\n", false);
             this.RefreshMetadata();
             return new GitOpResult(true, "Switched to branch " + clean, targetOid);
         }
@@ -525,7 +525,7 @@ namespace ZanGit.Core {
             if (File.Exists(tagPath)) { return new GitOpResult(false, "Tag already exists: " + clean, ""); }
             string dir = Path.GetDirectoryName(tagPath);
             if (dir != null && dir != "") { Directory.CreateDirectoryRecursive(dir); }
-            File.WriteAllText(tagPath, oid + "\n");
+            GitPlatform.WriteTextAtomic(tagPath, oid + "\n", false);
             this.RefreshMetadata();
             return new GitOpResult(true, "Created tag " + clean + " -> " + GitOid.Short(oid), oid);
         }
@@ -573,7 +573,7 @@ namespace ZanGit.Core {
         public GitOpResult WriteGitIgnore(string content) {
             string norm = content != null ? content.Replace("\r\n", "\n") : "";
             if (norm != "" && !norm.EndsWith("\n")) { norm = norm + "\n"; }
-            File.WriteAllText(this.GitIgnorePath(), norm);
+            GitPlatform.WriteTextAtomic(this.GitIgnorePath(), norm, false);
             return new GitOpResult(true, "已保存 .gitignore 忽略规则", this.GitIgnorePath());
         }
 
@@ -598,7 +598,7 @@ namespace ZanGit.Core {
             }
             sb.Append(clean);
             sb.Append("\n");
-            File.WriteAllText(this.GitIgnorePath(), sb.ToString());
+            GitPlatform.WriteTextAtomic(this.GitIgnorePath(), sb.ToString(), false);
             return new GitOpResult(true, "已加入 .gitignore: " + clean, clean);
         }
 

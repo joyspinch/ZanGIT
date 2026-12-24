@@ -110,6 +110,7 @@ GUI_SRCS=(
   "$ROOT/src/app/ZanGitApp.Models.zan"
   "$ROOT/src/app/ZanGitApp.zan"
   "$ROOT/src/app/ZanGitApp.RepoOps.zan"
+  "$ROOT/src/app/ZanGitApp.RepoGrid.zan"
   "$ROOT/src/app/ZanGitApp.Batch.zan"
   "$ROOT/src/app/ZanGitApp.AutoFetch.zan"
   "$ROOT/src/app/ZanGitApp.QuickUx.zan"
@@ -140,7 +141,7 @@ build_macos_arm64() {
     --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
     --target macos-arm64 \
     --auto-stdlib \
-    "${PKG_ARGS[@]}" \
+    ${PKG_ARGS[@]+"${PKG_ARGS[@]}"} \
     -Oz \
     --codegen-units 1 \
     --runtime-from-source \
@@ -212,7 +213,7 @@ build_win_x64() {
     --icon "$ROOT/packaging/icons/zangit.ico" \
     "${extra_link[@]}" \
     --auto-stdlib \
-    "${PKG_ARGS[@]}" \
+    ${PKG_ARGS[@]+"${PKG_ARGS[@]}"} \
     -Oz \
     --codegen-units 1 \
     --runtime-from-source \

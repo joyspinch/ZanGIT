@@ -225,7 +225,7 @@ namespace ZanGit.Core {
             }
             root.Put("credentials", credArr);
 
-            File.WriteAllText(path, root.ToJson());
+            GitPlatform.WriteTextAtomic(path, root.ToJson(), false);
             File.SetPermissions(path, 384);
         }
 
@@ -503,7 +503,7 @@ namespace ZanGit.Core {
                     }
                     i = i + 1;
                 }
-                File.WriteAllText(credFile, kept.ToString());
+                GitPlatform.WriteTextAtomic(credFile, kept.ToString(), false);
             }
             // Unused warning suppression for proto/effUser
             if (proto == "" && effUser == "") { return; }

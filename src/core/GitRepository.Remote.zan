@@ -216,7 +216,7 @@ namespace ZanGit.Core {
                 }
                 i = i + 1;
             }
-            File.WriteAllText(packedPath, sb.ToString());
+            GitPlatform.WriteTextAtomic(packedPath, sb.ToString(), false);
         }
 
         // Clone remote repo into targetDir (non-hanging, injecting saved PAT tokens, SSL trust & SSH keys).

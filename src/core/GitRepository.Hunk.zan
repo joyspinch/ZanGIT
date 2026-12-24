@@ -292,7 +292,7 @@ namespace ZanGit.Core {
             }
             this.index.Save();
 
-            File.WriteAllText(Path.Combine(this.gitDir, "HEAD"), targetOid + "\n");
+            GitPlatform.WriteTextAtomic(Path.Combine(this.gitDir, "HEAD"), targetOid + "\n", false);
             this.RefreshMetadata();
             return new GitOpResult(true, "已检出游离提交 HEAD @ " + GitOid.Short(targetOid), targetOid);
         }
