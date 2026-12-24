@@ -96,12 +96,14 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
     "$ROOT/src/app/ZanGitApp.zan" \
     "$ROOT/src/app/ZanGitApp.Session.zan" \
     "$ROOT/src/app/ZanGitApp.RepoOps.zan" \
+    "$ROOT/src/app/ZanGitApp.HunkOps.zan" \
     "$ROOT/src/app/ZanGitApp.RepoGrid.zan" \
     "$ROOT/src/app/ZanGitApp.Batch.zan" \
     "$ROOT/src/app/ZanGitApp.AutoFetch.zan" \
     "$ROOT/src/app/ZanGitApp.QuickUx.zan" \
     "$ROOT/src/app/ZanGitApp.Update.zan" \
     "$ROOT/src/app/ZanGitApp.Menus.zan" \
+    "$ROOT/src/app/ZanGitApp.RepoActions.zan" \
     "$ROOT/src/app/ZanGitApp.Modals.zan" \
     "$ROOT/src/app/ZanGitApp.ConfigModal.zan" \
     "$ROOT/src/app/ZanGitApp.ConfigPanes.zan" \

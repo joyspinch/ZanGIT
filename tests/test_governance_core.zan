@@ -301,6 +301,64 @@ class TestGovernanceCore {
         try { Directory.DeleteRecursive(repoDir); } catch (Exception) { }
     }
 
+    static void TestIgnoreBranchAndTagLifecycle() {
+        string repoDir = "/tmp/zangit_gov_br_" + Convert.ToString(Environment.ProcessId);
+        if (Directory.Exists(repoDir)) { Directory.DeleteRecursive(repoDir); }
+        GitRepository repo = GitRepository.Init(repoDir);
+        TestGovernanceCore.Assert(repo != null, "Init branch/ignore test repo");
+        if (repo == null) { return; }
+
+        repo.SetLocalConfig("user", "", "name", "Branch Tester");
+        repo.SetLocalConfig("user", "", "email", "br@zangit.local");
+
+        // 1. .gitignore write + append deduplication + status filtering
+        TestGovernanceCore.Assert(repo.WriteGitIgnore("*.log\nbuild/\n").ok, "WriteGitIgnore ok");
+        TestGovernanceCore.Assert(repo.AppendGitIgnoreRule("*.log").ok, "AppendGitIgnoreRule duplicate ok");
+        TestGovernanceCore.Assert(repo.AppendGitIgnoreRule("*.tmp").ok, "AppendGitIgnoreRule new rule ok");
+        string ign = repo.ReadGitIgnore();
+        TestGovernanceCore.Assert(ign.IndexOf("*.tmp") >= 0 && ign.IndexOf("*.log") == ign.LastIndexOf("*.log"), "GitIgnore deduplicates rules");
+
+        File.WriteAllText(Path.Combine(repoDir, "app.txt"), "base\n");
+        File.WriteAllText(Path.Combine(repoDir, "debug.log"), "ignored\n");
+        Directory.CreateDirectoryRecursive(Path.Combine(repoDir, "build"));
+        File.WriteAllText(Path.Combine(repoDir, "build/out.bin"), "ignored\n");
+        List<GitStatusItem> st0 = repo.GetStatus();
+        bool sawIgnored = false;
+        int si = 0;
+        while (si < st0.Count) {
+            if (st0[si].path == "debug.log" || st0[si].path.StartsWith("build/")) { sawIgnored = true; }
+            si = si + 1;
+        }
+        TestGovernanceCore.Assert(!sawIgnored, "GetStatus respects .gitignore rules");
+
+        TestGovernanceCore.Assert(repo.StageAll().ok && repo.Commit("init base", false).ok, "Base commit ok");
+
+        // 2. Branch create, checkout, dirty-conflict safety gate, delete, and tag CRUD
+        TestGovernanceCore.Assert(repo.CreateBranch("dev", "").ok, "CreateBranch dev ok");
+        TestGovernanceCore.Assert(repo.CheckoutBranch("dev").ok, "CheckoutBranch dev ok");
+        File.WriteAllText(Path.Combine(repoDir, "app.txt"), "dev-version\n");
+        TestGovernanceCore.Assert(repo.StageAll().ok && repo.Commit("dev change", false).ok, "Commit on dev ok");
+
+        // Dirty modification on app.txt conflicts with main's app.txt -> CheckoutBranch must safely block!
+        File.WriteAllText(Path.Combine(repoDir, "app.txt"), "unsaved-local-edit\n");
+        GitOpResult blocked = repo.CheckoutBranch("main");
+        TestGovernanceCore.Assert(!blocked.ok, "CheckoutBranch blocks overwriting conflicting dirty file");
+
+        // Discard dirty edit -> checkout main succeeds -> delete dev succeeds -> deleting current main fails
+        TestGovernanceCore.Assert(repo.DiscardWorktreeFile("app.txt").ok, "DiscardWorktreeFile restores dev version");
+        TestGovernanceCore.Assert(repo.CheckoutBranch("main").ok, "CheckoutBranch main succeeds when clean");
+        TestGovernanceCore.Assert(File.ReadAllText(Path.Combine(repoDir, "app.txt")) == "base\n", "CheckoutBranch main restores base content");
+        TestGovernanceCore.Assert(!repo.DeleteBranch("main").ok, "DeleteBranch refuses active branch");
+        TestGovernanceCore.Assert(repo.DeleteBranch("dev").ok, "DeleteBranch dev ok");
+
+        // Tag create & delete
+        TestGovernanceCore.Assert(repo.CreateTag("v0.0.1-gov", "").ok, "CreateTag ok");
+        TestGovernanceCore.Assert(!repo.CreateTag("v0.0.1-gov", "").ok, "CreateTag rejects duplicate");
+        TestGovernanceCore.Assert(repo.DeleteTag("v0.0.1-gov").ok, "DeleteTag ok");
+
+        try { Directory.DeleteRecursive(repoDir); } catch (Exception) { }
+    }
+
     static int Main() {
         TestGovernanceCore.TestUpdateSemverAndJson();
         TestGovernanceCore.TestUndoAndSmartCheckout();
@@ -310,6 +368,7 @@ class TestGovernanceCore {
         TestGovernanceCore.TestDiffAndHunkPatcher();
         TestGovernanceCore.TestAtomicBinaryWrites();
         TestGovernanceCore.TestAuthDiagnosisAndRemoteCrud();
+        TestGovernanceCore.TestIgnoreBranchAndTagLifecycle();
         if (TestGovernanceCore.failures > 0) {
             Console.WriteLine("GOVERNANCE CORE TESTS FAILED: " + Convert.ToString(TestGovernanceCore.failures));
             return 1;
