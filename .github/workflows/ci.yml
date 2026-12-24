@@ -77,11 +77,31 @@ jobs:
               txt = p.read_text(encoding="utf-8", errors="ignore")
               if "ZanGitApp.busy = true" in txt:
                   errors.append(f"Direct ZanGitApp.busy = true outside RunBusyOp in {p}")
+          # 4. Every RunBackground< call in src/app/*.zan must supply an (Exception ...) onError handler
+          for p in sorted(pathlib.Path("src/app").glob("*.zan")):
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              for m in re.finditer(r'RunBackground<[^>]+>\s*\(', txt):
+                  start = m.end() - 1
+                  depth = 0
+                  pos = start
+                  while pos < len(txt):
+                      ch = txt[pos]
+                      if ch == '(':
+                          depth += 1
+                      elif ch == ')':
+                          depth -= 1
+                          if depth == 0:
+                              break
+                      pos += 1
+                  call_body = txt[start:pos + 1]
+                  if "(Exception" not in call_body:
+                      ln = txt[:m.start()].count("\n") + 1
+                      errors.append(f"Unhandled RunBackground without onError in {p}:{ln}")
           if errors:
               for e in errors:
                   print(f"FAIL: {e}", file=sys.stderr)
               sys.exit(1)
-          print("OK: Portability, Process.CaptureSafe, and RunBusyOp invariants verified.")
+          print("OK: Portability, Process.CaptureSafe, RunBusyOp, and 100% RunBackground onError invariants verified.")
           PY
 
       - name: Validate GitHub Actions workflow YAML syntax

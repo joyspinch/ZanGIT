@@ -11,6 +11,11 @@ using Zan.Gui.Widgets;
 using ZanGit.Core;
 
 public partial class ZanGitApp : Form {
+    // Monotonic sequence tokens prevent stale background diff loads from overwriting newer selections.
+    static int changesDiffSeq = 0;
+    static int historyDiffSeq = 0;
+    static int stashDiffSeq = 0;
+
     // ---- Unstaged / Staged Tree Selection & Single-Transaction Stage/Unstage ----
 
     static void OnSelectFileTreeNode(bool fromStaged) {
@@ -26,12 +31,15 @@ public partial class ZanGitApp : Form {
         sess.activeFileStaged = fromStaged;
         string repoPath = sess.repoPath;
         string filePath = n.path;
+        ZanGitApp.changesDiffSeq = ZanGitApp.changesDiffSeq + 1;
+        int reqSeq = ZanGitApp.changesDiffSeq;
 
-        ZanGitApp.ui.RunBackground<GitDiffFile>((CancellationToken ct) => {
+        ZanGitApp.RunSafeBg<GitDiffFile>("diff-worktree", (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new GitDiffFile(filePath, "M"); }
             return repo.GetWorktreeDiff(filePath, fromStaged);
         }, (GitDiffFile df) => {
+            if (reqSeq != ZanGitApp.changesDiffSeq || ZanGitApp.ActiveSession() != sess) { return; }
             if (df == null) { return; }
             string scopeTag = fromStaged ? "[已暂存] " : "[未暂存] ";
             string dispPath = (df.oldPath != null && df.oldPath != "" && df.oldPath != df.path)
@@ -40,6 +48,9 @@ public partial class ZanGitApp : Form {
             ZanGitApp.SetChangesDiffHeader(scopeTag + "+" + Convert.ToString(df.added) + " -" + Convert.ToString(df.deleted) + "  " + dispPath);
             ZanGitApp.ShowChangesDiffLines(ZanGitApp.FlattenSingleDiff(df));
             ZanGitApp.SyncHunkToolbarButtons(sess);
+        }, (string err) => {
+            if (reqSeq != ZanGitApp.changesDiffSeq || ZanGitApp.ActiveSession() != sess) { return; }
+            ZanGitApp.SetChangesDiffHeader("加载文件差异失败: " + filePath);
         });
     }
 
@@ -491,8 +502,10 @@ public partial class ZanGitApp : Form {
         if (idx < 0 || idx >= ZanGitApp.visibleCommits.Count) { return; }
         GitCommit c = ZanGitApp.visibleCommits[idx];
         string repoPath = sess.repoPath;
+        ZanGitApp.historyDiffSeq = ZanGitApp.historyDiffSeq + 1;
+        int reqSeq = ZanGitApp.historyDiffSeq;
 
-        ZanGitApp.ui.RunBackground<CommitDiffBundle>((CancellationToken ct) => {
+        ZanGitApp.RunSafeBg<CommitDiffBundle>("diff-commit", (CancellationToken ct) => {
             CommitDiffBundle b = new CommitDiffBundle();
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return b; }
@@ -500,8 +513,12 @@ public partial class ZanGitApp : Form {
             b.lines = ZanGitApp.FlattenCommitDiff(c, b.files);
             return b;
         }, (CommitDiffBundle b) => {
+            if (reqSeq != ZanGitApp.historyDiffSeq || ZanGitApp.ActiveSession() != sess) { return; }
             ZanGitApp.UpdateHistoryDetailFiles(sess, b.files, "提交 " + c.shortOid + " — " + c.summary);
             ZanGitApp.ShowHistoryDiffLines(b.lines);
+        }, (string err) => {
+            if (reqSeq != ZanGitApp.historyDiffSeq || ZanGitApp.ActiveSession() != sess) { return; }
+            ZanGitApp.SetHistoryDiffHeader("加载提交差异失败: " + c.shortOid);
         });
     }
 
@@ -556,14 +573,21 @@ public partial class ZanGitApp : Form {
         ZanGitApp.lastStashRowClickMs = Stopwatch.GetMilliseconds();
         GitStashItem st = sess.snap.stashes[idx];
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<List<GitDiffLine>>((CancellationToken ct) => {
+        ZanGitApp.stashDiffSeq = ZanGitApp.stashDiffSeq + 1;
+        int reqSeq = ZanGitApp.stashDiffSeq;
+        ZanGitApp.RunSafeBg<List<GitDiffLine>>("diff-stash", (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return new List<GitDiffLine>(); }
             return ZanGitApp.FlattenStashDiff(st, repo.GetStashDiff(st.oid));
         }, (List<GitDiffLine> lines) => {
+            if (reqSeq != ZanGitApp.stashDiffSeq || ZanGitApp.ActiveSession() != sess) { return; }
             Label tLbl = (Label)ZanGitApp.ui.Ctl("StashDiffTitle");
             if (tLbl != null) { tLbl.Text = st.name + " — " + st.message; }
             ZanGitApp.ShowStashDiffLines(lines);
+        }, (string err) => {
+            if (reqSeq != ZanGitApp.stashDiffSeq || ZanGitApp.ActiveSession() != sess) { return; }
+            Label tLbl = (Label)ZanGitApp.ui.Ctl("StashDiffTitle");
+            if (tLbl != null) { tLbl.Text = "加载贮藏差异失败: " + st.name; }
         });
     }
 

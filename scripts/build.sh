@@ -107,7 +107,7 @@ if [[ "$TARGET" == "gui" || "$TARGET" == "all" ]]; then
     --embed "$ROOT/src/app/ZanGitApp.html=ZanGitApp.html" \
     -D ZANGIT_UI_TEST \
     --auto-stdlib \
-    "${PKG_ARGS[@]}" \
+    ${PKG_ARGS[@]+"${PKG_ARGS[@]}"} \
     -O2 \
     -o "$ROOT/build/ZanGIT"
   echo "[build] Built $ROOT/build/ZanGIT"

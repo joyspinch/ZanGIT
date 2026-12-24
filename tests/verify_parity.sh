@@ -335,6 +335,19 @@ echo "Merge commit parent count: $PARENT_CNT"
 "$ZANGIT" -C "$TMP_REPO" status | grep -q "(detached"
 git -C "$TMP_REPO" fsck --full --strict
 
+# 7e. Governance core unit tests (Update SemVer/JSON/SHA256, UndoLastCommitSoft, SmartCheckoutWithAutoStash, WorkspaceStore)
+GOV_BIN="/tmp/zangit_gov_core_$$"
+"$ZANC" \
+  $(find "$ROOT/src/core" "$ROOT/src/diagnostics" -name "*.zan" ! -name "GitCommercialService.zan") \
+  "$ROOT/tests/test_governance_core.zan" \
+  --entry "$ROOT/tests/test_governance_core.zan" \
+  --auto-stdlib \
+  --pkg-dir "$PKG_DIR" \
+  -O2 \
+  -o "$GOV_BIN"
+"$GOV_BIN"
+rm -f "$GOV_BIN"
+
 echo "=== [8] Self-Signed TLS Cert + HTTP 401 Basic Auth + Scoped PAT Sync ==="
 mkdir -p "$AUTH_TMP/home" "$AUTH_TMP/srv"
 AUTH_HOME="$AUTH_TMP/home"

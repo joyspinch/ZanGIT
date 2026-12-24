@@ -607,12 +607,12 @@ public partial class ZanGitApp : Form {
             int port = diag.sshPort;
             bool rmOld = diag.hostKeyChanged;
             ZanGitApp.SetStatus("正在扫描并更新 SSH 主机公钥: " + host + " ...", "SSH Keyscan...");
-            ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            ZanGitApp.RunSafeBg<GitOpResult>("ssh-trust-host", (CancellationToken ct) => {
                 return GitAuthManager.TrustSshHostKey(host, port, rmOld);
             }, (GitOpResult res) => {
                 ZanGitApp.RecordOpResult("ssh-trust-host", res);
                 if (res.ok && retryAction != null) { retryAction(); }
-            });
+            }, null);
         });
         acts.Add(trustBtn);
 
@@ -933,7 +933,7 @@ public partial class ZanGitApp : Form {
             testBtn.SetText("测试中...");
             testStatusLbl.Text = "正在向 " + probe.ResolveCompletionsUrl() + " 发送连通性测试...";
             app.RequestRedraw();
-            ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+            ZanGitApp.RunSafeBg<GitOpResult>("ai-test-conn", (CancellationToken ct) => {
                 return GitAiCommitService.TestConnection(probe);
             }, (GitOpResult tr) => {
                 testBtn.Disabled.Set(false);
@@ -941,6 +941,11 @@ public partial class ZanGitApp : Form {
                 testStatusLbl.Text = tr.ok
                     ? ("连接成功: 模型 " + probe.model + " 响应正常 (" + tr.output + ")")
                     : ("连接失败: " + tr.message);
+                app.RequestRedraw();
+            }, (string err) => {
+                testBtn.Disabled.Set(false);
+                testBtn.SetText("测试 API 连接");
+                testStatusLbl.Text = "连接异常: " + err;
                 app.RequestRedraw();
             });
         });

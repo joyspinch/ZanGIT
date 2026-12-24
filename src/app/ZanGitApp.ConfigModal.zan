@@ -470,13 +470,17 @@ public partial class ZanGitApp : Form {
                     app.RequestRedraw();
                     return;
                 }
+                btnTestRem.Disabled.Set(true);
+                btnTestRem.SetText("测试中...");
                 remStatusLbl.Text = "正在测试远端连接与证书授权...";
                 app.RequestRedraw();
                 string probeTarget = testUrl != "" ? testUrl : targetNm;
-                ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+                ZanGitApp.RunSafeBg<GitOpResult>("remote-test", (CancellationToken ct) => {
                     GitAuthManager am = GitAuthManager.Load();
                     return am.TestRemoteConnection(canonicalPath, probeTarget);
                 }, (GitOpResult tr) => {
+                    btnTestRem.Disabled.Set(false);
+                    btnTestRem.SetText("测试连接");
                     remStatusLbl.Text = tr.message;
                     app.RequestRedraw();
                     if (!tr.ok) {
@@ -486,6 +490,11 @@ public partial class ZanGitApp : Form {
                         }, null);
                         if (!handled) { ZanGitApp.RecordOpResult("remote-test", tr); }
                     }
+                }, (string err) => {
+                    btnTestRem.Disabled.Set(false);
+                    btnTestRem.SetText("测试连接");
+                    remStatusLbl.Text = "连接测试异常: " + err;
+                    app.RequestRedraw();
                 });
             });
             actRow.Add(btnTestRem);
@@ -970,7 +979,7 @@ public partial class ZanGitApp : Form {
     static void AddQuickIgnoreRule(RepoTabSession sess, string pattern) {
         if (sess == null || pattern == "" || ZanGitApp.busy) { return; }
         string repoPath = sess.repoPath;
-        ZanGitApp.ui.RunBackground<GitOpResult>((CancellationToken ct) => {
+        ZanGitApp.RunBusyGitOp("gitignore", (CancellationToken ct) => {
             GitRepository repo = GitRepository.Open(repoPath);
             return repo != null ? repo.AppendGitIgnoreRule(pattern) : new GitOpResult(false, "仓库不可用", "");
         }, (GitOpResult r) => {

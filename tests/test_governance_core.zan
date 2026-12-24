@@ -1,0 +1,150 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using ZanGit.Core;
+
+class TestGovernanceCore {
+    static int failures = 0;
+
+    static void Assert(bool cond, string label) {
+        if (!cond) {
+            Console.WriteLine("FAIL: " + label);
+            TestGovernanceCore.failures = TestGovernanceCore.failures + 1;
+        }
+    }
+
+    static void TestUpdateSemverAndJson() {
+        // 1. SemVer comparison & normalization
+        TestGovernanceCore.Assert(GitUpdateService.NormalizeVersion("v1.2.3") == "1.2.3", "NormalizeVersion strips v");
+        TestGovernanceCore.Assert(GitUpdateService.CompareSemver("0.1.0", "0.1.0") == 0, "SemVer equal");
+        TestGovernanceCore.Assert(GitUpdateService.CompareSemver("0.1.0", "0.1.1") < 0, "SemVer patch");
+        TestGovernanceCore.Assert(GitUpdateService.CompareSemver("0.2.0", "0.1.9") > 0, "SemVer minor");
+        TestGovernanceCore.Assert(GitUpdateService.CompareSemver("1.0.0-rc.1", "1.0.0") < 0, "SemVer prerelease < stable");
+        TestGovernanceCore.Assert(GitUpdateService.IsNewerVersion("v0.2.0", "0.1.0"), "IsNewerVersion true");
+        TestGovernanceCore.Assert(!GitUpdateService.IsNewerVersion("v0.1.0", "0.1.0"), "IsNewerVersion equal false");
+        TestGovernanceCore.Assert(!GitUpdateService.IsNewerVersion("v0.0.9", "0.1.0"), "IsNewerVersion older false");
+
+        // 2. Release JSON parsing (macOS + Windows + prerelease + 404)
+        string basePath = "mock-release/v0.2.0/";
+        string relJson = "{" +
+            "\"tag_name\":\"v0.2.0\"," +
+            "\"name\":\"ZanGIT v0.2.0\"," +
+            "\"body\":\"Release notes\"," +
+            "\"draft\":false," +
+            "\"prerelease\":false," +
+            "\"html_url\":\"mock-release/tag/v0.2.0\"," +
+            "\"assets\":[" +
+                "{\"name\":\"ZanGIT-0.2.0-macos-arm64.zip\",\"browser_download_url\":\"" + basePath + "ZanGIT-0.2.0-macos-arm64.zip\",\"size\":4194304}," +
+                "{\"name\":\"ZanGIT-0.2.0-win-x64.zip\",\"browser_download_url\":\"" + basePath + "ZanGIT-0.2.0-win-x64.zip\",\"size\":3670016}," +
+                "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"" + basePath + "SHA256SUMS.txt\",\"size\":256}" +
+            "]" +
+        "}";
+
+        GitUpdateInfo macInfo = GitUpdateService.ParseReleaseJson(relJson, "0.1.0", "macos");
+        TestGovernanceCore.Assert(macInfo.ok && macInfo.hasUpdate, "macInfo hasUpdate");
+        TestGovernanceCore.Assert(macInfo.latestVersion == "0.2.0", "macInfo latestVersion");
+        TestGovernanceCore.Assert(macInfo.assetName == "ZanGIT-0.2.0-macos-arm64.zip", "macInfo mac asset");
+        TestGovernanceCore.Assert(macInfo.checksumsUrl.EndsWith("SHA256SUMS.txt"), "macInfo checksumsUrl");
+
+        GitUpdateInfo winInfo = GitUpdateService.ParseReleaseJson(relJson, "0.1.0", "windows");
+        TestGovernanceCore.Assert(winInfo.ok && winInfo.hasUpdate, "winInfo hasUpdate");
+        TestGovernanceCore.Assert(winInfo.assetName == "ZanGIT-0.2.0-win-x64.zip", "winInfo win asset");
+
+        GitUpdateInfo preInfo = GitUpdateService.ParseReleaseJson("{\"tag_name\":\"v0.3.0-beta.1\",\"prerelease\":true,\"draft\":false}", "0.1.0", "macos");
+        TestGovernanceCore.Assert(preInfo.ok && !preInfo.hasUpdate, "prerelease must not trigger stable update");
+
+        GitUpdateInfo notFoundInfo = GitUpdateService.ParseReleaseJson("{\"message\":\"Not Found\"}", "0.1.0", "macos");
+        TestGovernanceCore.Assert(notFoundInfo.ok && !notFoundInfo.hasUpdate, "404 Not Found handled gracefully");
+
+        // 3. SHA256SUMS parsing & file hash verification
+        string tmpFile = "/tmp/zangit_gov_sha_" + Convert.ToString(Environment.ProcessId) + ".bin";
+        File.WriteAllText(tmpFile, "zangit-governance-payload\n");
+        string sha = GitUpdateService.ComputeFileSha256(tmpFile);
+        TestGovernanceCore.Assert(sha.Length == 64, "ComputeFileSha256 64 hex chars");
+
+        string sums = "0000000000000000000000000000000000000000000000000000000000000000  other.zip\n" +
+                      sha + "  *dist/ZanGIT-0.2.0-macos-arm64.zip\n";
+        string extracted = GitUpdateService.ExtractExpectedSha256(sums, "ZanGIT-0.2.0-macos-arm64.zip");
+        TestGovernanceCore.Assert(extracted == sha, "ExtractExpectedSha256 matches asterisk/path");
+
+        string actual = "";
+        TestGovernanceCore.Assert(GitUpdateService.VerifyFileSha256(tmpFile, extracted, out actual), "VerifyFileSha256 valid");
+        TestGovernanceCore.Assert(!GitUpdateService.VerifyFileSha256(tmpFile, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", out actual), "VerifyFileSha256 rejects mismatch");
+        try { File.Delete(tmpFile); } catch (Exception) { }
+
+        // 4. macOS .app bundle detection
+        TestGovernanceCore.Assert(
+            GitUpdateService.DetectMacAppBundlePath("/Applications/ZanGIT.app/Contents/MacOS/ZanGIT") == "/Applications/ZanGIT.app",
+            "DetectMacAppBundlePath app bundle"
+        );
+        TestGovernanceCore.Assert(
+            GitUpdateService.DetectMacAppBundlePath("/tmp/build/ZanGIT") == "",
+            "DetectMacAppBundlePath dev binary empty"
+        );
+    }
+
+    static void TestUndoAndSmartCheckout() {
+        string repoDir = "/tmp/zangit_gov_repo_" + Convert.ToString(Environment.ProcessId);
+        if (Directory.Exists(repoDir)) { Directory.DeleteRecursive(repoDir); }
+
+        GitRepository repo = GitRepository.Init(repoDir);
+        TestGovernanceCore.Assert(repo != null, "Init governance test repo");
+        if (repo == null) { return; }
+
+        repo.SetLocalConfig("user", "", "name", "Gov Tester");
+        repo.SetLocalConfig("user", "", "email", "gov@zangit.local");
+
+        File.WriteAllText(Path.Combine(repoDir, "a.txt"), "v1\n");
+        TestGovernanceCore.Assert(repo.StageAll().ok, "Stage v1");
+        TestGovernanceCore.Assert(repo.Commit("feat: base commit", false).ok, "Commit v1");
+
+        // Second commit then UndoLastCommitSoft
+        File.WriteAllText(Path.Combine(repoDir, "a.txt"), "v2-updated-content\n");
+        TestGovernanceCore.Assert(repo.StageAll().ok, "Stage v2");
+        TestGovernanceCore.Assert(repo.Commit("feat: second commit to undo", false).ok, "Commit v2");
+
+        string undoneMsg = "";
+        GitOpResult undoRes = repo.UndoLastCommitSoft(out undoneMsg);
+        TestGovernanceCore.Assert(undoRes.ok, "UndoLastCommitSoft ok");
+        TestGovernanceCore.Assert(undoneMsg.IndexOf("feat: second commit to undo") >= 0, "UndoLastCommitSoft returns original msg");
+        TestGovernanceCore.Assert(File.ReadAllText(Path.Combine(repoDir, "a.txt")) == "v2-updated-content\n", "UndoLastCommitSoft keeps worktree v2");
+
+        // Re-commit v2 cleanly, then test SmartCheckoutWithAutoStash on a second branch
+        TestGovernanceCore.Assert(repo.Commit("feat: recommitted v2", false).ok, "Re-commit v2");
+        TestGovernanceCore.Assert(repo.CreateBranch("feature/smart", "").ok, "Create feature/smart");
+
+        // Create dirty change on main, then SmartCheckoutWithAutoStash to feature/smart
+        File.WriteAllText(Path.Combine(repoDir, "a.txt"), "v2-dirty-wip\n");
+        GitOpResult coRes = repo.SmartCheckoutWithAutoStash("feature/smart", false);
+        TestGovernanceCore.Assert(coRes.ok, "SmartCheckoutWithAutoStash ok");
+        GitRepository fresh = GitRepository.Open(repoDir);
+        TestGovernanceCore.Assert(fresh != null && fresh.currentBranch == "feature/smart", "Branch switched to feature/smart");
+        TestGovernanceCore.Assert(File.ReadAllText(Path.Combine(repoDir, "a.txt")) == "v2-dirty-wip\n", "Dirty change preserved after SmartCheckoutWithAutoStash");
+
+        try { Directory.DeleteRecursive(repoDir); } catch (Exception) { }
+    }
+
+    static void TestWorkspaceStoreHelpers() {
+        GitWorkspaceStore ws = new GitWorkspaceStore();
+        ws.AddRecentCommitMessage("feat: first");
+        ws.AddRecentCommitMessage("fix: second");
+        ws.AddRecentCommitMessage("feat: first");
+        TestGovernanceCore.Assert(ws.recentCommitMessages.Count == 2, "AddRecentCommitMessage deduplicates");
+        TestGovernanceCore.Assert(ws.recentCommitMessages[0] == "feat: first", "AddRecentCommitMessage moves duplicate to front");
+        TestGovernanceCore.Assert(GitWorkspaceStore.NormalizeAutoFetchInterval(120) == 120, "NormalizeAutoFetchInterval 120");
+        TestGovernanceCore.Assert(GitWorkspaceStore.NormalizeAutoFetchInterval(999) == 900, "NormalizeAutoFetchInterval clamp -> 900");
+        TestGovernanceCore.Assert(GitWorkspaceStore.NormalizeAutoFetchInterval(-1) == 0, "NormalizeAutoFetchInterval <=0 -> 0");
+    }
+
+    static int Main() {
+        TestGovernanceCore.TestUpdateSemverAndJson();
+        TestGovernanceCore.TestUndoAndSmartCheckout();
+        TestGovernanceCore.TestWorkspaceStoreHelpers();
+        if (TestGovernanceCore.failures > 0) {
+            Console.WriteLine("GOVERNANCE CORE TESTS FAILED: " + Convert.ToString(TestGovernanceCore.failures));
+            return 1;
+        }
+        Console.WriteLine("GOVERNANCE CORE TESTS PASSED!");
+        return 0;
+    }
+}

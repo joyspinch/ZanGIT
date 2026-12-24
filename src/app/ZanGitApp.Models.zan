@@ -156,4 +156,18 @@ public partial class ZanGitApp : Form {
     static void RunBusyGitOp(string tag, Func<CancellationToken, GitOpResult> work, Action<GitOpResult> onDone) {
         ZanGitApp.RunBusyOp<GitOpResult>(tag, work, onDone, null);
     }
+
+    // Non-busy exception-safe background task wrapper: guarantees diagnostics logging,
+    // status-bar error recovery, and optional UI control/label reset on exception.
+    static void RunSafeBg<T>(string tag, Func<CancellationToken, T> work, Action<T> onDone, Action<string> onError) {
+        ZanGitApp.ui.RunBackground<T>(work, (T res) => {
+            if (onDone != null) { onDone(res); }
+        }, (Exception ex) => {
+            GitDiagnosticsService.RecordException(tag, ex, false);
+            string detail = (ex != null && ex.Message != null && ex.Message != "") ? ex.Message : "后台任务发生未预期异常";
+            ZanGitApp.LogCommand(tag, "ERR " + detail);
+            ZanGitApp.SetStatus("任务 [" + tag + "] 异常: " + detail, "Error");
+            if (onError != null) { onError(detail); }
+        });
+    }
 }

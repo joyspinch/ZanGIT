@@ -176,7 +176,7 @@ public partial class ZanGitApp : Form {
     }
 
     static void ExecuteInitAsync(string normDir) {
-        ZanGitApp.ui.RunBackground<string>((CancellationToken ct) => {
+        ZanGitApp.RunSafeBg<string>("git-init", (CancellationToken ct) => {
             GitRepository r = GitRepository.Init(normDir);
             return r != null ? r.workDir : "";
         }, (string createdPath) => {
@@ -185,7 +185,7 @@ public partial class ZanGitApp : Form {
                 ZanGitApp.OpenOrActivateRepoTab(createdPath);
                 ZanGitApp.RefreshRepoManagerListAsync(false);
             }
-        });
+        }, null);
     }
 
     static void PromptNewBranch() {
@@ -330,10 +330,14 @@ public partial class ZanGitApp : Form {
         }
 
         Action loadGuard = () => {
-            ZanGitApp.ui.RunBackground<string>((CancellationToken ct) => {
+            ZanGitApp.RunSafeBg<string>("resource-guard", (CancellationToken ct) => {
                 return ZanGitApp.BuildGuardReportText(repoPath);
             }, (string rep) => {
                 reportView.SetText(rep);
+                app.RequestRedraw();
+            }, (string err) => {
+                reportView.SetText("扫描本机进程与对象库异常: " + err);
+                app.RequestRedraw();
             });
         };
 
@@ -344,11 +348,22 @@ public partial class ZanGitApp : Form {
                 reportView.SetText("请先打开至少一个 Git 仓库再运行性能对拍。");
                 return;
             }
+            benchBtn.Disabled.Set(true);
+            benchBtn.SetText("性能对拍中...");
             reportView.SetText("正在对 " + repoPath + " 执行实机性能对拍...");
-            ZanGitApp.ui.RunBackground<string>((CancellationToken ct) => {
+            app.RequestRedraw();
+            ZanGitApp.RunSafeBg<string>("benchmark", (CancellationToken ct) => {
                 return ZanGitApp.BuildBenchmarkReportText(repoPath);
             }, (string rep) => {
+                benchBtn.Disabled.Set(false);
+                benchBtn.SetText("运行 Pure-Zan vs 官方 Git 性能对拍");
                 reportView.SetText(rep);
+                app.RequestRedraw();
+            }, (string err) => {
+                benchBtn.Disabled.Set(false);
+                benchBtn.SetText("运行 Pure-Zan vs 官方 Git 性能对拍");
+                reportView.SetText("性能对拍异常: " + err);
+                app.RequestRedraw();
             });
         });
 
@@ -643,7 +658,7 @@ public partial class ZanGitApp : Form {
             return;
         }
         ZanGitApp.SetStatus("正在追溯文件历史: " + target + " ...", "File History...");
-        ZanGitApp.ui.RunBackground<List<GitDiffLine>>((CancellationToken ct) => {
+        ZanGitApp.RunSafeBg<List<GitDiffLine>>("file-history", (CancellationToken ct) => {
             List<GitDiffLine> lines = new List<GitDiffLine>();
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return lines; }
@@ -660,7 +675,7 @@ public partial class ZanGitApp : Form {
         }, (List<GitDiffLine> lines) => {
             ZanGitApp.SetStatus("文件历史已就绪: " + target, "Done");
             ZanGitApp.ShowInspectorModal("文件历史 — " + target, lines);
-        });
+        }, null);
     }
 
     static void InspectFileBlame(string target) {
@@ -671,7 +686,7 @@ public partial class ZanGitApp : Form {
             return;
         }
         ZanGitApp.SetStatus("正在加载逐行 Blame: " + target + " ...", "Blame...");
-        ZanGitApp.ui.RunBackground<List<GitDiffLine>>((CancellationToken ct) => {
+        ZanGitApp.RunSafeBg<List<GitDiffLine>>("file-blame", (CancellationToken ct) => {
             List<GitDiffLine> lines = new List<GitDiffLine>();
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return lines; }
@@ -688,13 +703,13 @@ public partial class ZanGitApp : Form {
         }, (List<GitDiffLine> lines) => {
             ZanGitApp.SetStatus("Blame 已就绪: " + target, "Done");
             ZanGitApp.ShowInspectorModal("逐行追溯 Blame — " + target, lines);
-        });
+        }, null);
     }
 
     static void OnShowWorktrees() {
         string repoPath = ZanGitApp.ActiveRepoPath();
         if (repoPath == "") { return; }
-        ZanGitApp.ui.RunBackground<List<GitDiffLine>>((CancellationToken ct) => {
+        ZanGitApp.RunSafeBg<List<GitDiffLine>>("show-worktrees", (CancellationToken ct) => {
             List<GitDiffLine> lines = new List<GitDiffLine>();
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return lines; }
@@ -717,13 +732,13 @@ public partial class ZanGitApp : Form {
             return lines;
         }, (List<GitDiffLine> lines) => {
             ZanGitApp.ShowInspectorModal("Worktree 与子模块", lines);
-        });
+        }, null);
     }
 
     static void OnShowAuthorStats() {
         string repoPath = ZanGitApp.ActiveRepoPath();
         if (repoPath == "") { return; }
-        ZanGitApp.ui.RunBackground<List<GitDiffLine>>((CancellationToken ct) => {
+        ZanGitApp.RunSafeBg<List<GitDiffLine>>("author-stats", (CancellationToken ct) => {
             List<GitDiffLine> lines = new List<GitDiffLine>();
             GitRepository repo = GitRepository.Open(repoPath);
             if (repo == null) { return lines; }
@@ -747,7 +762,7 @@ public partial class ZanGitApp : Form {
             return lines;
         }, (List<GitDiffLine> lines) => {
             ZanGitApp.ShowInspectorModal("贡献者统计", lines);
-        });
+        }, null);
     }
 
     static void OnShowRemotes() {
